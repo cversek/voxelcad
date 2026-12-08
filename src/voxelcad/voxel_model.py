@@ -319,6 +319,15 @@ class VoxelModel:
         TIMING_END("render_volume_mesh")
         return pv_vol
 
+    def _world_origin(self):
+        """World coordinates of the grid origin (xlim[0], ylim[0], zlim[0]).
+
+        Mesh kernels work in grid-local coordinates; this offset puts
+        their output in the same world frame as the model's grid.
+        """
+        return (float(self.grid.xlim[0]), float(self.grid.ylim[0]),
+                float(self.grid.zlim[0]))
+
     def render_surface_mesh(self, isovalue=0.0, lowpass_cutoff=0.25,
                                 lowpass_order=4,
                                 cache=True, only_largest_component=False,
@@ -404,10 +413,12 @@ class VoxelModel:
                     order=lowpass_order, cutoff=lowpass_cutoff, radius=3)
                 LOGGER.info(f"\tFused mesh export on ({rx},{ry},{rz}) "
                             f"stride={mc_stride} cutoff={lowpass_cutoff}...")
+                ox, oy, oz = self._world_origin()
                 verts, faces = _fused_me(
                     self.voxel_data, rx, ry, rz, kern['int8'],
                     vsv[0], vsv[1], vsv[2],
-                    stride=mc_stride, isovalue=isovalue)
+                    stride=mc_stride, isovalue=isovalue,
+                    ox=ox, oy=oy, oz=oz)
                 LOGGER.info(f"\t...fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
@@ -463,11 +474,13 @@ class VoxelModel:
                             f"stride={mc_stride} iso={isovalue}...")
                 _sdf_int8 = _cython_sdf_cdt(
                     self.voxel_data, rx, ry, rz, mc_stride)
+                ox, oy, oz = self._world_origin()
                 verts, faces = _fused_me_cdt(
                     self.voxel_data, rx, ry, rz, kern['int8'],
                     vsv[0], vsv[1], vsv[2],
                     stride=mc_stride, isovalue=isovalue,
-                    sdf_input=_sdf_int8)
+                    sdf_input=_sdf_int8,
+                    ox=ox, oy=oy, oz=oz)
                 LOGGER.info(f"\t...CDT + fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
@@ -569,8 +582,10 @@ class VoxelModel:
                     f"\tCython sweep-plane MC (isovalue={isovalue})...")
                 sf_c = np.ascontiguousarray(scalar_field)
                 del scalar_field
+                ox, oy, oz = self._world_origin()
                 verts, faces = _cython_mc(
                     sf_c, vsv[0], vsv[1], vsv[2],
+                    ox=ox, oy=oy, oz=oz,
                     isovalue=isovalue)
                 del sf_c
                 import pyvista as pv
@@ -588,6 +603,7 @@ class VoxelModel:
                 ugrid = UniformGrid()
                 ugrid.dimensions = rv
                 ugrid.spacing = vsv
+                ugrid.origin = np.array(self._world_origin())
                 ugrid.point_data['scalar_field'] = (
                     scalar_field.ravel(order='F'))
                 del scalar_field
@@ -822,6 +838,7 @@ class VoxelModel:
                 kern = compute_butterworth_kernel(
                     order=lowpass_order, cutoff=lowpass_cutoff, radius=3)
                 vsv = self.grid.voxel_size_vector
+                ox, oy, oz = self._world_origin()
                 _sdf_arg = None
                 if use_fused_cdt:
                     LOGGER.info(f"\tCDT + fused STL export...")
@@ -834,7 +851,8 @@ class VoxelModel:
                     vsv[0], vsv[1], vsv[2], filename,
                     stride=mc_stride, isovalue=isovalue,
                     compute_normals=int(compute_normals),
-                    sdf_input=_sdf_arg)
+                    sdf_input=_sdf_arg,
+                    ox=ox, oy=oy, oz=oz)
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
             else:

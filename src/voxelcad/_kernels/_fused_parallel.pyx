@@ -2418,6 +2418,7 @@ def fused_stl_export(
     int mc_threads=0,
     int compute_normals=0,
     const signed char[:, :, ::1] sdf_input=None,
+    float ox=0.0, float oy=0.0, float oz=0.0,
 ):
     """Fully fused binary STL export: packed bits -> STL file on disk.
 
@@ -2445,6 +2446,9 @@ def fused_stl_export(
         stride: subsample factor (1 = full resolution, 2 = half, etc.)
         isovalue: isosurface level (typically 0.0)
         n_threads: OpenMP threads (0 = auto-detect)
+        ox, oy, oz: world coordinates of the grid origin (grid.xlim[0],
+            ylim[0], zlim[0]); added to every written vertex so the STL
+            is in world coordinates. Default 0 keeps grid-local output.
 
     Returns:
         int: number of triangles written
@@ -2485,6 +2489,10 @@ def fused_stl_export(
         mc_ox = 0.0
         mc_oy = 0.0
         mc_oz = 0.0
+    # World origin of the grid (default 0 = grid-local coordinates)
+    mc_ox += ox
+    mc_oy += oy
+    mc_oz += oz
 
     # Pre-merged flat tiling table: O(1) cube_idx → edge list lookup.
     # Replaces full Lewiner 15-case dispatch. Uses simpler tiling variant
@@ -3158,6 +3166,7 @@ def fused_mesh_export(
     int n_threads=0,
     int mc_threads=0,
     const signed char[:, :, ::1] sdf_input=None,
+    float ox=0.0, float oy=0.0, float oz=0.0,
 ):
     """Fully fused mesh export: packed bits -> (vertices, faces) arrays.
 
@@ -3205,6 +3214,7 @@ def fused_mesh_export(
         mc_vsy = vsy * <float>stride
         mc_vsz = vsz * <float>stride
         mc_ox = 0.0; mc_oy = 0.0; mc_oz = 0.0
+    mc_ox += ox; mc_oy += oy; mc_oz += oz
 
     # Fast tiling table
     cdef const signed char[:, ::1] ft = _lew_mod.fast_tiling
