@@ -116,3 +116,8 @@ def test_origin_independent_shape(tmp_path):
     lo1, hi1 = bbox(read_binary_stl(f1))
     assert np.allclose(lo1 - lo0, SHIFT, atol=VS)
     assert np.allclose(hi1 - hi0, SHIFT, atol=VS)
+
+
+def test_the_package_declares_its_export_frame():
+    import voxelcad
+    assert voxelcad.EXPORT_FRAME == "world"
