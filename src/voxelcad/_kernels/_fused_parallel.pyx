@@ -2492,8 +2492,8 @@ def fused_stl_export(
     cdef float mc_oz = oz + 0.5 * vsz - mc_vsz
 
     # Pre-merged flat tiling table: O(1) cube_idx → edge list lookup.
-    # Replaces full Lewiner 15-case dispatch. Uses simpler tiling variant
-    # for rare ambiguous cases (lossless for Butterworth-smoothed int8 SDF).
+    # Replaces full Lewiner 15-case dispatch. Ambiguous faces always join the
+    # solid corners, so neighbouring cubes agree and the surface is closed.
     # Full Lewiner dispatch with face/interior tests preserved in:
     #   - sweep_mc_mesh() in THIS FILE (precision path, always available)
     #   - Git commit 2ac923d (last commit with full dispatch in fused_stl_export)

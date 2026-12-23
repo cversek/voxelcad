@@ -322,29 +322,21 @@ class TestFusedMeshExport:
         oe = self._open_edge_count(m)
         assert oe == 0, f"{desc}: {oe} open edges (expect 0)"
 
-    @pytest.mark.parametrize("size,thresh1,vs,approx_oe,desc", [
-        (10, 1.0, 0.3125, 3300, "20vpp_pathological"),
-        (10, 1.0, 0.2, 18864, "31vpp_worst_case"),
-        (3, 0.5, 0.1, 1008, "63vpp_low_thresh"),
+    @pytest.mark.parametrize("size,thresh1,vs,desc", [
+        (10, 1.0, 0.3125, "20vpp"),
+        (10, 1.0, 0.2, "31vpp"),
+        (3, 0.5, 0.1, "63vpp_low_thresh"),
     ])
-    def test_gyroid_pathological_params(self, size, thresh1, vs, approx_oe, desc):
-        """Known-pathological gyroid params — documents expected open edges.
+    def test_gyroid_ragged_params(self, size, thresh1, vs, desc):
+        """Gyroids ragged enough to meet themselves along cell diagonals.
 
-        These configs have resolution/kernel interference that produces
-        non-manifold output. The LCC filter (Task #108) will fix these.
-        Until then, just verify the mesh is non-empty and open edges
-        are in the expected ballpark (within 50% of known value).
+        They had 1,008 to 18,864 open edges while the fused kernels cut the
+        two sides of such a face by different rules.
         """
         g = GyroidCube(size=size, voxel_size=vs, thresh1=thresh1)
         m = g.render_surface_mesh(method='fast_smooth')
         assert m.n_points > 0, f"{desc}: empty mesh"
-        oe = self._open_edge_count(m)
-        assert oe > 0, f"{desc}: expected non-zero open edges, got 0"
-        # Ballpark check — exact count varies with build/platform
-        assert oe > approx_oe * 0.5, (
-            f"{desc}: {oe} oe much less than expected ~{approx_oe}")
-        assert oe < approx_oe * 1.5, (
-            f"{desc}: {oe} oe much more than expected ~{approx_oe}")
+        assert self._open_edge_count(m) == 0, desc
 
     def test_only_largest_component_mesh(self):
         """only_largest_component should remove fragments from pathological gyroid."""
@@ -360,7 +352,7 @@ class TestFusedMeshExport:
     def test_only_largest_component_stl(self, tmp_path):
         """STL export with only_largest_component should route through mesh+LCC."""
         g = GyroidCube(size=10, voxel_size=0.3125, thresh1=1.0)
-        # Without LCC — should have open edges
+        # Without LCC — has loose fragments
         fname_raw = str(tmp_path / "raw.stl")
         g.export(fname_raw, only_largest_component=False)
         n_raw = _stl_tri_count(fname_raw)

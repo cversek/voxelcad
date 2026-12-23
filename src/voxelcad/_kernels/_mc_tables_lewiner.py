@@ -742,10 +742,12 @@ subconfig13 = _decode(SUBCONFIG13)
 # Maps each of the 256 cube_idx values directly to an edge list, collapsing
 # the 15-case Lewiner dispatch into a single O(1) array lookup.
 #
-# For unambiguous cases (1,2,5,8,9,11,14): exact tiling (lossless).
-# For ambiguous cases (3,4,6,7,10,12,13): simpler tiling variant (_1),
-#   which avoids edge-12 center vertex. Effectively lossless when SDF is
-#   smooth (Butterworth int8 produces zero ambiguous cases in practice).
+# A face whose solid corners lie on one diagonal can be cut in two ways, and the
+# two cubes that share it must cut it alike, or the surface is torn there.  The
+# full dispatch decides from the values at the corners.  This table follows one
+# rule that both cubes can see from the signs alone: the solid corners are
+# joined.  So the surface is closed for any field, and a thin wall that touches
+# itself only along a diagonal stays one piece.  No row needs the center vertex.
 #
 # Layout: fast_tiling[cube_idx, 0] = n_edges (0,3,6,...,36)
 #         fast_tiling[cube_idx, 1:1+n_edges] = edge indices
@@ -753,12 +755,13 @@ subconfig13 = _decode(SUBCONFIG13)
 # ---------------------------------------------------------------------------
 def _build_fast_tiling():
     ft = _np.full((256, 37), -1, dtype=_np.int8)
-    # Map case_id -> tiling table (simpler variant for ambiguous cases)
+    # Cases 3, 6 and 7 also hold the inverse of each pattern, where joining the
+    # solid corners takes the other tiling: (up to 4 solid corners, more).
     _tiling_map = {
-        1: tiling1, 2: tiling2, 3: tiling3_1, 4: tiling4_1,
-        5: tiling5, 6: tiling6_1_1, 7: tiling7_1, 8: tiling8,
-        9: tiling9, 10: tiling10_1_1, 11: tiling11, 12: tiling12_1_1,
-        13: tiling13_1, 14: tiling14,
+        1: tiling1, 2: tiling2, 3: (tiling3_2, tiling3_1), 4: tiling4_1,
+        5: tiling5, 6: (tiling6_2, tiling6_1_1), 7: (tiling7_4_1, tiling7_1),
+        8: tiling8, 9: tiling9, 10: tiling10_1_1_, 11: tiling11,
+        12: tiling12_1_1_, 13: tiling13_1_, 14: tiling14,
     }
     for cube_idx in range(256):
         case_id, config = int(cases[cube_idx, 0]), int(cases[cube_idx, 1])
@@ -766,6 +769,8 @@ def _build_fast_tiling():
             ft[cube_idx, 0] = 0
             continue
         tbl = _tiling_map[case_id]
+        if isinstance(tbl, tuple):
+            tbl = tbl[bin(cube_idx).count("1") > 4]
         row = tbl[config]
         # Count edges until -1 sentinel
         n = 0
