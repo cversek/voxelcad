@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
+  It is smaller than the requested size when the extent is not a whole number
+  of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
+  resolution are unchanged.
+
 ### Fixed
 
 - Exported meshes were displaced along +x, +y and +z by `mc_stride - 0.5`
@@ -16,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   smoothing.
 - `method='cdt'` read its distance field two strided voxels off, and could emit
   stray surface at the grid border.
+- A part whose size is not a whole number of voxels came out up to one voxel
+  too large on the far side of each axis. Its voxels are slightly smaller than
+  the requested `voxel_size`, and meshes are now drawn with that real size.
 - `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along
   each axis.
 

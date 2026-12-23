@@ -947,7 +947,7 @@ class VoxelModel:
         new_grid = VoxelGrid(xlim=self.grid.xlim + v[0],
                              ylim=self.grid.ylim + v[1],
                              zlim=self.grid.zlim + v[2],
-                             voxel_size=self.grid.voxel_size_vector)
+                             voxel_size=self.grid.voxel_size)
         return TransformedModel(self, M4, M4inv, new_grid)
 
     def rotate_x(self, degrees, **kwargs):
@@ -1013,7 +1013,7 @@ class VoxelModel:
         ylim = (Ct[:,1].min(), Ct[:,1].max())
         zlim = (Ct[:,2].min(), Ct[:,2].max())
         new_grid = VoxelGrid(xlim, ylim, zlim,
-                             voxel_size=self.grid.voxel_size_vector)
+                             voxel_size=self.grid.voxel_size)
         return TransformedModel(self, M4, M4inv, new_grid)
 
     def _ensure_rendered(self):
@@ -1197,7 +1197,7 @@ class TransformedModel(VoxelModel):
         ylim = (Ct[:,1].min(), Ct[:,1].max())
         zlim = (Ct[:,2].min(), Ct[:,2].max())
         return VoxelGrid(xlim, ylim, zlim,
-                         voxel_size=source.grid.voxel_size_vector)
+                         voxel_size=source.grid.voxel_size)
 
     def apply_transformation(self, M, Minv):
         """Compose: convert 3x3 to 4x4, then compose with existing."""
