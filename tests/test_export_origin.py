@@ -39,11 +39,9 @@ def read_binary_stl(path):
     return tris['v'].reshape(-1, 3).astype(np.float64)
 
 
-# The mesh kernels carry a separate, pre-existing sub-grid alignment offset
-# (half a voxel at stride 1, growing with mc_stride; CDT paths differ by
-# about a voxel more).  It is not part of this fix, so the tolerances below
-# are positional: a few strided voxels, versus the 10..30 mm (30..90 voxel)
-# error of an unapplied grid origin.
+# These tests are about the grid origin (10..30 mm, 30..90 voxels), so a few
+# strided voxels of tolerance are enough.  Sub-voxel placement of the faces is
+# held in test_export_face_position.py.
 def pos_tol(stride):
     return 2.5 * stride * VS
 
