@@ -457,7 +457,10 @@ class VoxelModel:
         The bytes are measured, on boxes and balls.
         """
         res = self.grid.res_vector.astype(float)
-        count, samples = res.prod(), res.prod()/mc_stride**3
+        count = res.prod()
+        # An outward offset takes room on every side
+        res += 2*max(0.0, -isovalue)/self.grid.voxel_size_vector
+        samples = res.prod()/mc_stride**3
         if isovalue != 0.0:
             inside = 5*count + 55*samples
         elif method == 'cdt':
@@ -479,6 +482,12 @@ class VoxelModel:
                 "exact=True needs a part made of shapes, such as Cube or "
                 "Cylinder, and this one is only voxels: an array, an imported "
                 "mesh, or voxel_data set by hand. Leave exact out")
+
+    def _surf_supplied(self):
+        """Whether pv_surf was handed to the model, and not made here: it has
+        no options to compare."""
+        return (self.pv_surf is not None
+                and self.pv_surf is not self._surf_cache.get('mesh'))
 
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""
@@ -842,18 +851,10 @@ class VoxelModel:
                                       mc_stride, lowpass_cutoff)
         if exact:
             self._check_exact(isovalue)
-        if method == 'auto':
+        if method != 'cdt' or isovalue != 0.0:
+            # 'auto' is 'fast_smooth', and an offset surface has one way
             method = 'fast_smooth' if isovalue == 0.0 else 'cdt'
-        if method == 'fast_smooth' and isovalue != 0.0:
-            import warnings
-            warnings.warn(
-                f"Scaled smoothing only supports isovalue=0.0 (got "
-                f"{isovalue}). Falling back to CDT method.",
-                stacklevel=2)
-            method = 'cdt'
-        # A mesh handed to the model, not made here, has no options to compare
-        supplied = (self.pv_surf is not None
-                    and self.pv_surf is not self._surf_cache.get('mesh'))
+        supplied = self._surf_supplied()
         if exact and cache and supplied:
             raise ValueError("This model holds a mesh that was given to it, in "
                              "pv_surf. exact=True needs one made here: add "
@@ -895,8 +896,10 @@ class VoxelModel:
         # Of the sampled field: from the grid's own place, and its border.
         # Every other way below drops the border at stride 1, keeps it above.
         shift, border = np.zeros(3), 0 if mc_stride == 1 else 1
-        # Loss check: an offset surface (isovalue != 0) is meant to differ
+        # Loss check: an offset surface (isovalue != 0) is meant to differ, so
+        # there the part before the offset is checked, further down
         stats = {} if isovalue == 0.0 else None
+        own_stats = None
         if method == 'fast_smooth':
             # Try fully fused path (streaming, no intermediate SDF volume)
             from voxelcad._kernels import fused_mesh_export as _fused_me
@@ -1163,7 +1166,7 @@ class VoxelModel:
             self.pv_surf = pv_surf
             self._surf_cache = {'mesh': pv_surf, 'options': options,
                                 'voxels': self.voxel_data, 'grid': self.grid,
-                                'stats': stats}
+                                'stats': own_stats if stats is None else stats}
         # Decimate after caching so cached mesh stays full-res
         if target_reduction > 0 and pv_surf.n_cells > 0:
             _t0 = time.time()
