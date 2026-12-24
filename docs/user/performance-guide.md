@@ -58,7 +58,7 @@ When a part is not a whole number of voxels long, the count is rounded up and th
 A voxel takes one bit, so a grid of 1024^3 takes 128 MB and one of 2048^3 takes 1 GB.
 
 - A boolean needs three times that while it is rendered, two operands and the result, however many parts it is made of; a few times more if operands on the right are booleans themselves.
-- A part whose voxels would take more than half of the free memory is refused with a `MemoryError`, before anything is allocated. The message names a `voxel_size` that would fit.
+- A part is refused with a `MemoryError` if rendering it, or the export, would take more than half of the free memory. That is told before anything is computed, and the message names a `voxel_size` that would fit. Limits on the process (`ulimit -v`) and on a Linux container count too.
 - One part with small voxels makes the whole boolean fine: see [Grid Matching](boolean-operations.md#grid-matching).
 
 <a id="boolean-operation-speed"></a>

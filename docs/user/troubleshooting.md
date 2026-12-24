@@ -41,11 +41,11 @@ Your code sets `ENV.use_cython = True` although the kernel is missing. See above
 
 ### MemoryError: "This part takes ... voxels"
 
-The voxels alone would take more than half of the free memory, so nothing was rendered. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`: it takes the default of 0.01, and the finest size counts for the whole boolean.
+The voxels, or the export, would take more than half of the free memory, so nothing was computed. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`: it takes the default of 0.01, and the finest size counts for the whole boolean.
 
 ### Out of memory, or "Killed"
 
-"Killed" without a Python traceback means that the operating system stopped the process. The check above looks at the voxels of one part only. Use a larger `voxel_size`, keep fewer large parts at once, or export with `mc_stride=2` and [without the options that need the whole mesh](exporting.md#time-and-memory).
+"Killed" without a Python traceback means that the operating system stopped the process. The check above looks at one part only, and estimates what its surface takes. Use a larger `voxel_size`, keep fewer large parts at once, or export with `mc_stride=2` and [without the options that need the whole mesh](exporting.md#time-and-memory).
 
 ### The export is slow
 
@@ -83,7 +83,7 @@ Sphere(r=5, voxel_size=0.5).export("rough.stl")
 Sphere(r=5, voxel_size=0.05).export("smooth.stl")
 ```
 
-`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
+`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes, if you give both the same options. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
 
 ### Boolean result looks wrong
 

@@ -10,18 +10,19 @@ python -m pytest tests/ -k "sphere"                   # by name
 
 | Subject | Files in `tests/` |
 |---------|-------|
-| Shapes, transforms | `test_primitives`, `test_transforms`, `test_edge_cases` |
+| Shapes, transforms | `test_primitives`, `test_transforms`, `test_edge_cases`, `test_gyroid_phi` |
 | Voxel size and grid | `test_voxel_pitch` |
-| Booleans | `test_csg_truth`, `test_lazy_csg`, `test_same_grid_boolean`, `test_query_planner`, `test_nested_csg_planning` |
+| Booleans | `test_csg_truth`, `test_lazy_csg`, `test_same_grid_boolean`, `test_query_planner`, `test_nested_csg_planning`, `test_csg_second_evaluator` |
 | Packed bits; kernel against NumPy | `test_endian_regression`, `test_fallback_paths` |
 | Export: options, place, faces, closed | `test_export`, `test_export_origin`, `test_export_face_position`, `test_closed_surface`, `test_filter_first`, `test_offset_surface`, `test_surface_cache` |
 | Warnings about the mesh | `test_thin_wall_warning`, `test_far_voxels`, `test_closed_gap_warning` |
-| Input that is refused | `test_refused_input` |
+| Input that is refused, memory | `test_refused_input` |
+| Number of threads | `test_threads` |
 | Import, 3MF | `test_from_mesh`, `test_read_3mf`, `test_mesh_3mf` |
 | Decimation, texture | `test_mesh_repair`, `test_mesh_texture` |
 | Manufacturing checks | `test_mfg*`, `test_lint*` |
 | Build and stale kernels | `test_kernel_build` |
-| Snippets and links of the docs | `test_docs_snippets` |
+| Snippets and links of the docs, examples, benchmarks | `test_docs_snippets`, `test_examples`, `test_benchmarks` |
 
 ## Writing Tests
 

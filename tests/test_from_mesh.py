@@ -41,7 +41,8 @@ def turns_around(points, mesh):
 
 def same_as_by_angles(mesh, voxel_size):
     model = VoxelModel.from_mesh(mesh, voxel_size=voxel_size)
-    wanted = turns_around(centers(model), mesh) > 0
+    # The surface is moved by a hair, or the centers the other way
+    wanted = turns_around(centers(model) + mesh_fill.NUDGE*voxel_size, mesh) > 0
     np.testing.assert_array_equal(filled(model).ravel(), wanted)
     return model
 
@@ -113,6 +114,48 @@ def test_a_center_on_a_face_belongs_to_the_side_it_starts():
         assert not (left & right).any()
         assert (left | right).any(axis=axis).sum() == 9
         assert (left | right).sum() == 9 * 5
+
+
+@pytest.mark.parametrize("turn", [
+    None, ((0, 0, 1), 45), ((1, 0, 0), 45), ((0, 1, 0), 45), ((1, 1, 1), 120)],
+    ids=['straight', 'z', 'x', 'y', 'corner'])
+@pytest.mark.parametrize("far", [0, 3000])
+def test_a_wall_on_voxel_centers_comes_back_flat(turn, far):
+    """An STL has its points in single precision, so those of one wall lie a
+    little to both sides of the centers.  All of them count as filled, or none.
+    """
+    from voxelcad.voxel_grid import VoxelGrid
+    size, middle = 0.2, far + 0.1
+    side = np.full(3, 2.0)
+    if turn and turn[1] == 45:
+        side[np.array(turn[0]) == 0] = np.sqrt(2)
+    box = pv.Cube(x_length=2*side[0], y_length=2*side[1], z_length=2*side[2])
+    box = box.triangulate().subdivide(4)
+    if turn:
+        box = box.rotate_vector(*turn)
+    points = np.asarray(box.points, float) + middle
+    noise = np.random.default_rng(1).integers(-3, 4, points.shape)
+    points = points.astype('float32')
+    points += noise * np.spacing(points)
+    grid = VoxelGrid(*[(far - 5, far + 5)] * 3, voxel_size=size)
+    part = VoxelModel.from_mesh(pv.PolyData(points, box.faces), grid=grid)
+    got, at = filled(part).ravel(), centers(part) - middle
+    # The six walls, as directions away from the middle
+    walls = np.concatenate([np.eye(3), -np.eye(3)])
+    if turn:
+        walls = np.asarray(pv.PolyData(walls).rotate_vector(*turn).points)
+    beyond = at @ walls.T - np.tile(side, 2)
+    np.testing.assert_array_equal(got[(beyond < -0.01).all(axis=1)], True)
+    np.testing.assert_array_equal(got[(beyond > 0.01).any(axis=1)], False)
+    seen = []
+    for wall in range(6):
+        others = np.delete(beyond, wall, axis=1)
+        on = (np.abs(beyond[:, wall]) < 0.01) & (others < -0.01).all(axis=1)
+        assert on.sum() > 50
+        assert len(np.unique(got[on])) == 1
+        seen.append(got[on][0])
+    # Two opposite walls: one is filled and one not, so the width is right
+    assert all(seen[i] != seen[i + 3] for i in range(3))
 
 
 def test_a_cavity_stays_empty_and_pieces_stay_apart():

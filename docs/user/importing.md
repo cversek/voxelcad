@@ -34,7 +34,7 @@ large = VoxelModel.from_mesh(mesh.scale(5).rotate_z(30), voxel_size=0.1)
 
 ## Text
 
-PyVista makes letters as a closed mesh. See [Text and Other Outlines](geometry-catalog.md#text-and-other-outlines).
+Letters come from a font by way of a mesh. See [Text and Other Outlines](geometry-catalog.md#text-and-other-outlines).
 
 ## Start from an Array
 
