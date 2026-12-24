@@ -257,6 +257,16 @@ def test_no_tiers_and_no_triangles_are_no_error(meshes):
     assert displace_texture(pv.PolyData(), TIER).n_cells == 0
 
 
+@pytest.mark.parametrize("shape", [Sphere, Cube])
+def test_four_voxels_to_a_period_are_enough(shape):
+    mesh = shape(3, voxel_size=0.1).render_surface_mesh(mc_stride=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        displace_texture(mesh, Tier(0.4, 0.05))
+    with pytest.warns(UserWarning, match='3.[0-9] of their edges'):
+        displace_texture(mesh, Tier(0.32, 0.05))
+
+
 def test_triangles_too_large_for_the_period_are_told(meshes):
     with pytest.warns(UserWarning, match='too large for this texture'):
         displace_texture(meshes['cube'], [TIER, Tier(0.15, 0.1)])
