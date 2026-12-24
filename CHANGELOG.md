@@ -80,8 +80,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A part whose size is not a whole number of voxels came out up to one voxel
   too large on the far side of each axis. Its voxels are slightly smaller than
   the requested `voxel_size`, and meshes are now drawn with that real size.
+- A part of a whole number of voxels could get one more on each axis, since the
+  voxel size is kept in single precision: at 0.35, 0.7 and 0.9 mm nearly always,
+  and a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
 - `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along
   each axis.
+
+### Worth knowing
+
+These follow from the fixes above:
+
+- Some thin parts vanish or shrink at a coarse `mc_stride`, where the old
+  displacement used to thicken them: a plate of two voxels at the default
+  stride 2 keeps 37 % of its volume. It needs `mc_stride=1` or smaller voxels.
+- Closing the surface joins solid corners that touch, so gaps of about one voxel
+  can close as well. A fine gyroid at coarse voxels can come out with sealed
+  hollows. Use voxels that put several across the narrowest channel.
 
 ## [0.1.0] - 2026-04-02
 
