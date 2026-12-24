@@ -145,6 +145,7 @@ That leaves one question for you. A wire held at both ends may be 0.8 mm, one th
 
 - **Give it the mesh you will upload.** A model works too; it is checked with the mesh of `render_surface_mesh()`, which is not the one `export()` writes by default. Lengths are in mm.
 - **How it measures.** From each triangle a ray goes through the material to the other side, and one through the gap in front. If the two sides face each other within 30 degrees, the ray's length is the thickness, or the gap. It is as exact as the mesh, whatever the voxels were. A mesh from voxels is thinner than its design in places: in tests on voxels of 0.07 and 0.1 mm it read up to 2 voxels low and up to 1.5 high.
+- **Limits.** A neck or a gap thinner than 0.001 mm, as between two bodies that only touch along an edge, can be passed over: the folds that decimation leaves are that thin too. Rough surfaces take long: 26000 triangles took 1 s smooth and 50 s with bumps of 0.6 of a triangle.
 - **Sharp edges don't count as thin walls.** A wedge of more than 30 degrees is an edge; a slimmer one fails, as a blade or a needle does.
 - **A wire** is narrower than 2.5 times its thickness, a wall is wider. The `wire` line fails under the limit for a supported wire. Up to the limit for a free one it says `LOOK`.
 - **Raised or engraved detail counts.** A ridge 0.4 mm wide is a thin wall and a line engraved 0.2 mm wide a narrow gap, however low they are. Vendors often allow more there. Only burrs and folds narrower than a twentieth of the smallest limit, 0.015 mm here, are passed over.
