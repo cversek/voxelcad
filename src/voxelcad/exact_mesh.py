@@ -34,16 +34,17 @@ from voxelcad.mesh_cross import crossings
 from voxelcad.shape_tree import Shape
 
 #: How far a point may move, in diagonals of a cell of samples.  The mesh runs
-#: between samples inside and outside, so its place in a cell can be wrong by
-#: the size of the cell, and that is its diagonal.  Sharp corners need most of
-#: it: a cube's is up to 0.9 diagonals off, where half the points move by 0.1.
+#: between samples inside and outside, so its place can be wrong by the size of
+#: a cell, and that is its diagonal: the corner of a cube is up to 0.9 off, where
+#: half of all points move by 0.1.  Smoothing cuts off more of a sharper edge;
+#: a point on an edge may go twice as far, which reaches those from 15 degrees.
 REACH = 1.0
 #: Rounds of cutting: a narrow face between two others needs a second one
 CUTS = 3
 #: Slides without a gain before the rest is left as it is
 SLIDES = 4
 #: How often points are put elsewhere and the cuts around them made again
-TRIES = 10
+TRIES = 5
 #: Bad triangles from which on a try must mend a tenth, or it was the last
 HOPELESS = 100
 #: Triangles steeper than this against their surface count as folded (cosine)
@@ -57,13 +58,15 @@ SMOOTH = 0.9994
 MERGE = 1.0
 #: How often that is done in a row, and how often with new patches and slides
 MERGES = 10
-ROUNDS = 3
+ROUNDS = 8
 #: The most points around a patch that is filled anew
 RIM = 30
 #: Share of folded triangles from which on the shape is too fine for all that
 DENSE = 0.25
 #: How often all is done again without patches in more and more places
 AGAIN = 6
+#: Rounds of leaving the places as they were that can't be mended
+LEFT = 3
 #: Points nearer than this to each other, in samples, are in one place
 APART = 1e-4
 
@@ -268,7 +271,8 @@ class _Surfaces:
         `base`, and facing the way of `normal`, which the far side of a thin
         wall does not."""
         moved, slopes, good = self.meet(points, surfaces)
-        good &= np.linalg.norm(moved - base, axis=1) < self.reach
+        good &= np.linalg.norm(moved - base, axis=1) < (
+            self.reach * min(surfaces.shape[1], 2))
         # Two that lie in one place make no edge, nor a corner with a third
         for i, j in np.argwhere(np.triu(np.ones(2 * (slopes.shape[1],)), 1)):
             good &= np.abs(_dot(slopes[:, i], slopes[:, j])) < SMOOTH
@@ -546,6 +550,7 @@ class _Net:
         bad = self._unfold()
         if len(bad) > max(HOPELESS, DENSE * len(self.faces)):
             return bad
+        fewest, waited = len(bad), 0
         for _ in range(ROUNDS if self.joining else 0):
             before, tried = (len(self.faces), len(bad)), set()
             bad = np.union1d(bad, self._around(self._in_one_place()))
@@ -560,6 +565,10 @@ class _Net:
             if (len(self.faces), len(bad)) == before:
                 break
             bad = self._unfold()
+            waited = 0 if len(bad) < fewest else waited + 1
+            fewest = min(fewest, len(bad))
+            if waited == 2:
+                break
         return bad
 
     def copy(self):
@@ -798,7 +807,9 @@ class _Net:
                          for p in faces[t] for q in faces[t]
                          if p in at and q in at}
                 filled = _ears(self.place[rim] @ across.T, taken)
-                if filled is not None:
+                if filled is not None and not self._farther(
+                        np.array(rim)[np.array(filled)],
+                        self.faces[list(region)]):
                     used |= region
                     new.append(([[rim[i] for i in tri] for tri in filled], k,
                                 self.was[list(region)].sum(axis=0),
@@ -821,6 +832,14 @@ class _Net:
                 ('joined', np.ones(sum(count), dtype=bool))):
             setattr(self, name, np.concatenate([getattr(self, name), values]))
         return np.flatnonzero(wrong[keep])
+
+    def _farther(self, new, old):
+        """Whether a new patch lies farther from the part than the old one did:
+        it can cover a gap in the plane that is not on its rim."""
+        now, before = (np.minimum(np.abs(self.surfaces.value(
+            self.place[tri].mean(axis=1))), self.surfaces.reach).max()
+            for tri in (new, old))
+        return now > before + 0.05 * self.surfaces.step
 
     def _rim(self, triangles):
         """The points around a patch of triangles in order; None if it has a
@@ -1010,6 +1029,14 @@ def _moved(points, faces, tree, spacing):
     part, inside = start.part(start.busy())
     if inside.any():
         cut, bad = part.finished()
+        # Where that failed the mesh stays as it was, and all is cut once more
+        for _ in range(LEFT):
+            if len(bad) == 0:
+                break
+            stay = np.unique(part.faces[cut.origin[bad]])
+            part.place[stay], part.labels[stay] = part.base[stay], -1
+            cut = part.copy()
+            bad = cut.finish()
     for tries in range(AGAIN + 1):
         net = start.copy()
         if inside.any():

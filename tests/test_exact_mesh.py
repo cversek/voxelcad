@@ -258,6 +258,16 @@ def test_common_holes_have_no_chips(name):
         assert np.abs(away['implicit_distance']).max() < .25 * V
 
 
+@pytest.mark.parametrize('stride', [1, 2])
+def test_a_flat_cone_keeps_its_rim(stride):
+    """Smoothing takes two to three voxels off an edge of 20 degrees."""
+    part = Cylinder(3, r1=8, r2=0, voxel_size=V)
+    rim = [np.hypot(*np.asarray(mesh.points).T[:2]).max() for mesh in (
+        part.render_surface_mesh(mc_stride=stride), exact(part, mc_stride=stride))]
+    assert rim[0] < 7.2
+    assert rim[1] == pytest.approx(8, abs=1e-4)
+
+
 def test_ears():
     square = np.array([[0, 0], [1, 0], [2, 0], [2, 2], [0, 2.]])
     notch = np.array([[0, 0], [3, 0], [3, 3], [2, 1], [0, 3.]])
@@ -346,6 +356,46 @@ def test_a_surface_inside_the_part_is_none():
             assert surfaces.try_on(point, surface[:, None], point)[1] == ends
 
 
+def surfaces_at(part, *places):
+    """The part's surfaces, and the number of the one that ends it at each of
+    these places."""
+    surfaces = exact_mesh._Surfaces(Shape(shape_of(part)), np.full(3, 1.0))
+    return surfaces, surfaces.shape.nearest(np.array(places, float), 2.0)[1]
+
+
+def test_an_edge_ends_at_its_corner():
+    """Past the corner of a hole the wall's plane runs on under the plate's
+    top: a point there lies on both planes, and still on no edge."""
+    surfaces, pair = surfaces_at(drilled('square_hole')[0],
+                                 [3, 1, 1], [5, 5, 3])
+    along = np.array([[3, 1, 3.], [3, 2.9, 3], [3, 3.1, 3], [3, 5, 3]])
+    _, good = surfaces.try_on(along, np.tile(pair, (4, 1)), along)
+    assert good.tolist() == [True, True, False, False]
+
+
+def test_a_round_end_runs_on_into_the_flat_side():
+    surfaces, (flat, end, top) = surfaces_at(
+        drilled('slot')[0], [2, 3, 1], [9, 0, 1], [0, 8, 3])
+    at = np.array([[5.8, 3, 1.]] * 3)
+    assert surfaces.run_on(at, np.array([flat, end, flat]),
+                           np.array([end, flat, top])).tolist() == [
+                               True, True, False]
+    # There is no place where they make an edge either
+    _, good = surfaces.try_on(at, np.tile([flat, end], (3, 1)), at)
+    assert not good.any()
+
+
+def test_two_planes_in_one_place_make_no_corner():
+    part = box(8, 8, 8) | box(4, 12, 8)     # their tops are one plane
+    surfaces, (side,) = surfaces_at(part, [4, 1, 1])
+    tops = [k for k in range(12) if abs(surfaces.shape.on(
+        np.array([[1, 1, 4.]]), np.array([k]))[0][0]) < 1e-9]
+    assert len(tops) == 2
+    point = np.array([[4, 1, 4.]])
+    assert surfaces.try_on(point, np.array([[side, tops[0]]]), point)[1]
+    assert not surfaces.try_on(point, np.array([[side, *tops]]), point)[1]
+
+
 def test_the_far_side_of_a_wall_is_not_taken():
     """The nearest surface can be the other side of a thin wall: the way the
     mesh faces tells them apart."""
@@ -413,7 +463,10 @@ def test_no_point_moves_far():
         net = exact_mesh._moved(before.points, triangles(before),
                                 shape_of(part), np.full(3, 2*V))
         moved = np.linalg.norm(net.place - net.base, axis=1)
-        assert .3 < moved.max() < np.sqrt(3) * 2 * V
+        # Two diagonals of a cell of samples for an edge, and one for a face
+        assert .3 < moved.max() < 2 * np.sqrt(3) * 2 * V
+        face = net.labels[:, 1] < 0
+        assert moved[face].max() < np.sqrt(3) * 2 * V
 
 
 def test_the_sides_of_a_thin_wall_stay_apart():
