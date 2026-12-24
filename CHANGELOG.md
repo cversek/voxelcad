@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its unit, millimetres, and its triangles share their points.
   `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
   when that is not closed.
+- `VoxelModel.from_mesh()` turns a closed surface into a part to edit: an STL,
+  PLY, OBJ or 3MF file, or a PyVista mesh. `VoxelModel` can be imported from
+  `voxelcad`. `voxelcad.mesh_3mf.read_3mf()` reads a 3MF file as a mesh in
+  millimetres, with its transforms and components applied.
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.
