@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `union_all()` printed a line for each part.
 - `pip install` compiles the kernel. It was left out, and the default smoothing
   export failed until `build_ext --inplace` was run by hand. Without a working
   compiler the install still succeeds, without the kernel; without OpenMP the

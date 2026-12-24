@@ -411,7 +411,9 @@ class VoxelModel:
                 Higher = sharper cutoff, more ringing near thin features.
             cache: If True, keep the mesh in self.pv_surf and return it again
                 when the same options are asked for. Other options make a
-                new mesh, which takes its place.
+                new mesh, which takes its place. So does a new array in
+                voxel_data; changing the array in place is not noticed, and
+                returns the old mesh.
             only_largest_component: If True, keep only the largest
                 connected component.
             target_reduction: Fraction of triangles to remove (0.0-0.95).
@@ -1349,8 +1351,6 @@ class TransformedModel(VoxelModel):
 
 def union_all(models):
     u = models[0]
-    print(f"union_all #{0}: u.grid.sv: {u.grid.compute_size_vector()}")
-    for i,m in enumerate(models[1:]):
+    for m in models[1:]:
         u |= m
-        print(f"union_all #{i+1}: u.grid.sv: {u.grid.compute_size_vector()}")
     return u

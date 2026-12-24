@@ -49,3 +49,9 @@ def test_union_all():
     result.render_volume()
     assert result.voxel_data is not None
     assert result.voxel_data.sum() > 0
+
+
+def test_union_all_prints_nothing(capfd):
+    union_all([Cube(size=2, voxel_size=LOW_RES_VS),
+               Sphere(r=2, voxel_size=LOW_RES_VS)]).render_volume()
+    assert capfd.readouterr().out == ""
