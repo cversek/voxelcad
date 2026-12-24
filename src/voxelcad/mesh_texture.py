@@ -155,7 +155,9 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         edge = np.median(np.linalg.norm(
             points[faces[:, 0]] - points[faces[:, 1]], axis=1))
         finest = min(tier.period for tier in tiers)
-        if edge * EDGES_PER_PERIOD > finest:
+        # The edges of a mesh from voxels of 0.1 are 0.1 to 0.105 long: four
+        # voxels to a period are enough, whatever the shape
+        if edge * EDGES_PER_PERIOD > 1.1 * finest:
             warnings.warn(
                 f"The triangles are too large for this texture: a period of "
                 f"{finest:g} is {finest / edge:.1f} of their edges, and "
