@@ -93,7 +93,8 @@ model.export("clearance.stl", isovalue=-0.2)   # and 0.2 mm further out
 
 `isovalue` moves the whole surface by that distance: a clearance for a fit, or the inside of a shell. Outward, sharp
 edges come out round. Inward, a wall thinner than twice the distance goes, and small pieces of it can be left:
-`only_largest_component=True` drops them. An offset takes about 30 s and 3.4 GB for a lattice of 300 voxels a side,
+`only_largest_component=True` drops them. Before a large step outward use `mc_stride=1`: the offset starts from the
+mesh, and a corner or a thin edge that a coarse mesh lost does not grow back. An offset takes about 30 s and 3.4 GB for a lattice of 300 voxels a side,
 4 s and 0.9 GB with `mc_stride=2`. The default `'auto'` is the faster of the two methods and lies closer to the voxels.
 
 ### A Closed Mesh Under a Size Limit
