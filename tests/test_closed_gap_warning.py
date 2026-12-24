@@ -12,7 +12,6 @@ import pytest
 
 import voxelcad
 import voxelcad._kernels as kernels
-import voxelcad.voxel_model as voxel_model
 from voxelcad import (ClosedGapWarning, Cube, Cylinder, GyroidCube, Sphere,
                       ThinWallWarning)
 from voxelcad.mesh_check import (_empty_regions, field_stats, lost_allowed,
@@ -23,17 +22,7 @@ from voxelcad.voxel_model import VoxelModel
 
 from .test_export_face_position import FUSED, all_paths
 
-
-@pytest.fixture(autouse=True)
-def sampled_first(monkeypatch):
-    """The parts here are made for filter_first=False, where more gets lost.
-
-    So that is the default in this file, and tests of the real one pass
-    filter_first=True.
-    """
-    real = voxel_model._filters_first
-    monkeypatch.setattr(voxel_model, '_filters_first',
-                        lambda first, *args: real(bool(first), *args))
+pytestmark = pytest.mark.usefixtures('sampled_first')
 
 
 VS = 0.25

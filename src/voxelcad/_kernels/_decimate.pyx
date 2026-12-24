@@ -103,15 +103,8 @@ cdef double best_place(Mesh *m, int u, int v, double *x) noexcept nogil:
                  + (q[1] * q[2] - q[0] * q[5]) * q[8]) / det
         x[2] = -(c * q[3] + (q[1] * q[2] - q[0] * q[5]) * q[6]
                  + (q[0] * q[4] - q[1] * q[1]) * q[8]) / det
-        # Not far from the edge, or the two planes were nearly one
-        a = b = 0
-        for k in range(3):
-            c = x[k] - 0.5 * (s[k] + t[k])
-            a += c * c
-            c = s[k] - t[k]
-            b += c * c
-        if a <= 4 * b:
-            return error_at(q, x[0], x[1], x[2])
+        # Where it lies far off, the triangles there turn over: see turns()
+        return error_at(q, x[0], x[1], x[2])
     for k in range(3):
         tried[0][k] = 0.5 * (s[k] + t[k])
         tried[1][k] = s[k]
@@ -135,10 +128,9 @@ cdef inline int push_edge(Mesh *m, int u, int v) noexcept nogil:
     return push(m, e)
 
 
-cdef int turns(Mesh *m, int point, int other, const double *x, double cosine,
-               double shape) noexcept nogil:
-    """Whether a triangle at `point` without `other` turns over or becomes a
-    needle when the point moves to x."""
+cdef int turns(Mesh *m, int point, int other, const double *x) noexcept nogil:
+    """Whether a triangle at `point` without `other` turns by more than about
+    80 degrees when the point moves to x."""
     cdef int c = m.first[point], face, k
     cdef double old[3]
     cdef double new[3]
@@ -148,7 +140,7 @@ cdef int turns(Mesh *m, int point, int other, const double *x, double cosine,
     cdef double ab[3]
     cdef double so[3]
     cdef double sn[3]
-    cdef double dot, no, nn, lo, ln, was, now
+    cdef double dot, no, nn, lo
     while c >= 0:
         face = c // 3
         if m.alive[face]:
@@ -157,16 +149,12 @@ cdef int turns(Mesh *m, int point, int other, const double *x, double cosine,
                     m.f[3 * face + (k + 2) % 3] != other:
                 a = m.p + 3 * m.f[3 * face + (k + 1) % 3]
                 b = m.p + 3 * m.f[3 * face + (k + 2) % 3]
-                lo = ln = 0
+                lo = 0
                 for k in range(3):
                     ab[k] = b[k] - a[k]
                     so[k] = s[k] - a[k]
                     sn[k] = x[k] - a[k]
-                    lo += so[k] * so[k] + (s[k] - b[k]) * (s[k] - b[k])
-                    ln += sn[k] * sn[k] + (x[k] - b[k]) * (x[k] - b[k])
-                dot = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
-                lo += dot
-                ln += dot
+                    lo += so[k] * so[k] + ab[k] * ab[k]
                 old[0] = ab[1] * so[2] - ab[2] * so[1]
                 old[1] = ab[2] * so[0] - ab[0] * so[2]
                 old[2] = ab[0] * so[1] - ab[1] * so[0]
@@ -176,12 +164,8 @@ cdef int turns(Mesh *m, int point, int other, const double *x, double cosine,
                 dot = old[0] * new[0] + old[1] * new[1] + old[2] * new[2]
                 no = sqrt(old[0]**2 + old[1]**2 + old[2]**2)
                 nn = sqrt(new[0]**2 + new[1]**2 + new[2]**2)
-                was = no / lo if lo > 0 else 0
-                now = nn / ln if ln > 0 else 0
-                if now < shape and now < was:
-                    return 1
                 # One that has no width yet has no side to turn from
-                if was > 1e-9 and dot <= cosine * no * nn:
+                if no > 1e-9 * lo and dot <= 0.2 * no * nn:
                     return 1
         c = m.next[c]
     return 0
@@ -284,18 +268,13 @@ cdef int collapse(Mesh *m, int u, int v, const double *x) noexcept nogil:
 
 cdef void run(Mesh *m, long n_all, long target) noexcept nogil:
     cdef long i, before
-    cdef int k, a, b, level
+    cdef int k, a, b
     cdef int across[2]
     cdef double x[3]
     cdef Edge e
-    cdef double cosine[2]
-    cdef double shape[2]
-    # Without needles first; stricter limits cost accuracy, since good
-    # collapses are then passed over for worse ones
-    cosine[0], cosine[1] = 0.2, 0.0
-    shape[0], shape[1] = 0.002, 0.0
-    level = 0
-    while level < 2 and m.n_faces > target:
+    before = 2 * m.n_faces
+    # A refused edge can become free later: look again until few are
+    while m.n_faces > target and m.n_faces < 0.99 * before:
         before = m.n_faces
         m.size = 0
         for i in range(n_all):
@@ -312,14 +291,10 @@ cdef void run(Mesh *m, long n_all, long target) noexcept nogil:
             if not may_collapse(m, e.u, e.v, across):
                 continue
             best_place(m, e.u, e.v, x)
-            if turns(m, e.u, e.v, x, cosine[level], shape[level]) or \
-                    turns(m, e.v, e.u, x, cosine[level], shape[level]):
+            if turns(m, e.u, e.v, x) or turns(m, e.v, e.u, x):
                 continue
             if collapse(m, e.u, e.v, x):
                 return
-        # A refused edge can become free later: look again until few are
-        if before - m.n_faces < 0.01 * before:
-            level += 1
 
 
 cdef void add_planes(Mesh *m, long n_all, double keep_shape) noexcept nogil:
@@ -375,6 +350,8 @@ def collapse_edges(points, faces, long target, double keep_shape=1e-6):
     than `target` triangles come back when no further edge can go.
     """
     P = np.array(points, dtype=np.float64, order='C').reshape(-1, 3)
+    if not np.isfinite(P).all():
+        raise ValueError("the mesh has points that are nan or infinite")
     # An int counts the numbers of the quadrics, and the corners
     if len(P) > (2**31 - 1) // 10 or len(faces) > (2**31 - 1) // 3:
         raise ValueError(f"a mesh of {len(P)} points and {len(faces)} "

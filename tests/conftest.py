@@ -31,3 +31,16 @@ def cylinder32():
 def gyroid32():
     """GyroidCube size=10 centered, 32^3 resolution."""
     return GyroidCube(size=10, voxel_size=LOW_RES_VS, center=True)
+
+
+@pytest.fixture
+def sampled_first(monkeypatch):
+    """Make filter_first=False the default, where more gets lost.
+
+    For the tests of the warnings, whose parts are made for it. Those of the
+    real default pass filter_first=True.
+    """
+    import voxelcad.voxel_model as voxel_model
+    real = voxel_model._filters_first
+    monkeypatch.setattr(voxel_model, '_filters_first',
+                        lambda first, *args: real(bool(first), *args))

@@ -207,7 +207,7 @@ Worst and best case for flat walls and gaps at `mc_stride=2`, over 12 angles and
 
 The default is no slower: 0.09 s against 0.24 s for a gyroid of 202 voxels a side on 2 threads, and 0.64 s with `mc_stride=1`. It needs 2 bytes of memory for each sample, about twice the packed voxels at `mc_stride=2`. `method='cdt'` always samples first, except for an offset surface.
 
-A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. With `only_largest_component=True` it also tells when more than 3 % of the solid was left out although it is connected to the piece that was kept: the mesh lost a thin bridge. Bodies that are separate in the voxels as well are left out in silence.
+A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when filled voxels in one place have no mesh near them: many within one sample, or a few within three. The thin tip of a needle or of an edge under about 12 degrees can give the warning too, for it really is missing. A loose piece of fewer than 64 voxels, as a lattice has at the corners of its box, is left out in silence by the second rule. With `only_largest_component=True` it also tells when more than 3 % of the solid was left out although it is connected to the piece that was kept: the mesh lost a thin bridge. Bodies that are separate in the voxels as well are left out in silence.
 
 A `ClosedGapWarning` tells the opposite, gaps that the mesh closed:
 
@@ -220,9 +220,9 @@ No warning does not mean that every detail is there. On a big solid the checks d
 
 - **low ribs, letters and logos**: at the default stride, strokes one or two voxels wide and up to four voxels high can vanish completely, and strokes up to three wide and six high can go missing in part. Export parts with fine raised or engraved detail at `mc_stride=1`, with strokes of at least 2 voxels;
 - a thin wall that turns to lace or comes out much too thin;
-- a fin one voxel thick on a big solid: some of its scraps stay, and count as mesh nearby;
-- a single post of one to three voxels that is lost, or a field of thin posts;
-- a plate of one to three voxels close above a big solid (2 to 4 voxels), and a rim one voxel thick around one: the mesh of the solid counts as near;
+- a fin one voxel thick on a big solid: scraps of it stay and count as mesh nearby. Of 40 fins lost at the default stride 15 gave a warning;
+- a lost post of one to three voxels that is less than `8 * mc_stride` voxels high (16 at the default stride), and a lost rib or fin less than `4 * mc_stride` high;
+- a plate of one or two voxels close above a big solid (2 to 5 voxels at the default stride), and a rim one voxel thick around one: the mesh of the solid counts as near;
 - engraved lines and letters, and single round holes of one or two voxels, that fill up;
 - **at `mc_stride=3` and above, most narrow slots and holes that fill up**: the slots and drilled holes tried reach 0.7 to 1.0 times the limit. At `mc_stride=4` a single hole of six voxels can fill up in silence;
 - a channel that is blocked but still open at one end, or sealed hollows of less than one sampled cell altogether, `(mc_stride * voxel_size)^3` (32 voxels at `mc_stride=1`).
