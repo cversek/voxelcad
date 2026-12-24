@@ -74,6 +74,18 @@ def test_functions_agree_with_the_voxels(name, rendered):
     np.testing.assert_array_equal((value < 0)[clear], filled[clear])
 
 
+@pytest.mark.parametrize('kind', [GyroidCube, WigglyGyroidCube,
+                                  HyperWigglyGyroidCube])
+def test_a_shifted_lattice_is_shifted_in_both(kind):
+    part = kind(8, lattice_param=.2, thresh1=-.4, thresh2=.4,
+                phi=[.7, 1.1, .4], voxel_size=V)
+    value, filled = inside(part), None
+    part.render_volume()
+    filled = part._unpack_volume().ravel()
+    clear = np.abs(value) > 1e-6
+    np.testing.assert_array_equal((value < 0)[clear], filled[clear])
+
+
 def test_booleans_of_rendered_parts_keep_their_functions():
     a, b = box(), ball(3.2)
     b.grid = a.grid                      # what a shared grid does

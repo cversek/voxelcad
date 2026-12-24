@@ -24,6 +24,11 @@ def _gyroid_slope(x, y, z):
             cos(y)*cos(z) - sin(z)*sin(x))
 
 
+def _shifted(function, phi):
+    """The function of three angles, each moved on by its phi."""
+    return lambda x, y, z: function(x + phi[0], y + phi[1], z + phi[2])
+
+
 def _wiggled(side, freq, amp, expon, finer):
     """The gyroid function with its angles shifted along its slope, to one side
     (1) or the other (-1); `finer` adds the ripples of the hyper-wiggly one."""
@@ -96,13 +101,9 @@ class GyroidCube(Cube):
         return low + self.structure_param, high + self.structure_param
 
     def _formula(self):
-        phi = self.phi
-
-        def shifted(function):
-            return lambda x, y, z: function(x + phi[0], y + phi[1], z + phi[2])
-
-        sheet = Sheet(shifted(_gyroid), pi * self.lattice_param,
-                      *self._levels(), slope=shifted(_gyroid_slope))
+        sheet = Sheet(_shifted(_gyroid, self.phi), pi * self.lattice_param,
+                      *self._levels(),
+                      slope=_shifted(_gyroid_slope, self.phi))
         return 'and', sheet, super()._formula()
 
     def _render_cython(self, grid, M4inv=None):
@@ -201,8 +202,8 @@ class WigglyGyroidCube(GyroidCube):
         self.w_amp    = w_amp
 
     def _formula(self, finer=False):
-        sheets = [Sheet(_wiggled(side, self.w_freq, self.w_amp, self.w_expon,
-                                 finer),
+        sheets = [Sheet(_shifted(_wiggled(side, self.w_freq, self.w_amp,
+                                          self.w_expon, finer), self.phi),
                         pi * self.lattice_param, *self._levels())
                   for side in (-1, 1)]
         return 'and', ('or', *sheets), Cube._formula(self)
