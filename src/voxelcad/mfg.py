@@ -195,10 +195,17 @@ def _sweep(f, axis, a, shift, edge):
     and more, 1 + 3 + 5 + ... = k^2, so the work follows the size of the
     balls and not of the grid.
 
+    That is what happens without the compiled kernel, which gets the same
+    numbers in a time that does not depend on the size of the balls.
+
     shift  0: results at the same places as f;
            1: results half a voxel further, -1: half a voxel back.
     edge   value of f outside the grid.
     """
+    from voxelcad import _kernels
+    if _kernels.lowest_along_axis is not None and f.size:
+        _kernels.lowest_along_axis(f, axis, a, shift, edge)
+        return
     g = np.moveaxis(f, axis, 0)
     n, across, rest = g.shape
     step = max(1, BLOCK // max(1, n * rest))

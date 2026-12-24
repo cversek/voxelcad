@@ -20,7 +20,7 @@ from libc.math cimport cos, sin, fabs, sqrt, pow as cpow
 from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
 from libc.string cimport memset, memcpy
 from libc.stdlib cimport malloc, free
-from cython.parallel cimport prange, threadid
+from cython.parallel cimport parallel, prange, threadid
 
 # pthread declarations for pipeline overlap (OPT 10)
 cdef extern from "pthread.h" nogil:
@@ -3922,3 +3922,117 @@ def fused_mesh_export(
     verts_np.resize((nv_final, 3), refcheck=False)
     faces_np.resize((nf_final, 3), refcheck=False)
     return verts_np, faces_np
+
+
+# ---------------------------------------------------------------------------
+# Squared distances along an axis, for the balls of voxelcad.mfg
+# ---------------------------------------------------------------------------
+
+ctypedef fused sweep_t:
+    short
+    int
+    long long
+
+
+cdef inline long long _floor_div(long long p, long long q) noexcept nogil:
+    """p / q rounded down, for q > 0.  C rounds towards zero."""
+    cdef long long d = p / q
+    return d - 1 if (p % q) < 0 else d
+
+
+cdef void _lowest_parabola(const long long *f, int n, long long a, int shift,
+                           long long *out, int *at, long long *since) noexcept nogil:
+    """out[i] = min over j of f[j] + a (2 (i - j) + shift)^2, for n + 2 values f
+    whose first and last lie just outside the n places asked for.
+
+    The lower envelope of the parabolas, with whole numbers only: where one takes
+    over from another is rounded down to the last place where it does not.
+    """
+    cdef int k = 0, q, i
+    cdef long long s, x, d
+    at[0] = 0
+    for q in range(1, n + 2):
+        while True:
+            # First x, in half steps from f[0], at which q is lower than at[k]
+            s = _floor_div(
+                f[q] - f[at[k]] + 4 * a * (<long long>q * q - <long long>at[k] * at[k]),
+                4 * a * (q - at[k])) + 1
+            if k > 0 and s <= since[k]:
+                k -= 1
+            else:
+                break
+        k += 1
+        at[k] = q
+        since[k] = s
+    q = k
+    k = 0
+    for i in range(n):
+        x = 2 * (i + 1) + shift
+        while k < q and since[k + 1] <= x:
+            k += 1
+        d = x - 2 * at[k]
+        out[i] = f[at[k]] + a * d * d
+
+
+def lowest_along_axis(sweep_t[:, :, :] f, int axis, long long a, int shift,
+                      long long edge, int n_threads=0):
+    """Replace f by the lowest f(j) + a (distance to j)^2 along an axis.
+
+    Distances are in half voxels.  shift 1 or -1 puts the results half a voxel
+    further or back.  `edge` is the value of f just outside the grid.  With
+    shift 0 or -1 a line of nothing but 0 stays as it is if `edge` is 0 too.
+    Time goes with the number of voxels,
+    however far the lowest value lies.
+    """
+    cdef Py_ssize_t *strides = f.strides
+    cdef char *base = <char *>&f[0, 0, 0] if f.shape[0] and f.shape[1] and f.shape[2] else NULL
+    if base == NULL:
+        return
+    cdef int other = 0 if axis != 0 else 1
+    cdef int inner = 3 - axis - other
+    cdef Py_ssize_t n = f.shape[axis], rows = f.shape[other], cols = f.shape[inner]
+    cdef Py_ssize_t sn = strides[axis], srow = strides[other], scol = strides[inner]
+    cdef Py_ssize_t r, c, c0, b, i, wide
+    cdef int block = 32
+    cdef long long *lines
+    cdef long long *out
+    cdef long long *since
+    cdef int *at
+    cdef char *row
+    cdef bint busy
+    if n_threads <= 0:
+        n_threads = _get_optimal_threads(rows)
+    with nogil, parallel(num_threads=n_threads):
+        lines = <long long *>malloc(block * (n + 2) * sizeof(long long))
+        out = <long long *>malloc(n * sizeof(long long))
+        since = <long long *>malloc((n + 3) * sizeof(long long))
+        at = <int *>malloc((n + 3) * sizeof(int))
+        for r in prange(rows, schedule='dynamic', chunksize=1):
+            row = base + r * srow
+            c0 = 0
+            while c0 < cols:
+                wide = min(<Py_ssize_t>block, cols - c0)
+                # Copied line by line of memory, whatever the axis
+                for i in range(n):
+                    for b in range(wide):
+                        lines[b * (n + 2) + i + 1] = (<sweep_t *>(
+                            row + i * sn + (c0 + b) * scol))[0]
+                for b in range(wide):
+                    lines[b * (n + 2)] = edge
+                    lines[b * (n + 2) + n + 1] = edge
+                    busy = shift > 0 or edge != 0
+                    if not busy:
+                        for i in range(n):
+                            if lines[b * (n + 2) + i + 1] != 0:
+                                busy = True
+                                break
+                    if not busy:
+                        continue
+                    _lowest_parabola(&lines[b * (n + 2)], <int>n, a, shift, out, at, since)
+                    for i in range(n):
+                        (<sweep_t *>(row + i * sn + (c0 + b) * scol))[0] = <sweep_t>out[i]
+                c0 = c0 + block             # += would make it a reduction
+        free(lines)
+        free(out)
+        free(since)
+        free(at)

@@ -28,6 +28,7 @@ try:
         sweep_mc_mesh,
         fused_stl_export,
         fused_mesh_export,
+        lowest_along_axis,
         _detect_p_cores,
         _get_optimal_threads,
     )
@@ -53,6 +54,7 @@ except Exception as exc:
     sweep_mc_mesh = None
     fused_stl_export = None
     fused_mesh_export = None
+    lowest_along_axis = None
 
 
 def build_advice():
