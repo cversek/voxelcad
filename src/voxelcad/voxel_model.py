@@ -316,10 +316,8 @@ def _reduced(mesh, target_reduction):
         said.append(f"the volume went from {mesh.volume:.4g} to "
                     f"{small.volume:.4g}")
     if said:
-        import warnings
-        warnings.warn(f"target_reduction={target_reduction:g} is too much for "
-                      f"this part: {', and '.join(said)}. Use a smaller one.",
-                      stacklevel=3)
+        inputs.warn(f"target_reduction={target_reduction:g} is too much for "
+                    f"this part: {', and '.join(said)}. Use a smaller one.")
     return small
 
 

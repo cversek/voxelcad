@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from voxelcad import Cube, Cylinder, Sphere, GyroidCube, VoxelModel
+from voxelcad import (Cube, Cylinder, Sphere, GyroidCube, VoxelModel,
+                      union_all)
 from voxelcad.mesh_repair import closure_report
 from voxelcad.mfg import plaster_flow_check, pore_stats
 from voxelcad.voxel_grid import VoxelGrid
@@ -89,6 +90,31 @@ def test_compute_normals_holds_for_every_way_to_an_stl_file(tmp_path, options):
             (tmp_path / 'box.stl').read_bytes()[84:], dtype=np.dtype(
                 [('n', '<f4', 3), ('rest', 'V38')]))['n']
         assert normals.any() == asked
+
+
+def _plate():
+    return Cube([12, 12, 0.4], voxel_size=0.2).rotate_x(35)
+
+
+def _balls():
+    return union_all([Sphere(1, voxel_size=0.2).translate([3*i, 0, 0])
+                      for i in range(12)])
+
+
+@pytest.mark.parametrize('part, options, says', [
+    (_balls, {'target_reduction': 0.999}, 'too much for this part'),
+    (_plate, {'mc_stride': 4}, 'mesh'),
+    (_plate, {'mc_stride': 4, 'only_largest_component': True}, 'mesh')],
+    ids=str)
+def test_a_warning_points_at_the_line_that_exports(tmp_path, part, options,
+                                                   says):
+    part = part()
+    for way in (lambda: part.export(tmp_path / 'part.stl', **options),
+                lambda: part.export(tmp_path / 'part.3mf', **options),
+                lambda: part.render_surface_mesh(cache=False, **options)):
+        with pytest.warns(UserWarning, match=says) as seen:
+            way()
+        assert {w.filename for w in seen} == {__file__}
 
 
 def test_an_empty_part_has_no_gaps_without_the_kernel(tmp_path, monkeypatch):
