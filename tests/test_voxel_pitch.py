@@ -166,3 +166,19 @@ def test_requested_size_survives_operations():
     assert np.allclose(r.grid.voxel_size, 0.7)
     a = Cube(10.1, voxel_size=0.7)
     assert a.grid.compatible_grid(Sphere(3, voxel_size=0.7).grid)
+    for one in (a.rotate_z(20), a.scale(1.5), a.translate([1, 2, 3])):
+        assert np.allclose(one.grid.voxel_size, 0.7, atol=1e-5)
+
+
+@pytest.mark.parametrize("vs", [0.05, 0.1, 0.25, 0.3, 0.35, 0.4, 0.7, 0.9, 1/3])
+def test_a_whole_number_of_voxels_gets_no_extra_one(vs):
+    """vs is kept as float32, so n * vs / vs can lie a little above n."""
+    for n in (1, 2, 3, 7, 12, 100, 1023, 4096):
+        g = VoxelGrid((5, 5 + n * vs), (0, n * vs), (-n * vs, 0), voxel_size=vs)
+        assert g.res_vector.tolist() == [n, n, n]
+        more = VoxelGrid((0, (n + 0.01) * vs), (0, n * vs), (0, n * vs), voxel_size=vs)
+        assert more.res_vector.tolist() == [n + 1, n, n], "a real rest still gets its voxel"
+
+
+def test_a_part_much_smaller_than_a_voxel_has_one():
+    assert VoxelGrid((0, 1e-9), (0, 1), (0, 1), voxel_size=1).res_vector.tolist() == [1, 1, 1]
