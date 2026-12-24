@@ -281,7 +281,8 @@ def test_kernel_without_a_stamp_is_stale(tmp_path):
     state = _state(root)
     assert state.startswith('False ') and STALE in state
     # Nor without the source to compare it with
-    (root / 'src/voxelcad/_kernels/_fused_parallel.pyx').unlink()
+    for source in (root / 'src/voxelcad/_kernels').glob('*.pyx'):
+        source.unlink()
     state = _state(root)
     assert state.startswith('False ') and STALE in state
 
