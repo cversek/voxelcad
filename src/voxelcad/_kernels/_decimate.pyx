@@ -334,6 +334,10 @@ def collapse_edges(points, faces, long target, double keep_shape=1e-6):
     than `target` triangles come back when no further edge can go.
     """
     P = np.array(points, dtype=np.float64, order='C').reshape(-1, 3)
+    # An int counts the numbers of the quadrics, and the corners
+    if len(P) > (2**31 - 1) // 10 or len(faces) > (2**31 - 1) // 3:
+        raise ValueError(f"a mesh of {len(P)} points and {len(faces)} "
+                         f"triangles is too large for this kernel")
     F = np.array(faces, dtype=np.int32, order='C').reshape(-1, 3)
     cdef long n = len(P), n_all = len(F), i
     if n_all == 0 or n_all <= target:

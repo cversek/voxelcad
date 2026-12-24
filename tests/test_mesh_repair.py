@@ -1,5 +1,6 @@
 """closure_report, and closed meshes under a budget (mesh_repair)."""
 import builtins
+import warnings
 
 import numpy as np
 import pytest
@@ -230,6 +231,37 @@ def test_no_triangle_turns_over(kernel):
         out = normal[rows, axis] * np.sign(middle[rows, axis])
         assert flat.sum() > 20 and (out[flat] > 0).all()
         assert small.area == pytest.approx(cube.area, rel=0.01)
+
+
+def test_few_triangles_turn_over_on_a_round_part(kernel):
+    """Without the check for it, 12 do."""
+    full = Sphere(r=4, voxel_size=0.15).render_surface_mesh()
+    small = mr.decimate(full, 0.5)
+    corners = small.points[small.faces.reshape(-1, 4)[:, 1:]].astype(float)
+    normal = np.cross(corners[:, 1] - corners[:, 0],
+                      corners[:, 2] - corners[:, 0])
+    assert (np.einsum('ij,ij->i', normal, corners.mean(axis=1)) > 0).all()
+
+
+def test_a_mesh_too_large_for_the_numbers_is_refused(kernel):
+    class Many:
+        def __len__(self):
+            return 2**30
+    with pytest.raises(ValueError, match='too large'):
+        _kernels.collapse_edges(np.zeros((3, 3)), Many(), 1)
+
+
+def test_a_reduction_that_costs_the_shape_is_told(kernel):
+    crumbs = Sphere(r=1, voxel_size=0.2)
+    for i in range(1, 8):
+        crumbs = crumbs | Sphere(r=1, voxel_size=0.2).translate([3 * i, 0, 0])
+    with pytest.warns(UserWarning, match=r'32 triangles are left, not \d+: every '
+                      r'piece, .* the volume went from 3\d\.?\d* to'):
+        assert crumbs.render_surface_mesh(target_reduction=0.999).n_cells == 32
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        crumbs.render_surface_mesh(target_reduction=0.8)
+        Cube(5, voxel_size=0.25).render_surface_mesh(target_reduction=0.95)
 
 
 def test_four_triangles_are_the_least(kernel):
