@@ -13,6 +13,14 @@
 |---------|-----------|----------|-----|
 | [ice_cream_cone_demo.ipynb](ice_cream_cone_demo.ipynb) | Intermediate | Full walkthrough: primitives, CSG, transforms, rendering, profiling | `jupyter notebook ice_cream_cone_demo.ipynb` |
 
+## Casting
+
+| Example | Difficulty | Features | Run |
+|---------|-----------|----------|-----|
+| [cast_porous_electrode.py](cast_porous_electrode.py) | Intermediate | A part taken to what a caster accepts: thin walls, plaster flow, texture, a closed mesh under a size limit, STL and 3MF | `python cast_porous_electrode.py` |
+
+![A lattice with walls that are too thin, what is left of it, and the one that works](../docs/pr_images/cast_electrode.png)
+
 ## 3D Printing
 
 | Example | Difficulty | Features | Run |
