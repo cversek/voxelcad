@@ -144,7 +144,7 @@ watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Give several tiers for a fine pattern on a coarse
 one, and `sign=-1` to cut one in. Keep the period at 4 triangle edges or more (a warning tells), and the amplitude
-well below the thickness of a wall or the width of a gap: a mesh whose sides pass through each other is still closed,
+well below the thickness of a wall or the width of a gap. In an inner corner the relief is eased, but a mesh whose sides pass through each other is still closed,
 and `closure_report` can't see it. Decimate with `watertight_to_budget`: PyVista's own `decimate` leaves about one
 textured mesh in seven open by a few edges.
 

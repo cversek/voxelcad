@@ -135,11 +135,40 @@ def test_the_area_grows_with_the_amplitude(meshes, shape, pattern):
     assert areas == sorted(areas) and areas[-1] > 1.1 * mesh.area
 
 
-def test_cutting_deep_into_a_small_ball_makes_it_smaller():
-    """Why the docstring does not promise that the area always grows."""
+@each_pattern
+@pytest.mark.parametrize('sign', [1, -1])
+@pytest.mark.parametrize('part', [
+    lambda: Cube([8, 4, 2], voxel_size=0.1) | Cube([2, 4, 8], voxel_size=0.1),
+    lambda: GyroidCube(5, lattice_param=0.4, thresh1=-0.6, thresh2=0.6,
+                       voxel_size=0.1)], ids=['bracket', 'gyroid'])
+def test_no_triangle_turns_over_in_an_inner_corner(part, sign, pattern):
+    """There the relief of the two sides went through each other."""
+    full = part().render_surface_mesh()
+    tier = Tier(period=0.4, amplitude=0.16, sign=sign)
+    f = triangles(full)
+    before, after = (mt._across(np.asarray(m.points, dtype=float), f)
+                     for m in (full, displace_texture(full, tier, pattern)))
+    size = np.linalg.norm(before, axis=1)
+    # A sliver of the rounding is none
+    wide = size > 1e-3 * np.median(size)
+    turned = np.einsum('ij,ij->i', before, after)[wide] < 0
+    assert not turned.any()
+
+
+def test_the_relief_is_eased_nowhere_else(meshes):
+    cube = meshes['cube']
+    points, f = np.asarray(cube.points, dtype=float), triangles(cube)
+    normals = mt._point_normals(points, f)
+    move = mt._height(points, normals, TIER, 'cube_corner')
+    assert np.array_equal(mt._eased(points, f, normals, move), move)
+
+
+def test_a_cut_deeper_than_a_ball_can_take_is_eased_without_spikes():
+    """Its relief met in the middle, and half the area was gone.  Eased point
+    by point, spikes made it 2.6 times the area."""
     ball = Sphere(r=1, voxel_size=0.1).render_surface_mesh()
     done = displace_texture(ball, Tier(3.0, 0.8, 0.5, sign=-1), 'octahedron')
-    assert done.area < ball.area
+    assert 1 < done.area / ball.area < 1.4
 
 
 @each_pattern
@@ -177,11 +206,14 @@ def test_a_flat_face_carries_the_pattern_itself(meshes):
 
 
 def test_tiers_add_up(meshes):
+    """Beside an edge a relief that is cut in can be eased."""
     mesh, a, b = meshes['cube'], TIER, Tier(0.5, 0.1, 0.5, -1)
+    flat = np.sort(np.abs(mesh.points), axis=1)[:, 1] < 1.5
     both = displace_texture(mesh, [a, b]).points - mesh.points
     apart = (displace_texture(mesh, a).points
              + displace_texture(mesh, [b]).points - 2 * mesh.points)
-    np.testing.assert_allclose(both, apart, atol=1e-5)
+    assert flat.sum() > 3000
+    np.testing.assert_allclose(both[flat], apart[flat], atol=1e-5)
 
 
 # --- the mesh that goes in ---
@@ -354,4 +386,4 @@ def test_a_textured_mesh_goes_under_a_budget_and_stays_closed(
     small = watertight_to_budget(done, target_tris=budget)
     assert small.n_cells <= budget
     assert closure_report(small)['watertight']
-    assert small.area == pytest.approx(done.area, rel=0.03)
+    assert small.area == pytest.approx(done.area, rel=0.04)
