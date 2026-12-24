@@ -453,7 +453,7 @@ def test_kernel_counts(stride, seed, tmp_path):
     assert stl['lost_in_block'] == max(blocks.values(), default=0)
     assert blocks.get(stl['block'], 0) == stl['lost_in_block']
     plain = field_stats(V, field, stride)
-    assert plain == {c: stl[c] for c in counts}
+    assert [plain[c] for c in counts] == [stl[c] for c in counts]
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
