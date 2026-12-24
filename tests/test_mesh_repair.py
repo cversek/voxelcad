@@ -268,7 +268,7 @@ def test_without_pymeshfix_the_error_says_how_to_get_it(ball, monkeypatch):
             raise ImportError(name)
         return real(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', no_meshfix)
-    with pytest.raises(mr.BudgetError, match=r'pip install voxelcad\[repair\]'):
+    with pytest.raises(mr.BudgetError, match=r'pip install pymeshfix'):
         mr.watertight_to_budget(Decimated(full, [holed(good)]),
                                 target_tris=good.n_cells)
 
