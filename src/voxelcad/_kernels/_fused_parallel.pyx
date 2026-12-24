@@ -4861,11 +4861,17 @@ def lowest_along_axis(sweep_t[:, :, :] f, int axis, long long a, int shift,
     cdef bint busy
     if n_threads <= 0:
         n_threads = _get_optimal_threads(rows)
+    # One set of buffers for each thread, from NumPy: MemoryError if there is no
+    # room, where a malloc() here would have to be checked in every thread
+    cdef long long[:, ::1] lines_of = np.empty((n_threads, block * (n + 2)), np.int64)
+    cdef long long[:, ::1] out_of = np.empty((n_threads, n), np.int64)
+    cdef long long[:, ::1] since_of = np.empty((n_threads, n + 3), np.int64)
+    cdef int[:, ::1] at_of = np.empty((n_threads, n + 3), np.int32)
     with nogil, parallel(num_threads=n_threads):
-        lines = <long long *>malloc(block * (n + 2) * sizeof(long long))
-        out = <long long *>malloc(n * sizeof(long long))
-        since = <long long *>malloc((n + 3) * sizeof(long long))
-        at = <int *>malloc((n + 3) * sizeof(int))
+        lines = &lines_of[threadid(), 0]
+        out = &out_of[threadid(), 0]
+        since = &since_of[threadid(), 0]
+        at = &at_of[threadid(), 0]
         for r in prange(rows, schedule='dynamic', chunksize=1):
             row = base + r * srow
             c0 = 0
@@ -4891,7 +4897,3 @@ def lowest_along_axis(sweep_t[:, :, :] f, int axis, long long a, int shift,
                     for i in range(n):
                         (<sweep_t *>(row + i * sn + (c0 + b) * scol))[0] = <sweep_t>out[i]
                 c0 = c0 + block             # += would make it a reduction
-        free(lines)
-        free(out)
-        free(since)
-        free(at)

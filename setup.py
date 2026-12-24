@@ -126,6 +126,10 @@ class BuildKernel(build_ext):
                     f"VoxelCAD is installed WITHOUT its compiled kernel "
                     f"({ext.name}), see the messages above. Rendering will be "
                     f"slow and the default smoothing export will not work.")
+                # One of another source would only be refused at the import, with
+                # that for a reason and not what went wrong here
+                if os.path.exists(self.get_ext_fullpath(ext.name)):
+                    os.remove(self.get_ext_fullpath(ext.name))
 
     def is_current(self, ext):
         """True if the kernel is built, and from the source as it is now."""

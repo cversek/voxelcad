@@ -35,7 +35,7 @@ castable.export("castable.stl", mc_stride=1)
 
 # Can plaster with grains and films of 0.5 mm fill it?
 flow = plaster_flow_check(castable, envelope, None, plaster_dia=0.5)
-print(f"trapped: {flow['trapped_pct']:.1f}% of the void")
+print(f"trapped: {flow['trapped_pct']:.1f}% of the void, in pockets: {flow['blocked_pct']:.1f}%")
 pores = pore_stats(castable, envelope)
 print(f"pores: median {pores['median']:.1f} mm, largest {pores['max']:.1f} mm")
 ```
@@ -46,7 +46,7 @@ It prints:
 thickest wall 0.8 mm
 too thin: 19.6% of the solid, afterwards 0.0%
 largest piece: 100.0%
-trapped: 0.3% of the void
+trapped: 0.3% of the void, in pockets: 0.0%
 pores: median 2.2 mm, largest 2.3 mm
 ```
 
@@ -80,7 +80,14 @@ Check the last two together. In the example, `lattice_param=[0.25, 0.25, 0.5]` w
 
 ## Plaster Flow
 
-`plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less. `return_map=True` adds `trapped`, an array that shows where.
+`plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less.
+
+Two kinds of void are trapped, and only one of them spoils a casting:
+
+- **`blocked_pct`**: the ball has room there, but no way in, or the cavity is sealed all around, however fine. The plaster leaves such a pocket empty, and the metal fills it.
+- **`narrow_pct`**: open, but the ball never fits, as in sharp corners and fine slots. Every lattice has some. A lot of it means that the pores are finer than the plaster.
+
+They add up to `trapped_pct`. So look for a `blocked_pct` of 0 first. `return_map=True` adds `trapped` and `blocked`, arrays that show where.
 
 ![Void that plaster reaches and void that it does not](../pr_images/mfg_plaster.png)
 
@@ -158,13 +165,16 @@ On one core of a busy machine a solid ball of 60 mm with 850000 triangles took 2
 
 ## Time and Memory
 
-Measured on one core of a busy machine, so read the times as rough. Memory is the peak above the input array. The gyroid has walls of 4 voxels and pores of 19 at 200^3, twice that at 400^3.
+Measured with 8 threads on a busy machine, so read the times as rough. Memory is the peak above the input array. The gyroid has `lattice_param=0.25`, thresholds of 0.45 and voxels of 0.1.
 
-| Gyroid, 23 % solid | 200^3 | 400^3 |
-|--------------------|-------|-------|
-| `measure_wall_thickness` | 2 s, 0.3 GB | 50 s, 1.7 GB |
-| `open_thin_walls`, 6 voxels | 1 s, 0.1 GB | 30 s, 1.1 GB |
-| `plaster_flow_check`, 6 voxels | 4 s, 0.3 GB | 35 s, 1.4 GB |
-| `pore_stats` | 15 s, 0.3 GB | 10 min, 1.7 GB |
+| | Gyroid, 200^3 | Gyroid, 400^3 | Block, 200^3 |
+|---|---|---|---|
+| `measure_wall_thickness` | 4 s | 105 s | 3 s with `max_thickness` at 7 voxels |
+| `open_thin_walls`, 6 voxels | 2 s | 17 s | 2 s |
+| `plaster_flow_check`, 6 voxels | 2 s | 11 s | |
+| `pore_stats` | 24 s | 3.5 min | |
+| peak memory | 0.3 GB | 2.1 GB | 0.5 GB |
 
-Time grows with the thickness in voxels, not only with the grid. A solid block of 200^3 takes 15 s with `max_thickness` at 6 voxels, 40 s to open, and more than 6 minutes to measure in full. At 400^3 the block takes 4 minutes and 3.7 GB with `max_thickness`, and more than 7 minutes to open. Voxels of three slightly different edges, as in a model whose size is not a whole number of voxels, take 2 to 5 times as long and more memory.
+`measure_wall_thickness` and `pore_stats` look at every size from the thickest down, so their time grows with the thickness in voxels too; `max_thickness` ends that.
+
+Without VoxelCAD's compiled kernel the results are the same and the times 2 to 3 times as long, on a solid block 10 to 25 times.
