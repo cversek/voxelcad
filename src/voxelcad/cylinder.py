@@ -4,6 +4,7 @@ import voxelcad.environment as ENV
 
 from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
+from voxelcad.shape_tree import Cone
 from voxelcad._kernels import evaluate_and_pack_cylinder
 
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END
@@ -41,6 +42,9 @@ class Cylinder(VoxelModel):
             # and every exported cylinder with them
             room = np.array((r_max, r_max, 0.0))
         self._set_box(low, low + self.size_vector, voxel_size, room)
+
+    def _formula(self):
+        return Cone(self.grid.compute_center_vector(), self.h, self.r1, self.r2)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for cylinder geometry."""

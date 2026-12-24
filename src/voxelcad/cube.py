@@ -4,6 +4,7 @@ import voxelcad.environment as ENV
 
 from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
+from voxelcad.shape_tree import Box
 from voxelcad._kernels import evaluate_and_pack_cube
 
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END, MEMORY_USAGE
@@ -21,6 +22,10 @@ class Cube(VoxelModel):
             "center it, center=True"))
         low = -self.size/2 if center else np.zeros(3)
         self._set_box(low, low + self.size, voxel_size)
+
+    def _formula(self):
+        center = self.grid.compute_center_vector()
+        return Box(center - self.size / 2, center + self.size / 2)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for cube geometry."""

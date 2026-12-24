@@ -287,6 +287,8 @@ class VoxelModel:
     _box = None
     # Whether it is made of others, see CSGModel
     _is_tree = False
+    # The voxels render_volume() made; others were put in by hand
+    _rendered = None
 
     def __init__(self,
                  grid = None,
@@ -392,6 +394,10 @@ class VoxelModel:
         shape = (type(self)._render_cython is not VoxelModel._render_cython
                  or type(self)._render_numpy is not VoxelModel._render_numpy)
         return 0.0 if shape else 1.0
+
+    def _formula(self):
+        """The shape as functions, see shape_tree, or None if it has none."""
+        return None
 
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""
@@ -563,7 +569,7 @@ class VoxelModel:
         _check_fits(self.grid)
         TIMING_START("render_volume")
         LOGGER.info(f"{self.__class__.__name__} -> render_volume")
-        self.voxel_data = self.render_on_grid(self.grid)
+        self.voxel_data = self._rendered = self.render_on_grid(self.grid)
         rx, ry, rz = [int(r) for r in self.grid.res_vector]
         self._voxel_shape = (rx, ry, rz)
         TIMING_END("render_volume")
@@ -1705,7 +1711,8 @@ class TransformedModel(VoxelModel):
         if self.voxel_data is not None:
             return self.voxel_data
         _check_fits(self.grid)
-        self.voxel_data = self.source.render_on_grid(self.grid, self.M4inv)
+        self.voxel_data = self._rendered = self.source.render_on_grid(
+            self.grid, self.M4inv)
         self._voxel_shape = tuple(int(r) for r in self.grid.res_vector)
         return self.voxel_data
 
