@@ -41,7 +41,7 @@ Both hold the same triangles and take the same options. In a 3MF file all pieces
 | `isovalue` | 0.0 | Move the surface inward by this many mm; negative moves it outward |
 | `exact` | False | Move the mesh onto the shapes themselves: flat faces, sharp edges, round rims. See [Exact Faces](#exact-faces) |
 | `target_reduction` | 0.0 | Share of the triangles to remove: 0.9 leaves a tenth |
-| `only_largest_component` | False | Keep only the piece with the most volume, with its cavities |
+| `only_largest_component` | False | Keep only the piece that encloses the most, with its cavities. They count in: a hollow ball can win over a solid cube with more material |
 | `lowpass_cutoff` | 0.25 | What to smooth away: detail finer than this many cycles per voxel. Lower is smoother, up to 0.5; 0 turns the filter off |
 | `lowpass_order` | 4 | How sharp the filter is, from 1 on. Higher leaves ripples next to thin features |
 | `filter_first` | True | Smooth all voxels, then sample. See [Other Ways to Smooth](#other-ways-to-smooth) |
@@ -168,7 +168,7 @@ On a big solid, where the mesh of the solid counts as near:
 - **Low ribs, letters and logos.** At the default stride, strokes one or two voxels wide and up to four high can vanish completely, and strokes up to three wide and six high in part. Export fine raised or engraved detail at `mc_stride=1`, with strokes of at least 2 voxels.
 - A lost post of one to three voxels that is less than `8 * mc_stride` voxels high (16 at the default), and a lost rib or fin less than `4 * mc_stride` high.
 - A lost fin one voxel thick, if scraps of it stay. Of 40 such fins lost at the default stride 15 gave a warning.
-- A plate of one or two voxels close above a big solid (2 to 5 voxels at the default), and a rim one voxel thick around one.
+- A plate, or a post of any height, one or two voxels thick close to a big solid (up to 6 voxels away at the default, up to 10 at `mc_stride=3`), and a rim one voxel thick around one.
 
 Anywhere:
 

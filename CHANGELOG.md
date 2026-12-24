@@ -23,7 +23,7 @@ What the default export keeps:
 - The surface is closed where solid corners touch, so gaps of about one voxel can close as well. A fine gyroid at coarse voxels can come out with sealed hollows. Use voxels that put several across the narrowest channel.
 - `target_reduction` works in `export()`. It was ignored for the default export, which wrote the full mesh. A call that passes it now takes about ten times as long, since the mesh is made and reduced in memory.
 - `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out as 80.
-- `only_largest_component=True` keeps the cavities of the largest piece. It dropped them, and a hollow part came out solid. The largest is the one with the most volume now, not the most triangles.
+- `only_largest_component=True` keeps the cavities of the largest piece. It dropped them, and a hollow part came out solid. The largest is the one that encloses the most volume now, not the one with the most triangles.
 - `isovalue` moves the surface by that many mm. An offset of 1 mm moved it by 0.01.
 
 What the voxels are:
