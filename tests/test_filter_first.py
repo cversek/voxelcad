@@ -316,3 +316,16 @@ def test_walls_in_every_direction():
             mesh = VoxelModel(grid=grid, voxel_data=V).render_surface_mesh(
                 mc_stride=2, filter_first=True)
             assert mesh.volume > 0.8 * V.sum(), (normal, shift)
+
+
+@pytest.mark.parametrize('stride', [2, 3])
+def test_a_part_that_fills_its_grid_keeps_its_faces(tmp_path, stride):
+    """Around the grid lies the value of an empty volume, in both exporters."""
+    grid = VoxelGrid((0, 30), (0, 30), (0, 30), voxel_size=1)
+    full = VoxelModel(grid=grid, voxel_data=np.ones((30, 30, 30), dtype=bool))
+    mesh = full.render_surface_mesh(mc_stride=stride, filter_first=True)
+    full.export(str(tmp_path / 'full.stl'), mc_stride=stride, filter_first=True)
+    for made in (mesh, pv.read(tmp_path / 'full.stl')):
+        size = np.array(made.bounds[1::2]) - np.array(made.bounds[::2])
+        assert np.abs(size - 30).max() < 0.12 * stride
+        assert made.volume > {2: 0.965, 3: 0.94}[stride] * 30**3
