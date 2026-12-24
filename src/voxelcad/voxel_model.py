@@ -10,7 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
-from voxelcad.mesh_repair import decimate
+from voxelcad.mesh_repair import decimate, save_stl
 from voxelcad.offset import offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
@@ -966,12 +966,8 @@ class VoxelModel:
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                if surf_mesh.n_cells > 0:
-                    surf_mesh.save(filename)
-                else:
-                    # VTK writes no file without triangles
-                    with open(filename, 'wb') as f:
-                        f.write(bytes(84))
+                save_stl(surf_mesh, filename)
+                if surf_mesh.n_cells == 0:
                     _warn_empty(filename)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:

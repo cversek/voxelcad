@@ -34,6 +34,7 @@ try:
         _detect_p_cores,
         _get_optimal_threads,
     )
+    from ._decimate import collapse_edges
     CYTHON_AVAILABLE = True
     KERNEL_IMPORT_ERROR = None
 except Exception as exc:
@@ -56,6 +57,7 @@ except Exception as exc:
     sweep_mc_mesh = None
     fused_stl_export = None
     fused_mesh_export = None
+    collapse_edges = None
 
 
 def build_advice():
@@ -135,4 +137,5 @@ __all__ = [
     'sweep_mc_mesh',
     'fused_stl_export',
     'fused_mesh_export',
+    'collapse_edges',
 ]
