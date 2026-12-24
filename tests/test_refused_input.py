@@ -377,7 +377,8 @@ def test_the_check_counts_what_an_export_takes(make, ending, options, tmp_path,
     part.export(tmp_path / f'part.{ending}', **options)
     taken = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    assert 0.6*taken < counted[0] < 2.5*taken
+    # Up to 2 MB are the same for any part, and differ between systems
+    assert 0.6*(taken - 2e6) < counted[0] < 2.5*taken
 
 
 def test_an_export_that_memory_cannot_hold_is_refused(monkeypatch, tmp_path):
