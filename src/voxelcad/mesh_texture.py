@@ -183,22 +183,18 @@ def _kept_apart(points, normals, move):
     if not len(todo):
         return move
     tree = cKDTree(points)
-    nearest = np.arange(1, min(8, len(points)) + 1)
     room = np.full(len(points), most)
     for _ in range(MOST_BALLS):
         way = normals[todo] * np.sign(move[todo, None])
-        far, near = tree.query(points[todo] + way * room[todo, None], nearest)
-        to = points[near] - points[todo, None]
-        ahead = np.einsum('ijk,ik->ij', to, way)
-        alike = np.einsum('ijk,ik->ij', normals[near], normals[todo])
+        far, near = tree.query(points[todo] + way * room[todo, None])
+        to = points[near] - points[todo]
+        ahead = np.einsum('ij,ij->i', to, way)
+        alike = np.einsum('ij,ij->i', normals[near], normals[todo])
         inside = (alike < ONE_SIDE) & (ahead > 0) & (
-            far < room[todo, None] * (1 - 1e-6))
-        some = np.flatnonzero(inside.any(axis=1))
-        if not len(some):
+            far < room[todo] * (1 - 1e-6))
+        if not inside.any():
             break
-        first = inside[some].argmax(axis=1)
-        to, ahead = to[some, first], ahead[some, first]
-        todo = todo[some]
+        todo, to, ahead = todo[inside], to[inside], ahead[inside]
         # The ball through that point which still touches the surface here
         room[todo] = np.einsum('ij,ij->i', to, to) / (2 * ahead)
     return np.sign(move) * np.minimum(np.abs(move), ROOM * room)
