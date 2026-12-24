@@ -354,6 +354,9 @@ def test_build_replaces_a_newer_kernel_of_another_source(tmp_path):
         data = kernel.read_bytes()
         assert stamp in data
         kernel.write_bytes(data.replace(stamp, b'0' * len(stamp)))
+        if sys.platform == 'darwin':    # or it is killed for what it loads
+            subprocess.run(['codesign', '--force', '--sign', '-', str(kernel)],
+                           check=True)
     assert _state(root).startswith('False ' + STALE)
     code, out = _setup(root, 'build_ext', '--inplace')
     assert code == 0, out
