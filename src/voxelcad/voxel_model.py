@@ -249,14 +249,20 @@ def _check_shape(voxel_data, shape, grid):
     """Refuse voxels that would be read as another part than they are."""
     if voxel_data.dtype == np.bool_:
         shape = voxel_data.shape
-    elif voxel_data.ndim > 1:
+    elif voxel_data.ndim > 1 or voxel_data.dtype != np.uint8:
         raise TypeError(f"voxel_data must be a boolean array, not "
                         f"{voxel_data.dtype}: give data.astype(bool), or "
                         f"data > level")
-    if grid is None or shape is None:
+    if grid is None:
         return
     want = tuple(int(n) for n in grid.res_vector)
-    if tuple(shape) != want:
+    n_bytes = (want[0] * want[1] * want[2] + 7) // 8
+    if voxel_data.dtype != np.bool_ and len(voxel_data) != n_bytes:
+        raise ValueError(
+            f"A grid of {want} voxels packed into bits takes {n_bytes} bytes, "
+            f"not {len(voxel_data)}. Give a boolean array of that shape, and "
+            f"it is packed for you.")
+    if shape is not None and tuple(shape) != want:
         raise ValueError(
             f"voxel_data of shape {tuple(shape)} does not fit a grid of {want} "
             f"voxels. Take both from the same part, part.grid and "

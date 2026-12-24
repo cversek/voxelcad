@@ -551,3 +551,38 @@ def test_a_kernel_refuses_what_would_end_the_process(name):
     if name != 'compute_sdf_cdt':
         with pytest.raises(ValueError, match="kernel is empty"):
             _sampled(name, kernel_side=0)
+
+
+def test_packed_voxels_of_another_length_are_refused():
+    """Moving such a part read past the end of the array, and ended Python."""
+    grid = VoxelGrid((0, 4), (0, 4), (0, 4), voxel_size=0.5)
+    for n in (0, 63, 65, 512):
+        with pytest.raises(ValueError, match='takes 64 bytes, not'):
+            VoxelModel(grid=grid, voxel_data=np.zeros(n, dtype=np.uint8))
+    with pytest.raises(TypeError, match='must be a boolean array'):
+        VoxelModel(grid=grid, voxel_data=np.zeros(64, dtype=np.int64))
+
+
+@pytest.mark.skipif(not _kernels.CYTHON_AVAILABLE, reason="no kernels")
+def test_voxels_put_in_later_are_checked_by_the_kernel():
+    part = VoxelModel(grid=VoxelGrid((0, 40), (0, 40), (0, 40), voxel_size=0.1),
+                      voxel_data=np.zeros((400,) * 3, dtype=bool))
+    part.voxel_data = np.zeros(10, dtype=np.uint8)
+    with pytest.raises(ValueError, match='10 packed bytes are too few'):
+        part.translate([0.05, 0, 0]).render_volume()
+
+
+@pytest.mark.skipif(not _kernels.CYTHON_AVAILABLE, reason="no kernels")
+def test_a_field_of_another_shape_is_refused(tmp_path):
+    packed, kernel = np.zeros(512, np.uint8), np.ones((1, 1, 1), np.int8)
+    wrong, right = (np.full((n,) * 3, -1, np.int8) for n in (17, 18))
+    name = tmp_path / 'part.stl'
+    for kernel_of, end in ((_kernels.fused_mesh_export, []),
+                           (_kernels.fused_stl_export, [str(name)])):
+        args = [packed, 16, 16, 16, kernel, 1.0, 1.0, 1.0, *end]
+        kernel_of(*args, sdf_input=right)
+        if end:
+            name.unlink()
+        with pytest.raises(ValueError, match='sdf_input has the shape'):
+            kernel_of(*args, sdf_input=wrong)
+    assert not name.exists()

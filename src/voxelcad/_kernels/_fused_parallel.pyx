@@ -1005,6 +1005,7 @@ def resample_and_pack(
     Returns:
         np.ndarray[uint8]: packed boolean array (F-order)
     """
+    _check_sampling(src_packed.shape[0], src_rx, src_ry, src_rz, 1)
     cdef int drx = dst_x.shape[0]
     cdef int dry = dst_y.shape[0]
     cdef int drz = dst_z.shape[0]
@@ -3778,6 +3779,9 @@ def fused_stl_export(
     if sdf_input is not None:
         use_sdf = 1
         _sdf_pad_np = np.asarray(sdf_input)
+        if _sdf_pad_np.shape != (px, py, pz):
+            raise ValueError(f"sdf_input has the shape {_sdf_pad_np.shape}, "
+                             f"not {(px, py, pz)}")
         if krx:                 # np.pad() copies, also with nothing to add
             _sdf_pad_np = np.pad(_sdf_pad_np, krx, mode='edge')
         _sdf_pad_np = np.ascontiguousarray(_sdf_pad_np, dtype=np.int8)
@@ -4530,6 +4534,9 @@ def fused_mesh_export(
     if sdf_input is not None:
         use_sdf = 1
         _sdf_pad_np_m = np.asarray(sdf_input)
+        if _sdf_pad_np_m.shape != (px, py, pz):
+            raise ValueError(f"sdf_input has the shape {_sdf_pad_np_m.shape}, "
+                             f"not {(px, py, pz)}")
         if krx:                 # np.pad() copies, also with nothing to add
             _sdf_pad_np_m = np.pad(_sdf_pad_np_m, krx, mode='edge')
         _sdf_pad_np_m = np.ascontiguousarray(_sdf_pad_np_m, dtype=np.int8)
