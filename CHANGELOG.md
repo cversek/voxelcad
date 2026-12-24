@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `render_surface_mesh()` returned the mesh of the first call whatever the
+  options of the next one, and `export()` did the same where it goes through
+  that mesh (`only_largest_component=True`, or no fused kernels). A second call
+  with another `mc_stride`, `lowpass_cutoff`, `lowpass_order`, `isovalue`,
+  `method` or `only_largest_component` now makes a new mesh.
 - Exported meshes were displaced along +x, +y and +z by `mc_stride - 0.5`
   voxels (-0.5 voxel at `mc_stride=1`), and a face next to the grid border was
   up to half a strided cell too far out. Faces now lie within

@@ -37,6 +37,9 @@ class ExecutionPlan:
 
 
 class VoxelModel:
+    # What the mesh in pv_surf was made with, see render_surface_mesh()
+    _surf_cache = {}
+
     def __init__(self,
                  grid = None,
                  voxel_data = None,
@@ -361,7 +364,9 @@ class VoxelModel:
                 above this frequency.  0 disables filtering.
             lowpass_order: Butterworth filter order (default 4).
                 Higher = sharper cutoff, more ringing near thin features.
-            cache: If True, cache the result in self.pv_surf.
+            cache: If True, keep the mesh in self.pv_surf and return it again
+                when the same options are asked for. Other options make a
+                new mesh, which takes its place.
             only_largest_component: If True, keep only the largest
                 connected component.
             target_reduction: Fraction of triangles to remove (0.0-0.95).
@@ -381,20 +386,6 @@ class VoxelModel:
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> render_surface_mesh")
         mem0 = MEMORY_USAGE()
-        if cache and self.pv_surf is not None:
-            if target_reduction > 0 and self.pv_surf.n_cells > 0:
-                _t0 = time.time()
-                n_before = self.pv_surf.n_cells
-                LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
-                            f"target_reduction={target_reduction})...")
-                result = self.pv_surf.decimate(target_reduction)
-                LOGGER.info(f"\t...decimated to {result.n_cells} tris "
-                            f"in {time.time()-_t0:.2f} s")
-                return result
-            return self.pv_surf
-        # Ensure volume is rendered
-        if self.voxel_data is None:
-            self.render_volume()
         # Validate method
         if method not in ('auto', 'cdt', 'fast_smooth'):
             raise ValueError(
@@ -409,6 +400,30 @@ class VoxelModel:
                 f"{isovalue}). Falling back to CDT method.",
                 stacklevel=2)
             method = 'cdt'
+        # A mesh handed to the model, not made here, has no options to compare
+        supplied = (self.pv_surf is not None
+                    and self.pv_surf is not self._surf_cache.get('mesh'))
+        # Ensure volume is rendered
+        if self.voxel_data is None and not (cache and supplied):
+            self.render_volume()
+        # Everything that shapes the mesh. target_reduction does not: it is
+        # applied to the cached mesh.
+        options = (method, float(isovalue), float(lowpass_cutoff),
+                   lowpass_order, mc_stride, bool(only_largest_component))
+        if cache and self.pv_surf is not None and (
+                supplied or (self._surf_cache['options'] == options
+                             and self._surf_cache['voxels'] is self.voxel_data
+                             and self._surf_cache['grid'] is self.grid)):
+            if target_reduction > 0 and self.pv_surf.n_cells > 0:
+                _t0 = time.time()
+                n_before = self.pv_surf.n_cells
+                LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
+                            f"target_reduction={target_reduction})...")
+                result = self.pv_surf.decimate(target_reduction)
+                LOGGER.info(f"\t...decimated to {result.n_cells} tris "
+                            f"in {time.time()-_t0:.2f} s")
+                return result
+            return self.pv_surf
         # --- Surface extraction (method-dependent) ---
         # fast_smooth with fused kernel produces pv_surf directly.
         # All other paths produce 'scalar_field' for marching cubes below.
@@ -651,6 +666,8 @@ class VoxelModel:
         # Cache the full-resolution mesh before decimation
         if cache:
             self.pv_surf = pv_surf
+            self._surf_cache = {'mesh': pv_surf, 'options': options,
+                                'voxels': self.voxel_data, 'grid': self.grid}
         # Decimate after caching so cached mesh stays full-res
         if target_reduction > 0 and pv_surf.n_cells > 0:
             _t0 = time.time()
