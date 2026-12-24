@@ -80,7 +80,8 @@ def main(name="porous_electrode"):
 
     flow = plaster_flow_check(castable, envelope, None, plaster_dia=PLASTER)
     pores = pore_stats(castable, envelope)
-    print(f"plaster    {flow['trapped_pct']:.1f}% of the pores out of reach; "
+    print(f"plaster    {flow['blocked_pct']:.1f}% of the pores in pockets it can't "
+          f"get into, {flow['narrow_pct']:.1f}% too narrow; "
           f"the typical pore is {pores['median']:.1f} mm wide")
 
     mesh = watertight_to_budget(relief, max_mb=MAX_MB)
