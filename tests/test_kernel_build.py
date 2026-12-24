@@ -177,6 +177,35 @@ def test_no_openmp_builds_single_threaded(tmp_path):
 
 
 @needs_setup
+@posix_only
+@pytest.mark.parametrize('openmp', [True, False])
+def test_the_status_tells_a_kernel_of_one_thread(tmp_path, openmp):
+    """pip hides what the build says about it."""
+    root = _copy(tmp_path, pyx=_stub())
+    env = {} if openmp else {'CC': _fake_cc(tmp_path, '-fopenmp')}
+    code, out = _setup(root, 'build_ext', '--inplace', **env)
+    assert code == 0, out
+    if openmp and 'single-threaded' in out:
+        pytest.skip("no OpenMP here")
+    assert _python(root, "import voxelcad; "
+                   "print(voxelcad.ENV.kernel_status()['openmp'])"
+                   ).strip() == str(openmp)
+
+
+@needs_setup
+@pytest.mark.parametrize('pyx', [
+    'x = 1\n', 'this is no Cython\n',
+    'cdef extern from "no_such_header.h":\n    int y\nx = y\n'])
+def test_a_build_asked_for_by_name_fails_when_it_fails(tmp_path, pyx):
+    """Without --inplace, which would stumble over the missing file later."""
+    root = _copy(tmp_path, pyx=pyx)
+    compiler = '/bin/false' if pyx.startswith('x') else shutil.which('cc')
+    code, out = _setup(root, 'build_ext', CC=compiler or 'cc')
+    assert code != 0, out
+    assert not _built(root)
+
+
+@needs_setup
 def test_metadata_needs_neither_cython_nor_numpy(tmp_path):
     """And no compiler: only the version and the like are asked for."""
     root = _copy(tmp_path)
@@ -480,12 +509,15 @@ PIP = f'{sys.executable} -m pip install -v --force-reinstall --no-deps '
     (None, 'git+https://github.com/cversek/voxelcad'),
 ], ids=['git', 'archive', 'folder-gone', 'unknown'])
 @posix_only
-def test_command_for_an_installed_copy(tmp_path, direct_url, source):
+def test_command_for_an_installed_copy(
+        tmp_path, monkeypatch, direct_url, source):
+    monkeypatch.setattr(_build_help(), '_use_uv', lambda: False)
     assert _command(_installed(tmp_path, direct_url)) == PIP + source
 
 
 @posix_only
 def test_command_for_a_folder_and_an_editable_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(_build_help(), '_use_uv', lambda: False)
     root = tmp_path / 'checkout'
     (root / 'src').mkdir(parents=True)
     (root / 'setup.py').write_text('')
