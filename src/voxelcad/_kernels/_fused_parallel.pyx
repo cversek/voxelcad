@@ -1236,6 +1236,22 @@ cdef void _cdt_backward(signed char *d, int px, int py, int pz) noexcept nogil:
                 d[idx] = <signed char>v
 
 
+def _check_sampling(long long n_bytes, long long rx, long long ry, long long rz,
+                    int stride, kernel_shape=(1, 1, 1)):
+    """Refuse what would divide by zero or read past the end of an array.
+
+    The loops below run without checks, so either ends the whole process.
+    """
+    if stride < 1:
+        raise ValueError(f"stride is a whole number from 1 on, got {stride}")
+    if min(kernel_shape) < 1:
+        raise ValueError(f"the kernel is empty: its shape is "
+                         f"{tuple(kernel_shape)}")
+    if min(rx, ry, rz) < 0 or 8 * n_bytes < rx * ry * rz:
+        raise ValueError(f"{n_bytes} packed bytes are too few for a grid of "
+                         f"{rx} x {ry} x {rz} voxels")
+
+
 def compute_sdf_cdt(
     const unsigned char[::1] packed,
     long long rx, long long ry, long long rz,
@@ -1262,6 +1278,7 @@ def compute_sdf_cdt(
         px = ceil(rx/stride)+2, etc. +2 is 1-voxel padding per side.
         Positive inside, negative outside.
     """
+    _check_sampling(packed.shape[0], rx, ry, rz, stride)
     cdef int sx = <int>((rx + stride - 1) // stride)
     cdef int sy = <int>((ry + stride - 1) // stride)
     cdef int sz = <int>((rz + stride - 1) // stride)
@@ -1440,6 +1457,8 @@ def fused_scale_convolve(
             with filter_first what an empty volume gives).
             Positive inside, negative outside. Zero-crossing at surface.
     """
+    _check_sampling(packed.shape[0], rx, ry, rz, stride,
+                    [kernel.shape[0], kernel.shape[1], kernel.shape[2]])
     # Strided output dimensions (same as compute_sdf_cdt)
     cdef int sx = <int>((rx + stride - 1) // stride)
     cdef int sy = <int>((ry + stride - 1) // stride)
@@ -3599,6 +3618,8 @@ def fused_stl_export(
     """
     from voxelcad._kernels import _mc_tables_lewiner as _lew_mod
 
+    _check_sampling(packed.shape[0], rx, ry, rz, stride,
+                    [kernel.shape[0], kernel.shape[1], kernel.shape[2]])
     # Strided output dimensions (same as fused_scale_convolve)
     cdef int sx = <int>((rx + stride - 1) // stride)
     cdef int sy = <int>((ry + stride - 1) // stride)
@@ -4375,6 +4396,8 @@ def fused_mesh_export(
     """
     from voxelcad._kernels import _mc_tables_lewiner as _lew_mod
 
+    _check_sampling(packed.shape[0], rx, ry, rz, stride,
+                    [kernel.shape[0], kernel.shape[1], kernel.shape[2]])
     # --- Dimension calculations (same as fused_stl_export) ---
     cdef int sx = <int>((rx + stride - 1) // stride)
     cdef int sy = <int>((ry + stride - 1) // stride)

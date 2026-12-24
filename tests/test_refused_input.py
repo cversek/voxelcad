@@ -518,3 +518,36 @@ def test_a_half_space_is_not_rendered_to_explain_an_empty_part(monkeypatch):
     with pytest.warns(UserWarning, match='operations left none'):
         voxel_model._warn_empty('x.stl', (part.render_volume(), part)[1])
     assert max(seen) < 200 ** 3
+
+
+def _sampled(name, n_bytes=512, side=16, stride=1, kernel_side=7):
+    """One compiled function that takes a stride, called without the class."""
+    kernel = np.zeros((kernel_side,) * 3, dtype=np.int8)
+    packed = np.zeros(n_bytes, dtype=np.uint8)
+    args = [packed, side, side, side]
+    if name != 'compute_sdf_cdt':
+        args.append(kernel)
+    if name in ('fused_stl_export', 'fused_mesh_export'):
+        args += [1.0, 1.0, 1.0]
+    if name == 'fused_stl_export':
+        args.append(os.devnull)
+    return getattr(_kernels, name)(*args, stride=stride)
+
+
+SAMPLED = ['compute_sdf_cdt', 'fused_scale_convolve', 'fused_stl_export',
+           'fused_mesh_export']
+
+
+# Without the check most of these end the process instead of failing the test
+@pytest.mark.skipif(not _kernels.CYTHON_AVAILABLE, reason="no kernels")
+@pytest.mark.parametrize('name', SAMPLED)
+def test_a_kernel_refuses_what_would_end_the_process(name):
+    _sampled(name)
+    for stride in (0, -1):
+        with pytest.raises(ValueError, match="stride is a whole number"):
+            _sampled(name, stride=stride)
+    with pytest.raises(ValueError, match="too few for a grid of 16 x 16 x 16"):
+        _sampled(name, n_bytes=511)
+    if name != 'compute_sdf_cdt':
+        with pytest.raises(ValueError, match="kernel is empty"):
+            _sampled(name, kernel_side=0)
