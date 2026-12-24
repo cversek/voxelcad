@@ -34,6 +34,8 @@ What the voxels are:
 - `~part` is empty for a `Cube`. It counted the voxel of room around the part as part of its box, and `~Cube(5)` was a crust of 32.5 mm^3. An array has no other box than its grid, and `~` of one is unchanged.
 - A part whose size is not a whole number of voxels keeps its size. It came out up to one voxel too large on the far side of each axis. Its voxels are slightly smaller than the requested `voxel_size`, and meshes are drawn with that real size.
 - A part of a whole number of voxels no longer gets one more on each axis. It did at 0.35, 0.7 and 0.9 mm nearly always, since the voxel size is kept in single precision: a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
+- With three different voxel sizes, a part keeps its size too. The room around it was one voxel of the x axis on every axis, and a cube of 4 mm with `voxel_size=(0.1, 0.2, 0.05)` came out 4.2 mm wide in y.
+- Voxels that you put into `voxel_data` of a shape are the part in transforms and booleans as well. `edited.translate(...)` and `edited | other` gave the shape as it was before.
 - `phi` moves the pattern of `WigglyGyroidCube` and `HyperWigglyGyroidCube`, as it does for `GyroidCube`. It had no effect there. With the default of 0 the parts stay the same.
 
 ### Your code may break
@@ -101,6 +103,9 @@ Meshes:
 - A deep solid smoothed with a high `lowpass_order` got stray surfaces inside.
 - `render_surface_mesh()` returned the mesh of the first call whatever the options of the next one, and `export()` did the same where it goes through that mesh (`only_largest_component=True`, or no fused kernels). A second call with another `mc_stride`, `lowpass_cutoff`, `lowpass_order`, `isovalue`, `method` or `only_largest_component` now makes a new mesh.
 - An STL file written by way of a mesh holds its triangles as they are. PyVista turned whole patches over next to an edge with four triangles, and a part of 138 mm^3 was read back as 93.
+- `render_volume_mesh()` and `render_uniform_grid()` lie where the part is, like the surface, and no longer at the origin. The first makes a new mesh when `voxel_data` or `grid` was replaced.
+- `compute_normals=False` holds for every STL export, also with `target_reduction`, `isovalue`, `exact` and `only_largest_component`.
+- A mesh put into `pv_surf` is written to STL as well. `export()` wrote it to 3MF only, and the voxels to STL.
 - `method='cdt'` read its distance field two strided voxels off, and could emit stray surface at the grid border.
 - Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open where it reaches the end of its grid.
 - `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along each axis.
