@@ -487,7 +487,8 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
         sub_spec_before, sub_spec_after: solid below min_wall, of the input
             and, measured again, of the result
-        retained_fraction: solid that is left
+        retained_fraction: solid that is left. Look at it even if one piece is
+            left: a lattice can go altogether and leave its solid base
         largest_component_before, largest_component_fraction: the largest
             connected piece as a share of the solid, of the input and of the
             result. If it drops, the opening has cut the part into pieces.
@@ -589,6 +590,9 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
     narrow, is trapped. A throat of exactly plaster_dia lets it pass, one a
     voxel narrower does not. Void that is narrower than the ball is trapped
     too, also the last bit of a sharp inner corner.
+
+    A voxel is solid at its middle. Detail of about one voxel is not judged
+    reliably: the ball may pass a corner it would touch.
 
     The same question tells whether a liquid carrying particles of that size
     fills a porous part. It is about geometry only, not about fill time or

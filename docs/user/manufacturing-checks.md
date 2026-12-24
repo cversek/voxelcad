@@ -75,13 +75,15 @@ The thickness at a voxel is the diameter of the largest ball that fits inside th
 | `retained_fraction` | Share of the solid that is left |
 | `largest_component_before`, `largest_component_fraction` | Share of the largest connected piece, before and after |
 
-Check the last one. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thresholds of 0.5 loses the walls that hold it together, and the largest piece drops from 100 % to 22 %. Such a part needs thicker walls, not an opening.
+Check the last two together. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thresholds of 0.5 loses the walls that hold it together, and the largest piece drops from 100 % to 22 %. Such a part needs thicker walls, not an opening. A lattice on a solid base can go altogether, and the base that is left is still one piece: the largest piece then says 100 %, and only `retained_fraction` tells.
 
 ## Plaster Flow
 
 `plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less. `return_map=True` adds `trapped`, an array that shows where.
 
 ![Void that plaster reaches and void that it does not](../pr_images/mfg_plaster.png)
+
+A voxel counts as filled at its middle, and the ball may overlap the corner of a filled voxel whose middle it doesn't reach. That is right for a smooth part, and round channels measured up to two voxels narrower than they are, never wider. Detail of about one voxel isn't judged reliably: there the check can call void reachable that isn't. Give the ball several voxels.
 
 This is geometry: whether the plaster fits, not how long it takes or whether air stays behind.
 
