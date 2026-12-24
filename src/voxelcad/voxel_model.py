@@ -10,6 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.mesh_repair import decimate
 from voxelcad.offset import offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
@@ -454,7 +455,7 @@ class VoxelModel:
                 n_before = self.pv_surf.n_cells
                 LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
                             f"target_reduction={target_reduction})...")
-                result = self.pv_surf.decimate(target_reduction)
+                result = decimate(self.pv_surf, target_reduction)
                 LOGGER.info(f"\t...decimated to {result.n_cells} tris "
                             f"in {time.time()-_t0:.2f} s")
                 return result
@@ -713,7 +714,7 @@ class VoxelModel:
             n_before = pv_surf.n_cells
             LOGGER.info(f"\tdecimating mesh ({n_before} tris, "
                         f"target_reduction={target_reduction})...")
-            pv_surf = pv_surf.decimate(target_reduction)
+            pv_surf = decimate(pv_surf, target_reduction)
             LOGGER.info(f"\t...decimated to {pv_surf.n_cells} tris "
                         f"in {time.time()-_t0:.2f} s")
         t1 = time.time()

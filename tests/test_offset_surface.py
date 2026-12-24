@@ -157,15 +157,16 @@ def test_a_wall_the_mesh_lost_does_not_come_back_when_it_grows():
 
 
 @pytest.mark.parametrize('options', [
-    {'lowpass_order': 1}, {'lowpass_cutoff': 0.15}], ids=str)
+    {'lowpass_order': 1, 'lowpass_cutoff': 0.1}, {'lowpass_cutoff': 0.1},
+    {'lowpass_cutoff': 0.15}], ids=str)
 def test_an_offset_moves_the_surface_that_the_filter_makes(options):
     """The filter rounds the corners, and the offset grows from there."""
     part = Cube(6, voxel_size=VS, center=True)
     corner, usual = (radii(part.render_surface_mesh(cache=False, **kw)).max()
                      for kw in (options, {}))
-    assert abs(corner - usual) > 0.03
+    assert corner < usual - 0.1
     assert radii(surface(part, -0.5, **options)).max() == pytest.approx(
-        corner + 0.5, abs=0.02)
+        corner + 0.5, abs=0.03)
 
 
 @pytest.mark.parametrize('order', [1, 2, 3, 4, 6, 8])

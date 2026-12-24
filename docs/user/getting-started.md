@@ -92,7 +92,9 @@ model.export("clearance.stl", isovalue=-0.2)   # and 0.2 mm further out
 ```
 
 `isovalue` moves the whole surface by that distance: a clearance for a fit, or the inside of a shell. Outward, sharp
-edges come out round. The default `'auto'` is the faster of the two methods and lies closer to the voxels.
+edges come out round. Inward, a wall thinner than twice the distance goes, and small pieces of it can be left:
+`only_largest_component=True` drops them. An offset takes about 30 s and 3.4 GB for a lattice of 300 voxels a side,
+4 s and 0.9 GB with `mc_stride=2`. The default `'auto'` is the faster of the two methods and lies closer to the voxels.
 
 ### A Closed Mesh Under a Size Limit
 
@@ -110,9 +112,12 @@ print(closure_report(mesh))
 mesh.save("part.stl")
 ```
 
-It raises `BudgetError` when no such mesh is found, and says what came out. Now and then decimation opens a few
-edges; `pip install pymeshfix` adds the tool that closes them. `closure_report` works on any PyVista
-mesh, also one read back from an STL file.
+It raises `BudgetError` when no such mesh is found, and says what came out. Both functions work on any PyVista mesh
+too, also one read back from an STL file.
+
+PyVista's own `mesh.decimate()` leaves some meshes open by a triangle too many or too few.
+`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, puts those right. For the rare
+rest, `pip install pymeshfix` adds a tool that `watertight_to_budget` tries last.
 
 ### Surface Texture
 
@@ -121,6 +126,7 @@ removes no triangles, so a closed mesh stays closed. A union with small solids s
 
 ```python
 from voxelcad import GyroidCube
+from voxelcad.mesh_repair import watertight_to_budget
 from voxelcad.mesh_texture import Tier, displace_texture
 
 part = GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.05)
@@ -128,7 +134,7 @@ smooth = part.render_surface_mesh()
 rough = displace_texture(smooth, [Tier(period=0.6, amplitude=0.3)], primitive="cube_corner")
 print(f"{rough.area / smooth.area:.2f} times the area")
 # 1.45 times the area
-rough.decimate(0.7).save("rough.stl")       # decimate last
+watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 ```
 
 ![A cube and a gyroid, plain and with the three patterns](../pr_images/texture_patterns.png)
@@ -136,7 +142,8 @@ rough.decimate(0.7).save("rough.stl")       # decimate last
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Give several tiers for a fine pattern on a coarse
 one, and `sign=-1` to cut one in. Keep the period at 4 triangle edges or more (a warning tells), and the amplitude
 well below the thickness of a wall or the width of a gap: a mesh whose sides pass through each other is still closed,
-and `closure_report` can't see it.
+and `closure_report` can't see it. Decimate with `watertight_to_budget`: PyVista's own `decimate` leaves about one
+textured mesh in seven open by a few edges.
 
 ### CDT Distance Field
 
