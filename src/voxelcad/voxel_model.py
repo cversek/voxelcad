@@ -322,6 +322,8 @@ def _reduced(mesh, target_reduction):
 class VoxelModel:
     # What the mesh in pv_surf was made with, see render_surface_mesh()
     _surf_cache = {}
+    # What the mesh in pv_vol was made of, see render_volume_mesh()
+    _vol_cache = {}
     # Box of the part itself, see _own_box()
     _box = None
     # Whether it is made of others, see CSGModel
@@ -678,6 +680,7 @@ class VoxelModel:
         ugrid.dimensions = rv + 1
         # Edit the spatial reference
         ugrid.spacing = vsv  # These are the cell sizes along each axis
+        ugrid.origin = self._world_origin()
         # .view(uint8) avoids int64 upcast (8 GB at 1024^3); stays in uint8
         ugrid.cell_data['vol'] = V.flatten(order="F").view(np.uint8) * volume_scale
         LOGGER.info(f"END render_uniform_grid")
@@ -730,13 +733,20 @@ class VoxelModel:
         mem0 = MEMORY_USAGE()
         LOGGER.info(f"TOTAL MEMORY USED: {mem0/2**30:0.2f} GB")
         LOGGER.info(40*"-")
-        if cache and self.pv_vol is not None:
+        made = self._vol_cache
+        # A mesh that was handed to the model has no voxels to compare
+        if cache and self.pv_vol is not None and (
+                self.pv_vol is not made.get('mesh')
+                or (made['voxels'] is self.voxel_data
+                    and made['grid'] is self.grid)):
             return self.pv_vol
         pv_grid = self.render_uniform_grid()
         pv_vol = pv_grid.threshold(0.5) #convert to unstructured grid of just the solid areas
         #DEBUG_TAG(currentframe());DEBUG_EMBED(local_ns=locals(),global_ns=globals())
         if cache:
             self.pv_vol = pv_vol
+            self._vol_cache = {'mesh': pv_vol, 'voxels': self.voxel_data,
+                               'grid': self.grid}
         t1 = time.time()
         LOGGER.info(f"END render_volume_mesh, time: {t1-t0:0.1f} s")
         mem = MEMORY_USAGE(offset=mem0)
