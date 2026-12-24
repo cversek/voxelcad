@@ -10,7 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
-from voxelcad.mesh_repair import decimate
+from voxelcad.mesh_repair import decimate, save_stl
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -926,7 +926,10 @@ class VoxelModel:
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                surf_mesh.save(filename)
+                if str(filename).lower().endswith('.stl'):
+                    save_stl(surf_mesh, filename)
+                else:
+                    surf_mesh.save(filename)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")

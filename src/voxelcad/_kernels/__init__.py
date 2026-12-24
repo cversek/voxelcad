@@ -27,6 +27,7 @@ fused_scale_convolve = None
 sweep_mc_mesh = None
 fused_stl_export = None
 fused_mesh_export = None
+collapse_edges = None
 
 try:
     from ._fused_parallel import (
@@ -47,6 +48,11 @@ try:
         _get_optimal_threads,
     )
     CYTHON_AVAILABLE = True
+except ImportError:
+    pass
+
+try:
+    from ._decimate import collapse_edges
 except ImportError:
     pass
 
@@ -102,4 +108,5 @@ __all__ = [
     'sweep_mc_mesh',
     'fused_stl_export',
     'fused_mesh_export',
+    'collapse_edges',
 ]
