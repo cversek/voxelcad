@@ -153,6 +153,7 @@ model.export("output.stl",
     isovalue=0.0,         # move the surface inward, in mm; negative: outward
     lowpass_cutoff=0.25,  # Butterworth cutoff (cycles/voxel)
     lowpass_order=4,      # Butterworth filter order
+    filter_first=False,   # smooth all voxels, then sample (thin walls)
     compute_normals=False, # include face normals in STL
 )
 ```
@@ -169,6 +170,21 @@ model.export("output.stl",
 | 4 | 5 | 8 | more than 8 |
 
 In one piece is not yet the right thickness: at the default stride a plate of 3 voxels keeps 27 % to 126 % of its volume, depending on where it falls on the samples, and one of 4 voxels 94 % to 122 %. Plan for walls of `2 * mc_stride` voxels, or use `mc_stride=1`.
+
+**`filter_first=True`** smooths all voxels and then keeps every `mc_stride`-th, so no wall falls between the samples:
+
+```python
+model.export("thin.stl", filter_first=True)
+```
+
+Worst and best case for flat walls and gaps at `mc_stride=2`, over 12 angles and 8 positions, in percent of the volume they should have:
+
+| | Default | `filter_first=True` |
+|---|---|---|
+| Wall of 3 voxels | 26 to 135 | 91 to 112 |
+| Gap of 3 voxels | 39 to 149 | 99 to 121 |
+
+The mesh has about as many triangles as the default, and the export is no slower: 0.09 s against 0.24 s for a gyroid of 202 voxels a side on 2 threads, and 0.64 s with `mc_stride=1`. It needs 2 bytes of memory for each sample, about twice the packed voxels at `mc_stride=2`. Walls and gaps of 2 voxels are still too thin for a stride of 2: a gap can close. It is off by default because it changes the mesh of every part a little. It does not go with `method='cdt'`, except for an offset surface.
 
 A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. Silence it with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)`.
 

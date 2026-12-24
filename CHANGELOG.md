@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
 
+- `export()` and `render_surface_mesh()` take `filter_first=True`: smooth all
+  voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
+  At the default stride a flat wall of 3 voxels then keeps 91 % of its volume at
+  worst, against 26 %, and the export takes no longer. Off by default.
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.
