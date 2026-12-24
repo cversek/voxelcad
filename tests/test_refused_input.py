@@ -1,9 +1,11 @@
 """What used to give a wrong part without a word."""
+import warnings
+
 import numpy as np
 import pytest
 
 import voxelcad.environment as ENV
-from voxelcad import Cube, Cylinder, Sphere, _kernels
+from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels
 from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
@@ -120,3 +122,82 @@ def test_a_difference_keeps_its_volume_through_an_array():
     again = VoxelModel(grid=part.grid, voxel_data=part._unpack_volume())
     assert again.render_surface_mesh().volume == pytest.approx(
         216 - 6 * np.pi, rel=0.02)
+
+
+# --- Shapes and transforms ----------------------------------------------------
+
+@pytest.mark.parametrize('make,error,said', [
+    # The second number is voxel_size, not a side and not center
+    (lambda: Cube(10, True), TypeError, r'voxel_size.*True.*center=True'),
+    (lambda: Cube(40, 30, 20), TypeError, r'center.*20.*Cube\(\[40, 30, 20\]\)'),
+    (lambda: Cube(4, 2, 1), TypeError, r'center.*1.*Cube\(\[40, 30, 20\]\)'),
+    (lambda: Cube(20, 30), ValueError, r'voxel_size=30 is larger.*20 long'),
+    (lambda: GyroidCube(10, voxel_size=True), TypeError, 'voxel_size'),
+    (lambda: Sphere(3, True), TypeError, 'voxel_size.*True'),
+    (lambda: Sphere(3, 7), ValueError, 'larger than the whole part.*6 long'),
+    (lambda: Cylinder(10, 2, voxel_size=11), ValueError, '10 long'),
+    (lambda: Cylinder(5, 3, center=2), TypeError, 'center.*2'),
+    # Sizes
+    (lambda: Cube(-4), ValueError, 'size.*above 0.*-4'),
+    (lambda: Cube([4, 4, 0]), ValueError, r'size.*\[4, 4, 0\]'),
+    (lambda: Cube([4, 4]), ValueError, r'three sides.*\[4, 4\]'),
+    (lambda: Cube('4'), TypeError, "size.*'4'"),
+    (lambda: Sphere(0), ValueError, 'r must be .*got 0'),
+    (lambda: Sphere(float('nan')), ValueError, 'r must be .*nan'),
+    (lambda: Sphere([1, 2]), TypeError, 'r must be'),
+    (lambda: Cylinder(h=10), ValueError, 'needs a radius'),
+    (lambda: Cylinder(h=10, r1=3), ValueError, 'needs a radius.*r2=None'),
+    (lambda: Cylinder(h=10, r=3, r1=3), ValueError, 'not both'),
+    (lambda: Cylinder(h=-1, r=3), ValueError, 'h must be .*-1'),
+    (lambda: Cylinder(h=1, r=-3), ValueError, 'r must be .*-3'),
+    (lambda: Cylinder(h=1, r1=-3, r2=1), ValueError, 'r1 must be .*-3'),
+    (lambda: Cylinder(h=1, r1=0, r2=0), ValueError, 'larger one of r1 and r2'),
+    (lambda: Sphere(3, voxel_size=0), ValueError, 'voxel_size.*got 0'),
+    (lambda: Sphere(3, voxel_size=-.2), ValueError, r'voxel_size.*-0\.2'),
+    (lambda: Sphere(3, voxel_size=[.1, .2]), ValueError, 'three of them'),
+    (lambda: VoxelGrid((0, 1), (0, 1), (0, 1), 0), ValueError, 'voxel_size'),
+    (lambda: VoxelGrid((0, 1), (2, 1), (0, 1), 1), ValueError, r'ylim.*\(2, 1\)'),
+    # What a gyroid fills
+    (lambda: GyroidCube(5, thresh1=.4, thresh2=-.4), ValueError,
+     'nothing is between 0.4 and -0.4'),
+    (lambda: GyroidCube(5, thresh1=.4, thresh2=.4), ValueError, 'nothing'),
+    (lambda: GyroidCube(5, thresh1=-.4), ValueError, 'between 0 and -0.4'),
+    (lambda: GyroidCube(5, thresh1=None, thresh2=.4), ValueError, 'thresh1'),
+    (lambda: GyroidCube(5, lattice_param=[1, 2]), ValueError, 'lattice_param'),
+    # Transforms and booleans
+    (lambda: Sphere(3).scale(0), ValueError, 'scale.*other than 0'),
+    (lambda: Sphere(3).scale([1, 1, 0]), ValueError, r'\[1\.0, 1\.0, 0\.0\]'),
+    (lambda: Sphere(3).scale(True), TypeError, 'scale.*True'),
+    (lambda: Sphere(3).translate([1, 2]), ValueError, r'three.*\[1, 2\]'),
+    (lambda: Sphere(3).translate(None), TypeError, 'translate.*None'),
+    (lambda: Sphere(3).rotate([0, 0, 0], 45), ValueError, 'axis'),
+    (lambda: Sphere(3).rotate(45, [0, 0, 1]), ValueError, 'axis.*45'),
+    (lambda: Sphere(3).rotate_z('90'), TypeError, "degrees.*'90'"),
+    (lambda: Cube(5) - 1, TypeError, r'part - other.*got 1'),
+    (lambda: Cube(5) | None, TypeError, r'part \| other.*None'),
+    (lambda: Cube(5) & 'x', TypeError, 'part & other'),
+    (lambda: Cube(5) ^ 2.0, TypeError, r'part \^ other'),
+])
+def test_a_shape_that_makes_no_sense_is_refused(make, error, said):
+    with pytest.raises(error, match=said):
+        make()
+
+
+def test_what_makes_sense_is_not_refused():
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert Cube(np.int64(4), voxel_size=np.float32(0.5)).size.tolist() == [4] * 3
+        Cube([4, 2, 1], 0.5, True)
+        Cube(4, 0.5, np.bool_(False))
+        Sphere(2, voxel_size=(0.5, 0.5, 0.4))
+        Cylinder(4, r1=2, r2=0, voxel_size=0.5)
+        Cylinder(40, r=0.1, voxel_size=0.5)     # a thin rod in a preview
+        GyroidCube(4, thresh1=-0.5, thresh2=0, voxel_size=0.5)
+        Sphere(2).scale([-1, 1, 1])
+
+
+def test_voxels_of_half_the_part_draw_a_warning():
+    """Cube(40, 30), meant as a box."""
+    with pytest.warns(UserWarning, match=r'voxel_size=30.*Cube\(\[40') as seen:
+        Cube(40, 30)
+    assert seen[0].filename == __file__

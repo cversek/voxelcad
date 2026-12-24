@@ -27,6 +27,22 @@ def _numbers(name, value, wanted):
     return array.astype(float)
 
 
+def number(name, value):
+    """Refuse what is not one finite number."""
+    if _numbers(name, value, "a number").size != 1:
+        raise TypeError(f"{name} must be a number, got {value!r}")
+
+
+def positive(name, value, or_zero=False):
+    """Refuse a length that is not one positive number."""
+    wanted = "0 or more" if or_zero else "a number above 0"
+    array = _numbers(name, value, wanted)
+    if array.size != 1:
+        raise TypeError(f"{name} must be {wanted}, got {value!r}")
+    if array.min() < 0 or not (or_zero or array.min() > 0):
+        raise ValueError(f"{name} must be {wanted}, got {value!r}")
+
+
 def three(name, value, wanted, single=False, above_zero=False):
     """value as three floats; with single, one number stands for all three."""
     array = _numbers(name, value, wanted)
@@ -41,3 +57,33 @@ def voxel_size(value):
     """A voxel size as three floats."""
     return three("voxel_size", value, "a number above 0, or three of them",
                  single=True, above_zero=True)
+
+
+def flag(name, value, advice=None):
+    """Refuse a number where True or False belongs, as in Cube(40, 30, 20)."""
+    if not isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be True or False, got {value!r}"
+                        + (f". {advice}" if advice else ""))
+
+
+def second_is_voxel_size(value, sides, advice=None):
+    """Tell when a number was meant as something else than the voxel size.
+
+    Cube(10, True) and Cube(40, 30) hand it on as voxel_size.  Voxels larger
+    than the whole part are refused.  Thin parts are not looked at: a coarse
+    preview leaves them out on purpose.
+    """
+    if value is None:
+        return
+    advice = f". {advice}" if advice else ""
+    try:
+        finest = voxel_size(value).min()
+    except (TypeError, ValueError) as error:
+        raise type(error)(f"{error}{advice}") from None
+    longest = float(np.max(sides))
+    if finest > longest:
+        raise ValueError(f"voxel_size={value!r} is larger than the whole part, "
+                         f"which is {longest:g} long{advice}")
+    if finest > longest/2:
+        warn(f"voxel_size={value!r} is more than half of the whole part, which "
+             f"is {longest:g} long: nothing of its shape is left{advice}")

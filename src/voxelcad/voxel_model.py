@@ -1296,6 +1296,7 @@ class VoxelModel:
         if not v.any():
             raise ValueError("The axis of rotate(axis, degrees) must not be "
                              "[0, 0, 0]: [0, 0, 1] turns around Z")
+        inputs.number("degrees", degrees)
         u = v/np.linalg.norm(v)
         ux,uy,uz = u
         theta = np.radians(degrees)

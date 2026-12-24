@@ -2,6 +2,7 @@ import numpy as np
 
 import voxelcad.environment as ENV
 
+from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
 from voxelcad._kernels import evaluate_and_pack_sphere
 
@@ -10,8 +11,10 @@ from voxelcad.debug import TIMING_START, TIMING_END
 class Sphere(VoxelModel):
     def __init__(self, r, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
+        inputs.positive("r", r)
         self.r = r
         half = np.array(r)*np.ones(3)
+        inputs.second_is_voxel_size(voxel_size, 2*half)
         self._set_box(-half, half, voxel_size)
 
     def _render_cython(self, grid, M4inv=None):

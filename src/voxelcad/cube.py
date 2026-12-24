@@ -14,6 +14,11 @@ class Cube(VoxelModel):
         self.size = inputs.three(
             "size", size, "a number above 0, or the three sides in a list, "
             "such as Cube([40, 30, 20])", single=True, above_zero=True)
+        inputs.flag("center", center, (
+            "For a box give its sides in a list, Cube([40, 30, 20])"))
+        inputs.second_is_voxel_size(voxel_size, self.size, (
+            "For a box give its sides in a list, Cube([40, 30, 20]); to "
+            "center it, center=True"))
         low = -self.size/2 if center else np.zeros(3)
         self._set_box(low, low + self.size, voxel_size)
 
