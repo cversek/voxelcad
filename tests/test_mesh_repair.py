@@ -96,6 +96,20 @@ def test_near_points_count_as_one_only_within_the_tolerance():
     assert mr.closure_report(mesh, tolerance=5e-3)['watertight']
 
 
+def test_a_narrow_gap_is_a_gap():
+    """A thousandth of a voxel is more than the rounding of coordinates."""
+    ball = Sphere(r=5, voxel_size=0.25).render_surface_mesh()
+    halves = [ball.clip_closed_surface(normal=n, origin=(0, 0, 0))
+              for n in ('z', '-z')]
+    apart = halves[0].translate((0, 0, -2.5e-4), inplace=False).merge(
+        halves[1], merge_points=False)
+    one = [mr.closure_report(h) for h in halves]
+    assert all(r['watertight'] for r in one)
+    both = mr.closure_report(apart)
+    assert both['nonmanifold_edges'] == 0
+    assert both['n_points'] == sum(r['n_points'] for r in one)
+
+
 def test_a_triangle_of_no_width_is_left_out():
     for flat in ([0, 1, 4], [4, 1, 0], [1, 0, 4]):     # 4 is point 1 again
         mesh = polydata(TETRA[0] + [TETRA[0][1]], TETRA[1] + [flat])
@@ -157,6 +171,27 @@ def test_render_options_reach_the_mesh(lattice):
         lattice, target_tris=10**6, mc_stride=2, cache=False).n_cells == coarse
     with pytest.raises(ValueError, match='target_reduction'):
         mr.watertight_to_budget(lattice, target_tris=100, target_reduction=0.5)
+
+
+def test_a_finished_mesh_can_be_given_as_well(tmp_path, lattice):
+    """Such as a textured one, or one read back from a file."""
+    full = lattice.render_surface_mesh()
+    full.save(tmp_path / 'full.stl')
+    before = full.copy()
+    for mesh in (full, soup(full), pv.read(tmp_path / 'full.stl')):
+        small = mr.watertight_to_budget(mesh, target_tris=5000)
+        assert mr.closure_report(small)['watertight']
+        assert 4500 < small.n_cells <= 5000
+        assert small.volume == pytest.approx(full.volume, rel=0.02)
+    assert full == before
+    whole = mr.watertight_to_budget(full, target_tris=10 ** 7)
+    assert whole is not full and whole.n_cells == full.n_cells
+
+
+def test_a_finished_mesh_takes_no_render_options(sphere32):
+    with pytest.raises(TypeError, match='mc_stride'):
+        mr.watertight_to_budget(sphere32.render_surface_mesh(),
+                                target_tris=100, mc_stride=2)
 
 
 def test_an_empty_part_is_refused():
@@ -234,6 +269,14 @@ def test_a_closed_mesh_that_lost_volume_is_refused_unless_allowed(ball):
     assert mr.watertight_to_budget(
         Decimated(full, [thin]), target_tris=good.n_cells,
         max_volume_change=0.15) is thin
+
+
+def test_a_closed_mesh_that_gained_volume_is_refused(ball):
+    full, good = ball
+    with pytest.raises(mr.BudgetError, match='volume gained'):
+        mr.watertight_to_budget(
+            Decimated(full, [good.scale([1, 1, 1.1], inplace=False)]),
+            repair=False, target_tris=good.n_cells)
 
 
 def test_a_closed_mesh_is_not_decimated_further_or_repaired(ball, monkeypatch):
