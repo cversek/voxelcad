@@ -61,7 +61,7 @@ part = GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.
 smooth = part.render_surface_mesh()
 rough = displace_texture(smooth, [Tier(period=0.6, amplitude=0.3)], primitive="cube_corner")
 print(f"{rough.area / smooth.area:.2f} times the area")
-# 1.39 times the area
+# 1.40 times the area
 watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 ```
 
@@ -70,5 +70,5 @@ watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Several tiers put a fine pattern on a coarse one, and `Tier(..., sign=-1)` cuts one in.
 
 - **Period**: 4 triangle edges or more; a warning tells when it is less. A triangle edge is about `mc_stride` voxels long.
-- **Amplitude**: well below the thickness of a wall and the width of a gap.
-- **Inner corners**: the relief is lowered where its sides would meet, and a warning tells when that took much of it. Sides that pass through each other all the same leave a mesh that is still closed, so `closure_report` can't see them.
+- **Amplitude**: well below half the thickness of a wall and half the width of a gap.
+- **Gaps, thin walls and inner corners**: the relief is made lower there, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it. A few triangles can still cross at very sharp edges, in a mesh that is closed all the same, so `closure_report` can't see them.

@@ -26,7 +26,7 @@ a | b
   the result is a CSGModel either way
 ```
 
-Two parts are on the same grid when limits, voxel size and number of voxels agree (`VoxelGrid.same_grid`).
+Two parts are on the same grid when they have the same number of voxels and their limits agree within a thousandth of a voxel, wherever the parts are (`VoxelGrid.same_grid`).
 
 What takes the time is evaluating the shapes. At 502 voxels a side, combining takes a few ms and rendering a ball or a gyroid 0.1 to 0.4 s.
 

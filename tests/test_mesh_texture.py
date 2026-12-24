@@ -155,6 +155,119 @@ def test_no_triangle_turns_over_in_an_inner_corner(part, sign, pattern):
     assert not turned.any()
 
 
+def crossings(points, f):
+    """Pairs of triangles without a common point of which one cuts the other."""
+    from scipy.spatial import cKDTree
+    corners = points[f]
+    middle = corners.mean(axis=1)
+    reach = np.linalg.norm(corners - middle[:, None], axis=2).max()
+    pairs = cKDTree(middle).query_pairs(2 * reach, output_type='ndarray')
+    shared = (f[pairs[:, 0]][:, :, None] == f[pairs[:, 1]][:, None]).any((1, 2))
+    pairs = pairs[~shared]
+    cut = np.zeros(len(pairs), dtype=bool)
+    for flat, line in (pairs.T, pairs.T[::-1]):
+        a, b, c = corners[flat].transpose(1, 0, 2)
+        for k in range(3):
+            start = corners[line, k]
+            along = corners[line, (k + 1) % 3] - start
+            # Where the edge start + t along meets a + u (b - a) + v (c - a)
+            p = np.cross(along, c - a)
+            det = np.sum((b - a) * p, axis=1)
+            some = np.abs(det) > 1e-14
+            det = np.where(some, det, 1.0)
+            u = np.sum((start - a) * p, axis=1) / det
+            q = np.cross(start - a, b - a)
+            v = np.sum(along * q, axis=1) / det
+            t = np.sum((c - a) * q, axis=1) / det
+            cut |= some & (np.min([u, v, 1 - u - v, t, 1 - t], axis=0) > 1e-9)
+    return int(cut.sum())
+
+
+def fold(degrees, step=0.1, n=24):
+    """Two flat sheets that meet at an angle, facing the room between them."""
+    at = step * np.arange(-n, n + 1)
+    half = np.radians(degrees) / 2
+    s, y = (g.ravel() for g in np.meshgrid(at, at, indexing='ij'))
+    points = np.column_stack([s * np.sin(half), y, np.abs(s) * np.cos(half)])
+    m = 2 * n + 1
+    i = np.arange(m * m).reshape(m, m)[:-1, :-1].ravel()
+    f = np.vstack([np.column_stack([i, i + m, i + 1]),
+                   np.column_stack([i + 1, i + m, i + m + 1])])
+    return pv.PolyData(points, np.column_stack([np.full(len(f), 3), f]))
+
+
+def test_crossings_are_counted():
+    f = np.array([[0, 1, 2], [3, 4, 5]])
+    flat = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+    upright = np.array([[.2, .2, -.5], [.2, .2, .5], [2, 2, 0]], dtype=float)
+    assert crossings(np.vstack([flat, upright]), f) == 1
+    assert crossings(np.vstack([flat, upright + [0, 0, .6]]), f) == 0
+
+
+@each_pattern
+@pytest.mark.parametrize('amplitude', [0.2, 0.7])
+@pytest.mark.parametrize('degrees', [60, 90, 120])
+def test_two_sides_of_a_corner_do_not_cross(degrees, amplitude, pattern):
+    """Each of their triangles may still face the right way when they do."""
+    sheet = fold(degrees)
+    f = triangles(sheet)
+    assert crossings(np.asarray(sheet.points, dtype=float), f) == 0
+    done = displace_texture(sheet, Tier(0.5, amplitude), pattern)
+    assert crossings(np.asarray(done.points, dtype=float), f) == 0
+    # and far from the corner the relief is whole
+    points = np.asarray(sheet.points, dtype=float)
+    normals = mt._calm(mt._point_normals(points, f),
+                       mt._Neighbours(len(points), f))
+    whole = mt._height(points, normals, Tier(0.5, amplitude), pattern)
+    far = np.abs(points[:, 0]) > 1.9 * np.sin(np.radians(degrees) / 2)
+    np.testing.assert_allclose(
+        np.linalg.norm(done.points - points, axis=1)[far], whole[far],
+        atol=1e-5)
+    assert whole[far].max() > 0.4 * amplitude
+
+
+def two_plates():
+    return (Cube([4, 4, 1], voxel_size=0.1)
+            | Cube([4, 4, 1], voxel_size=0.1).translate([0, 0, 1.6]))
+
+
+@pytest.mark.parametrize('part,sign,amplitude', [
+    (lambda: Cube([4, 4, 0.4], voxel_size=0.1), -1, 0.4), (two_plates, 1, 0.72)],
+    ids=['thin plate', 'gap'])
+def test_relief_deeper_than_there_is_room_for_does_not_cross(
+        part, sign, amplitude):
+    """Cut into a plate from both sides, or raised into a gap from both."""
+    mesh = part().render_surface_mesh()
+    with pytest.warns(UserWarning, match='too high for this part'):
+        done = displace_texture(mesh, Tier(1.0, amplitude, sign=sign), 'pyramid')
+    assert crossings(np.asarray(done.points, dtype=float), triangles(mesh)) == 0
+
+
+def test_relief_cut_into_thin_walls_hardly_ever_crosses(monkeypatch):
+    """Some crossings stay where the outside of a lattice cuts its walls to a
+    sharp edge, thinner than its triangles are long."""
+    part = GyroidCube(5, lattice_param=0.4, thresh1=-0.6, thresh2=0.6,
+                      voxel_size=0.1).render_surface_mesh()
+    f, tier = triangles(part), Tier(0.4, 0.4, sign=-1)
+    kept = displace_texture(part, tier)
+    monkeypatch.setattr(mt, '_kept_apart', lambda points, normals, move: move)
+    free = displace_texture(part, tier)
+    kept, free = (crossings(np.asarray(m.points, dtype=float), f)
+                  for m in (kept, free))
+    assert free > 1000 and kept < 0.03 * free
+
+
+def test_rough_points_on_one_side_leave_the_relief_alone(meshes):
+    """A mesh from voxels is rough, and a ball that may touch no point at all
+    took a fifth of the relief of a round part."""
+    ball = meshes['sphere']
+    points, f = np.asarray(ball.points, dtype=float), triangles(ball)
+    normals = mt._calm(mt._point_normals(points, f),
+                       mt._Neighbours(len(points), f))
+    move = mt._height(points, normals, Tier(1.0, 0.8), 'cube_corner')
+    np.testing.assert_allclose(mt._kept_apart(points, normals, move), move)
+
+
 def test_the_relief_is_eased_nowhere_else(meshes):
     cube = meshes['cube']
     points, f = np.asarray(cube.points, dtype=float), triangles(cube)
@@ -215,15 +328,17 @@ def test_the_texture_stands_out_and_a_negative_sign_cuts_in(meshes):
     assert (cut <= radius + 1e-5).all() and cut.min() < 1.7
 
 
-def test_a_flat_face_carries_the_pattern_itself(meshes):
+@each_pattern
+def test_a_flat_face_carries_the_pattern_itself(meshes, pattern):
     """Along +z the pattern lies in x and y, at the period and phase given."""
     mesh = meshes['cube']
     top = (mesh.points[:, 2] > 1.9) & (
         np.abs(mesh.points[:, :2]).max(axis=1) < 1.5)
     assert top.sum() > 500
-    done = displace_texture(mesh, Tier(0.8, 0.3, phase=0.25), 'pyramid')
+    done = displace_texture(mesh, Tier(0.8, 0.3, phase=0.25), pattern)
+    right, up = (0.25 * s for s in mt._WHOLE_SHIFT.get(pattern, (1, 1)))
     x, y = mesh.points[top, 0], mesh.points[top, 1]
-    want = 0.3 * mt._pyramid(x / 0.8 + 0.25, y / 0.8 + 0.25)
+    want = 0.3 * mt.PRIMITIVES[pattern](x / 0.8 + right, y / 0.8 + up)
     np.testing.assert_allclose(
         done.points[top, 2] - mesh.points[top, 2], want, atol=2e-3)
 
@@ -387,9 +502,10 @@ def test_triangles_too_large_for_the_period_are_told(meshes):
 
 @pytest.mark.parametrize('tier', [Tier(0, 1), Tier(-1, 1), Tier(1, -0.1),
                                   Tier(1, 1, 0, 2), Tier(float('nan'), 1),
-                                  Tier(1, float('nan'))])
+                                  Tier(1, float('nan')),
+                                  Tier(1, float('inf'))])
 def test_a_tier_that_makes_no_sense_is_refused(meshes, tier):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='^The (period|amplitude|sign) '):
         displace_texture(meshes['cube'], tier)
 
 

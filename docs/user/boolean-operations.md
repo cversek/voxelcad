@@ -86,7 +86,7 @@ xor = s ^ c    # that, and the corners of the cube
 
 ## Inversion
 
-`~a` gives what the box around `a` holds besides `a`: for a sphere the box around it with a ball-shaped hole, not all of space without the sphere, and nothing for a `Cube`. A part made from an array has no other box than its grid.
+`~a` gives what the box around `a` holds besides `a`: for a sphere the box around it with a ball-shaped hole, not all of space without the sphere, and nothing for a `Cube`. The box follows from the shapes, not from the voxels: a cut doesn't make it smaller, and a turned part has the box around its turned box. A part made from an array has no other box than its grid.
 
 So `block & ~part` loses whatever of the block lies outside the part's box. To make a negative mold, subtract:
 
