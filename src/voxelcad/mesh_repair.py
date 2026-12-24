@@ -35,6 +35,11 @@ def _welded(mesh, tolerance=None):
     mesh = mesh.triangulate()
     if mesh.n_cells == 0:
         return mesh, np.empty((0, 3), dtype=np.int64)
+    faces = mesh.faces.reshape(-1, 4)[:, 1:]
+    if tolerance is None and (_edges(faces, mesh.n_points)[1] == 2).all():
+        # It is closed as it is.  Far from the origin a tolerance takes detail,
+        # and pinches walls together
+        tolerance = 0.0
     if tolerance is None:
         # Coordinates are float32 in a mesh and in an STL file: allow for the
         # rounding of one that is far from the origin
@@ -163,7 +168,9 @@ def _winds_around(point, corners):
 
 
 def largest_piece(mesh):
-    """The largest solid of a mesh, by volume, with its cavities.
+    """The piece of a mesh that encloses the most volume, with its cavities.
+
+    They count in: a thin shell around a loose ball is the larger piece.
 
     A cavity is a closed surface of its own, which faces inward.  It belongs to
     the smallest solid around it: a hollow ball that lies loose in a larger one
@@ -244,7 +251,8 @@ def closure_report(mesh, tolerance=None):
     Args:
         mesh: PyVista PolyData.
         tolerance: Points this close, in the units of the part, are one point.
-            Default: what float32 coordinates need.
+            Default: what float32 coordinates need, or only equal points where
+            the triangles share their points already and are closed.
 
     Returns:
         dict with

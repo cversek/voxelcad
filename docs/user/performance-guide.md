@@ -207,7 +207,7 @@ No warning does not mean that every detail is there. On a big solid the check do
 - a single lost post one voxel thick;
 - narrow slots and engraved lines that fill up: only missing solid is counted.
 
-Offset surfaces (`isovalue` not 0) are not checked at all.
+For an offset surface (`isovalue` not 0) the part before the offset is checked, not the moved surface.
 
 This warning is about walls the mesh lost. Whether a wall is thick enough to be made is another question: see [Manufacturing Checks](manufacturing-checks.md).
 
