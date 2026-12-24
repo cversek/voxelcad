@@ -3,26 +3,27 @@
 A gyroid lattice on a solid base with a stem.  The part goes through what a
 caster would send it back for, in this order:
 
-1. walls: take away what is thinner than the metal allows, and thicken the
-   lattice if that takes too much;
+1. walls: take away what is thinner than the metal allows, check the rest
+   against the caster's rules, and thicken the lattice until it passes;
 2. plaster: can the mould plaster fill the pores?
 3. texture: a fine relief, for more surface;
-4. a closed mesh in a file that is small enough.
+4. a closed mesh in a file that is small enough, checked once more.
 
 Usage:
     python cast_porous_electrode.py
 """
 from voxelcad import Cylinder, GyroidCube
 from voxelcad.mesh_3mf import save_3mf
-from voxelcad.mesh_repair import closure_report, save_stl, stl_bytes, watertight_to_budget
+from voxelcad.mesh_repair import save_stl, watertight_to_budget
 from voxelcad.mesh_texture import Tier, displace_texture
-from voxelcad.mfg import open_thin_walls, plaster_flow_check, pore_stats
+from voxelcad.mfg import (SHAPEWAYS_STERLING_SILVER, lint, open_thin_walls,
+                          plaster_flow_check, pore_stats)
 from voxelcad.voxel_model import VoxelModel
 
-VOXEL = 0.1             # mm: six voxels across the thinnest wall
+VOXEL = 0.1             # mm: eight voxels across the thinnest wall
 
-# What the caster asks for
-MIN_WALL = 0.6          # mm
+RULES = SHAPEWAYS_STERLING_SILVER
+MIN_WALL = 0.8          # mm: the caster takes walls of 0.6, but wires only from 0.8
 PLASTER = 0.5           # mm: grains, and the film they leave
 MAX_MB = 5
 
@@ -34,7 +35,7 @@ STEM_R, STEM_H = 1.5, 5
 def head(band):
     """The lattice, with walls where the gyroid's value lies within +-band."""
     envelope = Cylinder(h=HEAD_H, r=HEAD_R, voxel_size=VOXEL)
-    gyroid = GyroidCube([2 * HEAD_R, 2 * HEAD_R, HEAD_H], lattice_param=[0.35] * 3,
+    gyroid = GyroidCube([2 * HEAD_R, 2 * HEAD_R, HEAD_H], lattice_param=[0.2] * 3,
                         thresh1=-band, thresh2=band, center=True, voxel_size=VOXEL)
     return envelope & gyroid.translate([0, 0, HEAD_H / 2]), envelope
 
@@ -46,19 +47,24 @@ def with_stem(lattice):
     return lattice | base | stem
 
 
-def castable_part(bands=(0.4, 0.55, 0.7)):
-    """The first part whose walls survive when everything under MIN_WALL goes."""
+def castable_part(bands=(0.3, 0.5, 0.7, 0.85)):
+    """The first part that the caster's rules let through."""
     for band in bands:
         lattice, envelope = head(band)
         part = with_stem(lattice)
         opened, walls = open_thin_walls(part, None, min_wall=MIN_WALL)
+        castable = VoxelModel(grid=part.grid, voxel_data=opened)
         left, piece = walls['retained_fraction'], walls['largest_component_fraction']
         print(f"walls      band {band}: {left:.0%} of the metal is left without what is thinner "
               f"than {MIN_WALL} mm, {piece:.0%} of that in one piece")
         # Both: a lattice can go altogether, and the base and stem are one piece still
-        if left > 0.9 and piece > 0.99:
-            return VoxelModel(grid=part.grid, voxel_data=opened), envelope
-    raise SystemExit("No band gives walls that are thick enough")
+        if left < 0.9 or piece < 0.99:
+            continue
+        report = lint(castable.render_surface_mesh(mc_stride=1), RULES)
+        print(f"           {report['min wall'].found}; wires {report['wire'].found}")
+        if report.passed:
+            return castable, envelope
+    raise SystemExit("No band gives a part that the rules let through")
 
 
 def main(name="porous_electrode"):
@@ -74,9 +80,7 @@ def main(name="porous_electrode"):
     print(f"texture    surface {plain.area:.0f} mm2, with the relief {relief.area:.0f} mm2")
 
     mesh = watertight_to_budget(relief, max_mb=MAX_MB)
-    closed = closure_report(mesh)
-    print(f"mesh       {mesh.n_cells} triangles, {stl_bytes(mesh.n_cells) / 1e6:.1f} MB, "
-          f"{'closed' if closed['watertight'] else 'OPEN'}")
+    print(lint(mesh, RULES))
     save_stl(mesh, name + ".stl")
     save_3mf(mesh, name + ".3mf")       # the same mesh, and it knows its millimetres
     return mesh
