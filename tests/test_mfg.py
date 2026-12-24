@@ -761,8 +761,10 @@ def test_the_kernel_gets_the_same_distances_as_numpy(monkeypatch, shift):
     kernels = pytest.importorskip('voxelcad._kernels._fused_parallel')
     assert mfg_kernel() is kernels.lowest_along_axis
     rng = np.random.default_rng(7)
-    for _ in range(250):
+    for case in range(250):
         shape = rng.integers(1, 40, 3) if rng.random() < 0.2 else rng.integers(1, 10, 3)
+        if case < 9:            # wider than the lines it takes at once, three times
+            shape[case % 3] = 100
         a = int(rng.choice([1, 4, 9, 100, 2**30 // 3]))
         dtype = rng.choice([np.int16, np.int32]) if a <= 9 else np.int64
         most = int(min((n + 1)**2 for n in shape) * a + 3 * a)
