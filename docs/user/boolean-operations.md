@@ -93,7 +93,7 @@ xor = s ^ c    # shell-like shape where they don't overlap
 
 ## Inversion
 
-`~model` flips every voxel in the model's own bounding box, the one of the shape without the empty voxels around it. Outside that box it is empty: for a sphere it gives the box around the sphere with a ball-shaped hole, not all of space without the sphere.
+`~model` is what the box of the model holds besides the model. Outside that box it is empty: for a sphere it gives the box around the sphere with a ball-shaped hole, not all of space without the sphere. The box follows from the shapes, not from the voxels: a cut doesn't make it smaller, a turned part has the box around its turned box, and two parts that touch at a face share something.
 
 So `block & ~part` loses whatever of the block lies outside the part's box. To make a negative mold, subtract:
 

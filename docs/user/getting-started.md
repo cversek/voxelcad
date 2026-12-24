@@ -170,7 +170,7 @@ part = GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.
 smooth = part.render_surface_mesh()
 rough = displace_texture(smooth, [Tier(period=0.6, amplitude=0.3)], primitive="cube_corner")
 print(f"{rough.area / smooth.area:.2f} times the area")
-# 1.39 times the area
+# 1.40 times the area
 watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 ```
 
@@ -178,9 +178,10 @@ watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Give several tiers for a fine pattern on a coarse
 one, and `sign=-1` to cut one in. Keep the period at 4 triangle edges or more (a warning tells), and the amplitude
-well below the thickness of a wall or the width of a gap. In an inner corner the relief is eased, but a mesh whose sides pass through each other is still closed,
-and `closure_report` can't see it. Decimate with `watertight_to_budget`: PyVista's own `decimate` leaves about one
-textured mesh in seven open by a few edges.
+well below half the thickness of a wall or half the width of a gap. In gaps, thin walls and inner corners the relief is
+made lower, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it. A
+few triangles can still cross at very sharp edges, which `closure_report` can't see. Decimate with
+`watertight_to_budget`: PyVista's own `decimate` leaves about one textured mesh in seven open by a few edges.
 
 ### CDT Distance Field
 
