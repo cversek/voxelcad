@@ -3,7 +3,10 @@
 What is measured
 ----------------
 The *local thickness* at a voxel is the diameter of the largest ball that lies
-inside the solid and contains the voxel.  It is not the distance to the
+inside the solid and contains the voxel, rounded down to a size that a wall can
+have: whole voxels.  A ball has room up to the middle of the nearest empty
+voxel, so it can be nearly a voxel wider than the size it counts as, and all of
+it counts.  Local thickness is not the distance to the
 surface: that is small at the skin of any wall, however thick the wall is.
 
 The ball of diameter d is a set of voxels: those whose centres lie within d/2
@@ -13,8 +16,8 @@ between two, and the ball is at least d wide, counted in whole voxels.  So
 - a wall n voxels thick along an axis measures exactly n voxels, odd or even;
 - thicknesses are whole numbers of voxels.  Oblique walls are right to about
   one voxel, small round parts can read 1.6 voxels low (tested, not proved);
-- a sharp edge is thin.  No ball reaches into the corner of a cube, so a few
-  voxels there measure less than the cube.
+- a sharp edge is thin.  No large ball reaches into the corner of a cube: the
+  last voxel there measures 3 voxels at most, however large the cube.
 
 Removing thin walls keeps the voxels with a local thickness of `min_wall` or
 more.  That is a union of morphological openings, one for each ball at least
@@ -274,8 +277,9 @@ def _covered(balls, a):
 def _largest(room, centres):
     """For _covered(): the largest ball around each of these centres.
 
-    Also when only a smaller one was asked for, because a smaller ball reaches
-    all of it by moving about inside.
+    Also when only a smaller one was asked for: whatever this one covers lies
+    in a ball of at least that size.  So a part that is opened for one size
+    keeps what it keeps for a larger one.
     """
     if not centres.any():
         return None
@@ -487,7 +491,8 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
         sub_spec_before, sub_spec_after: solid below min_wall, of the input
             and, measured again, of the result
-        retained_fraction: solid that is left
+        retained_fraction: solid that is left. Look at it even if one piece is
+            left: a lattice can go altogether and leave its solid base
         largest_component_before, largest_component_fraction: the largest
             connected piece as a share of the solid, of the input and of the
             result. If it drops, the opening has cut the part into pieces.
@@ -589,6 +594,9 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
     narrow, is trapped. A throat of exactly plaster_dia lets it pass, one a
     voxel narrower does not. Void that is narrower than the ball is trapped
     too, also the last bit of a sharp inner corner.
+
+    A voxel is solid at its middle. Detail of about one voxel is not judged
+    reliably: the ball may pass a corner it would touch.
 
     The same question tells whether a liquid carrying particles of that size
     fills a porous part. It is about geometry only, not about fill time or
