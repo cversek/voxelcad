@@ -18,19 +18,31 @@ def _need_scipy():
             "Install it: pip install scipy") from None
 
 
-def smooth_samples(V, kernel, stride):
+def smooth_samples(V, kernel, stride, filter_first=False):
     """What the kernel fused_scale_convolve returns, where it is missing.
 
     Every stride-th voxel, +1 filled and -1 empty, smoothed by an int8 kernel,
-    with a border of one empty sample.
+    with a border of one empty sample.  With filter_first all voxels are
+    smoothed, and every stride-th result is kept, scaled to int8.
     """
     _need_scipy()
     from scipy.ndimage import convolve
-    samples = np.where(V[::stride, ::stride, ::stride], 1, -1).astype(np.int32)
+    every, empty = np.s_[::stride, ::stride, ::stride], -128
+    samples = np.where(V if filter_first else V[every], 1, -1).astype(np.int32)
     field = convolve(samples, kernel.astype(np.int32), mode='constant',
                      cval=-1)
+    if filter_first:
+        # Scaled so that no sum is cut off, and never 0
+        full = int(np.abs(kernel.astype(np.int64)).sum())
+
+        def scaled(size):
+            return np.maximum((size * 254 + full) // (2 * full), 1)
+
+        field = field[every]
+        field = np.where(field > 0, 1, -1) * scaled(np.abs(field))
+        empty = -int(scaled(int(kernel.sum(dtype=np.int64))))
     return np.pad(np.clip(field, -128, 127).astype(np.int8), 1,
-                  constant_values=-128)
+                  constant_values=empty)
 
 
 def _on_surface(verts, faces):

@@ -44,6 +44,18 @@ def _warn_empty(filename):
                   stacklevel=3)
 
 
+#: A filter that changes nothing, for a field that is smooth already
+_AS_IT_IS = np.ones((1, 1, 1), dtype=np.int8)
+
+
+def _filters_first(filter_first, method, isovalue, mc_stride, cutoff):
+    """Whether the order matters: not if every voxel is kept, or no filter."""
+    if filter_first and method == 'cdt' and isovalue == 0.0:
+        raise ValueError("filter_first=True smooths the voxels, and "
+                         "method='cdt' a distance field: use method='auto'")
+    return bool(filter_first) and mc_stride > 1 and cutoff > 0
+
+
 def _marching_cubes(scalar_field, spacing, origin, isovalue=0.0):
     """Surface of a sampled field, as PyVista PolyData."""
     from voxelcad._kernels import sweep_mc_mesh as _cython_mc
@@ -376,7 +388,7 @@ class VoxelModel:
                                 lowpass_order=4,
                                 cache=True, only_largest_component=False,
                                 target_reduction=0.0, mc_stride=1,
-                                method='auto'):
+                                method='auto', filter_first=False):
         """Extract smooth surface mesh from binary voxel volume.
 
         Two methods available:
@@ -411,6 +423,11 @@ class VoxelModel:
                 whole; a ThinWallWarning tells when part of the solid is
                 missing from the mesh.
             method: 'auto', 'cdt', or 'fast_smooth'.
+            filter_first: With mc_stride above 1, smooth all voxels and then
+                keep every mc_stride-th, in place of smoothing only those
+                that are kept. Thin walls and gaps then don't fall between
+                the samples. Not for method 'cdt', except for an offset
+                surface.
 
         Returns:
             PyVista PolyData surface mesh.
@@ -424,6 +441,8 @@ class VoxelModel:
             raise ValueError(
                 f"Unknown method {method!r}. "
                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
+        filter_first = _filters_first(filter_first, method, isovalue,
+                                      mc_stride, lowpass_cutoff)
         if method == 'auto':
             method = 'fast_smooth' if isovalue == 0.0 else 'cdt'
         if method == 'fast_smooth' and isovalue != 0.0:
@@ -442,7 +461,8 @@ class VoxelModel:
         # Everything that shapes the mesh. target_reduction does not: it is
         # applied to the cached mesh.
         options = (method, float(isovalue), float(lowpass_cutoff),
-                   lowpass_order, mc_stride, bool(only_largest_component))
+                   lowpass_order, mc_stride, bool(only_largest_component),
+                   filter_first)
         if cache and self.pv_surf is not None and (
                 supplied or (self._surf_cache['options'] == options
                              and self._surf_cache['voxels'] is self.voxel_data
@@ -472,7 +492,9 @@ class VoxelModel:
         if method == 'fast_smooth':
             # Try fully fused path (streaming, no intermediate SDF volume)
             from voxelcad._kernels import fused_mesh_export as _fused_me
-            if _fused_me is not None:
+            from voxelcad._kernels import fused_scale_convolve as _fused_sc
+            if _fused_me is not None and not (filter_first
+                                              and _fused_sc is None):
                 _t0 = time.time()
                 rx, ry, rz = self.grid.res_vector
                 vsv = self.grid.voxel_size_vector
@@ -482,10 +504,16 @@ class VoxelModel:
                 LOGGER.info(f"\tFused mesh export on ({rx},{ry},{rz}) "
                             f"stride={mc_stride} cutoff={lowpass_cutoff}...")
                 ox, oy, oz = self._world_origin()
+                field, weights = None, kern['int8']
+                if filter_first:
+                    field = _fused_sc(self.voxel_data, rx, ry, rz,
+                                      kern['int8_fine'], stride=mc_stride,
+                                      filter_first=True)
+                    weights = _AS_IT_IS
                 verts, faces = _fused_me(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
+                    self.voxel_data, rx, ry, rz, weights,
                     vsv[0], vsv[1], vsv[2],
-                    stride=mc_stride, isovalue=isovalue,
+                    stride=mc_stride, isovalue=isovalue, sdf_input=field,
                     ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
@@ -503,8 +531,6 @@ class VoxelModel:
             else:
                 # Fallback: 3-stage (scale+convolve -> MC below)
                 _t0 = time.time()
-                from voxelcad._kernels import (
-                    fused_scale_convolve as _fused_sc)
                 if _fused_sc is None:
                     from voxelcad._kernels import kernel_error
                     raise kernel_error(
@@ -518,8 +544,9 @@ class VoxelModel:
                 LOGGER.info(f"\tFused scale+convolve on ({rx},{ry},{rz}) "
                             f"stride={mc_stride} cutoff={lowpass_cutoff}...")
                 scalar_field = _fused_sc(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
-                    stride=mc_stride)
+                    self.voxel_data, rx, ry, rz,
+                    kern['int8_fine' if filter_first else 'int8'],
+                    stride=mc_stride, filter_first=filter_first)
                 # Strip padding for stride=1 (matches CDT path convention)
                 if mc_stride == 1:
                     scalar_field = scalar_field[1:-1, 1:-1, 1:-1].copy()
@@ -533,14 +560,15 @@ class VoxelModel:
             from voxelcad._kernels import fused_scale_convolve as _fused_sc
             from voxelcad.utils.spectral import compute_butterworth_kernel
             kern = compute_butterworth_kernel(
-                order=lowpass_order, cutoff=lowpass_cutoff, radius=3)['int8']
+                order=lowpass_order, cutoff=lowpass_cutoff,
+                radius=3)['int8_fine' if filter_first else 'int8']
             V = self._unpack_volume()
             if _fused_sc is not None:
                 rx, ry, rz = self.grid.res_vector
                 own = _fused_sc(self.voxel_data, rx, ry, rz, kern,
-                                stride=mc_stride)
+                                stride=mc_stride, filter_first=filter_first)
             else:
-                own = smooth_samples(V, kern, mc_stride)
+                own = smooth_samples(V, kern, mc_stride, filter_first)
             # The surface of the part itself, as 'fast_smooth' makes it, with
             # the center of the first sample at 0
             spacing = self.grid.voxel_size_vector.astype('float64') * mc_stride
@@ -902,15 +930,20 @@ class VoxelModel:
             mc_stride = kwargs.pop('mc_stride', 2)
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
+            filter_first = _filters_first(
+                kwargs.pop('filter_first', False), method, isovalue,
+                mc_stride, lowpass_cutoff)
             # Lazy render guard — fused path needs packed voxel_data
             if self.voxel_data is None:
                 self.render_volume()
             # Fully fused STL: packed bits -> STL file (no intermediates)
             from voxelcad._kernels import fused_stl_export as _fused_stl
             from voxelcad._kernels import compute_sdf_cdt as _cdt_stl
+            from voxelcad._kernels import fused_scale_convolve as _smooth
             use_fused_packed = (
                 _fused_stl is not None
                 and method in ('auto', 'fast_smooth')
+                and not (filter_first and _smooth is None)
             )
             use_fused_cdt = (
                 _fused_stl is not None
@@ -928,8 +961,14 @@ class VoxelModel:
                     order=lowpass_order, cutoff=lowpass_cutoff, radius=3)
                 vsv = self.grid.voxel_size_vector
                 ox, oy, oz = self._world_origin()
-                _sdf_arg = None
-                if use_fused_cdt:
+                _sdf_arg, weights = None, kern['int8']
+                if filter_first:
+                    LOGGER.info(f"\tsmooth all voxels + fused STL export...")
+                    _sdf_arg = _smooth(self.voxel_data, rx, ry, rz,
+                                       kern['int8_fine'], stride=mc_stride,
+                                       filter_first=True)
+                    weights = _AS_IT_IS
+                elif use_fused_cdt:
                     LOGGER.info(f"\tCDT + fused STL export...")
                     _sdf_arg = _cdt_stl(
                         self.voxel_data, rx, ry, rz, mc_stride)
@@ -937,7 +976,7 @@ class VoxelModel:
                     LOGGER.info(f"\tfused STL export (no intermediate volumes)...")
                 stats = {} if isovalue == 0.0 else None
                 n_tris = _fused_stl(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
+                    self.voxel_data, rx, ry, rz, weights,
                     vsv[0], vsv[1], vsv[2], filename,
                     stride=mc_stride, isovalue=isovalue,
                     compute_normals=int(compute_normals),
@@ -963,6 +1002,7 @@ class VoxelModel:
                     target_reduction=target_reduction,
                     mc_stride=mc_stride,
                     method=method,
+                    filter_first=filter_first,
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
