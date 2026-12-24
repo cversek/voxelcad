@@ -350,8 +350,9 @@ def test_largest_component_shows_a_part_falling_apart():
 
 # --- plaster -----------------------------------------------------------------
 
-def ref_trapped(S, E, h, dia, pad):
-    """Walk a ball of diameter dia in from the outside."""
+def ref_trapped(S, E, h, dia, pad, everywhere=False):
+    """Walk a ball of diameter dia in from the outside, or put it everywhere
+    that it has room."""
     P = np.pad(S, pad)
     reached = np.zeros_like(P)
     for d, half, r2, _ in ref_balls(h, (pad,) * 3):
@@ -368,6 +369,9 @@ def ref_trapped(S, E, h, dia, pad):
         seen = np.zeros_like(ok)
         seen[0, 0, 0] = True
         queue = deque([(0, 0, 0)])
+        if everywhere:
+            queue = deque(map(tuple, np.argwhere(ok)))
+            seen = ok.copy()
         while queue:
             c = queue.popleft()
             at = tuple(slice(n + 1 - i, 2 * n + 1 - i)
@@ -396,6 +400,42 @@ def test_plaster_against_a_ball_walked_in(seed, dia, h):
     np.testing.assert_array_equal(got['trapped'], want)
     assert got['trapped_pct'] == pytest.approx(
         100 * want.sum() / (E & ~S).sum())
+    narrow = ref_trapped(S, E, h, dia, 6, everywhere=True)
+    np.testing.assert_array_equal(got['blocked'], want & ~narrow)
+    assert got['narrow_pct'] == pytest.approx(
+        100 * narrow.sum() / (E & ~S).sum())
+
+
+def test_a_pocket_is_told_from_a_place_too_narrow_for_the_ball():
+    """A room of 14 voxels with a neck of 3, and beside it an open slot of 2."""
+    S = _hollow()
+    S[:3, 8:11, 8:11] = False
+    S = np.concatenate([S, np.ones((6, 20, 20), dtype=bool)])
+    S[22:24] = False
+    E = np.ones_like(S)
+    room = np.zeros_like(S)
+    room[3:17, 3:17, 3:17] = True
+    passes = plaster_flow_check(S, E, 1.0, 3.0, return_map=True)
+    assert passes['blocked_pct'] == 0.0 and not passes['blocked'].any()
+    assert passes['narrow_pct'] == passes['trapped_pct'] > 0    # the slot
+    stuck = plaster_flow_check(S, E, 1.0, 4.0, return_map=True)
+    assert stuck['blocked'][room].mean() > 0.9
+    # Beside the room only the end of the neck, where the ball looks in
+    assert set(map(tuple, np.argwhere(stuck['blocked'] & ~room))) <= set(
+        itertools.product((2,), range(8, 11), range(8, 11)))
+    assert stuck['trapped'][22:24, 4:16, 4:16].all()      # not its open rim
+    assert stuck['blocked_pct'] + stuck['narrow_pct'] == pytest.approx(
+        stuck['trapped_pct'])
+
+
+def test_blocked_and_narrow_across_the_ranges_of_balls():
+    """A ball above FIRST_REACH is looked at in two rounds; both must agree
+    on what is a pocket."""
+    S = _hollow(wall=2, n=30)
+    r = plaster_flow_check(S, np.ones_like(S), 1.0, 20.0)
+    assert r['trapped_pct'] == 100.0 and r['blocked_pct'] > 70
+    r = plaster_flow_check(S, np.ones_like(S), 1.0, 27.0)
+    assert r['blocked_pct'] == 0.0 and r['narrow_pct'] == 100.0
 
 
 @pytest.mark.parametrize("h", SIZES)
@@ -431,6 +471,22 @@ def test_larger_plaster_never_traps_less_with_large_balls():
     assert len(seen) > 8
 
 
+def test_what_is_too_narrow_for_a_ball_is_too_narrow_for_a_larger_one():
+    """A tall cone, closed: all of it is trapped, and less and less of it is a
+    pocket.  The sizes lie on both sides of the first round of _reached()."""
+    x, y, z = np.indices((44, 44, 36))
+    S = np.pad(np.hypot(x - 21.3, y - 22) > 0.6 * z, 1, constant_values=True)
+    last, seen = np.zeros_like(S), set()
+    for dia in (6, 13, 14, 15, 16, 17, 18, 19, 21):
+        r = plaster_flow_check(S, np.ones_like(S), 1.0, dia, return_map=True)
+        assert r['trapped_pct'] == 100.0
+        narrow = r['trapped'] & ~r['blocked']
+        assert not (last & ~narrow).any(), dia
+        last = narrow
+        seen.add(int(narrow.sum()))
+    assert len(seen) > 3
+
+
 def _hollow(wall=3, n=20):
     S = np.ones((n, n, n), dtype=bool)
     S[wall:-wall, wall:-wall, wall:-wall] = False
@@ -440,7 +496,9 @@ def _hollow(wall=3, n=20):
 @pytest.mark.parametrize("dia", [0.05, 0.1, 0.5, 5.0])
 def test_sealed_cavity_traps_everything(dia):
     r = plaster_flow_check(_hollow(), np.ones((20,) * 3, bool), 0.1, dia)
-    assert r == {'trapped_pct': 100.0, 'accessible_pct': 0.0}
+    assert (r['trapped_pct'], r['accessible_pct']) == (100.0, 0.0)
+    assert r['blocked_pct'] + r['narrow_pct'] == 100.0
+    assert (r['blocked_pct'] > 90) == (dia < 1.4)       # 5.0 fits nowhere
 
 
 def test_cavity_open_only_along_an_edge_is_sealed():
@@ -493,7 +551,8 @@ def test_only_void_inside_the_envelope_counts():
     full = np.ones((5, 5, 5), dtype=bool)
     with pytest.warns(UserWarning, match='no void in the envelope'):
         assert plaster_flow_check(full, full, 1.0, 2.0) == {
-            'trapped_pct': 0.0, 'accessible_pct': 100.0}
+            'trapped_pct': 0.0, 'accessible_pct': 100.0,
+            'blocked_pct': 0.0, 'narrow_pct': 0.0}
     with pytest.raises(ValueError, match='envelope is empty'):
         plaster_flow_check(full, ~full, 1.0, 2.0)
 

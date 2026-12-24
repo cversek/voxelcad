@@ -575,13 +575,14 @@ def _load_porous(solid, envelope, voxel_size):
 
 
 def _reached(S, h, size, label):
-    """Voxels that a ball of diameter `size` covers, coming from outside.
+    """(reached, fits): voxels that a ball of diameter `size` covers.
 
-    The ball starts outside the grid, moves from voxel to voxel along the axes
-    and never overlaps the solid.
+    reached  coming from outside. The ball starts outside the grid, moves from
+             voxel to voxel along the axes and never overlaps the solid;
+    fits     wherever it has room, whether it can get there or not.
     """
     if size > max(n * v for n, v in zip(S.shape, h)) * (1 + SAME_SIZE):
-        return np.zeros_like(S)
+        return np.zeros_like(S), np.zeros_like(S)
     a, dtype = _weights(h)
     # Balls are looked at up to a fixed size, `reach`, the same for a whole
     # range of balls.  Then the places and the balls of a larger one are among
@@ -600,6 +601,7 @@ def _reached(S, h, size, label):
     most = reach + 2
     pad = [int(np.ceil(most / 2 * h.max() / v)) + 2 for v in h]
     free = ~np.pad(S, [(p, p) for p in pad])
+    shut_in = []        # the balls that have room and no way in
 
     def balls():
         for half, room in _rooms(free, a, dtype, most**2 * max(a),
@@ -607,16 +609,21 @@ def _reached(S, h, size, label):
             labels, _ = label(room > _ball(sizes[i], half, h, a)[1])
             # The corner of the padding is outside, with room for every ball
             outside = labels == labels[0, 0, 0]
+            shut_in.append((half, _largest(room, (labels > 0) & ~outside)))
             del labels
             yield half, _largest(room, outside)
 
-    reached = _covered(balls(), a)[
-        tuple(slice(p, p + n) for p, n in zip(pad, S.shape))]
+    inner = tuple(slice(p, p + n) for p, n in zip(pad, S.shape))
+    fits = reached = _covered(balls(), a)[inner]
+    elsewhere = _covered(shut_in, a)
+    if elsewhere is not None:
+        fits = reached | elsewhere[inner]
     if reach > FIRST_REACH:
         # The same from one range to the next: what the largest ball of the
-        # range before cannot reach, this one cannot either
-        reached = reached & _reached(S, h, smaller, label)
-    return reached
+        # range before cannot reach or cover, this one cannot either
+        before = _reached(S, h, smaller, label)
+        reached, fits = reached & before[0], fits & before[1]
+    return reached, fits
 
 
 def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
@@ -628,6 +635,11 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
     narrow, is trapped. A throat of exactly plaster_dia lets it pass, one a
     voxel narrower does not. Void that is narrower than the ball is trapped
     too, also the last bit of a sharp inner corner.
+
+    So there are two kinds of trapped void. Where the ball has room but no way
+    in it is *blocked*: that is a pocket the plaster leaves empty, and what
+    makes a casting fail. Where the ball never fits it is *narrow*: every
+    lattice has some of that in its corners.
 
     A voxel is solid at its middle. Detail of about one voxel is not judged
     reliably: the ball may pass a corner it would touch.
@@ -650,21 +662,29 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
 
     Returns:
         dict with trapped_pct and accessible_pct, which add up to 100 (0 and
-        100 when there is no void), and with return_map `trapped`, a boolean
-        array of the voxels of the solid. Low trapped_pct means castable.
+        100 when there is no void), and blocked_pct and narrow_pct, which add
+        up to trapped_pct. With return_map also `trapped` and `blocked`,
+        boolean arrays of the voxels of the solid. A blocked_pct of 0 means
+        that no pocket stays empty; a high narrow_pct, that much of the void is
+        finer than the plaster.
     """
     plaster_dia = _length(plaster_dia, "plaster_dia")
     label = _label()
     S, void, h, own = _load_porous(solid, envelope, voxel_size)
-    trapped = np.zeros_like(S)
-    pct = 0.0
+    trapped, blocked = np.zeros_like(S), np.zeros_like(S)
+    pct = blocked_pct = 0.0
     if void.any():
         box = _bounding_box(S | void)
-        trapped[box] = void[box] & ~_reached(S[box], h, plaster_dia, label)
-        pct = 100.0 * np.count_nonzero(trapped) / np.count_nonzero(void)
-    result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct)}
+        reached, fits = _reached(S[box], h, plaster_dia, label)
+        trapped[box] = void[box] & ~reached
+        blocked[box] = trapped[box] & fits
+        pct, blocked_pct = (100.0 * np.count_nonzero(m) / np.count_nonzero(void)
+                            for m in (trapped, blocked))
+    result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct),
+              'blocked_pct': float(blocked_pct),
+              'narrow_pct': float(pct) - float(blocked_pct)}
     if return_map:
-        result['trapped'] = trapped[own]
+        result['trapped'], result['blocked'] = trapped[own], blocked[own]
     return result
 
 
