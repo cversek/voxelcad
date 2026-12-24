@@ -180,6 +180,8 @@ model.export("output.stl",
 
 In one piece is not yet the right thickness. Plan for walls of `mc_stride + 1` voxels and rods of `2 * mc_stride`, or use `mc_stride=1`. At the default stride a wall of 3 voxels keeps 91 % to 112 % of its volume. Rods come out thinner: upright ones of 3 voxels keep 18 % to 94 %, of 4 voxels 56 % to 94 %.
 
+**Coarser strides.** At `mc_stride=3` and 4 the surface is in the right place but a little rough: its facets are off by 10 degrees at 4. A lower `lowpass_cutoff`, about `0.7 / mc_stride`, makes it smooth again (5 degrees), and thin walls and corners pay for it: a cube of 30 voxels then keeps 95 % of its volume, not 97 %.
+
 **Narrow gaps.** Slots and holes close the same way. Narrowest gap, in voxels, that stayed open from end to end at all 30 positions and tilts tried:
 
 | `mc_stride` | Slot | Round hole |

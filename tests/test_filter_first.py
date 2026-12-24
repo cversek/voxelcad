@@ -275,6 +275,17 @@ def test_every_way_round_a_missing_kernel(monkeypatch, tmp_path, missing):
 
 
 @needs_kernel
+@pytest.mark.parametrize("options", [
+    {}, {'isovalue': 0.5}, {'isovalue': 0.5, 'method': 'cdt'}], ids=str)
+def test_it_is_the_default(options):
+    """Also for an offset with method='cdt', whose own surface is smoothed."""
+    def points(**more):
+        ball = Sphere(r=4, voxel_size=0.5)
+        return ball.render_surface_mesh(mc_stride=2, **options, **more).points
+    assert np.array_equal(points(), points(filter_first=True))
+    assert not np.array_equal(points(), points(filter_first=False))
+
+
 @pytest.mark.parametrize("isovalue", [-1.0, 0.5])
 def test_an_offset_starts_from_the_same_surface(isovalue):
     pytest.importorskip("scipy")

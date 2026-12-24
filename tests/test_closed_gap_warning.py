@@ -546,6 +546,15 @@ def test_half_a_part_left_out_warns(bridge, missing, tmp_path, monkeypatch):
     assert again == text
 
 
+def test_what_is_left_out_names_the_width_for_its_order(tmp_path):
+    path = str(tmp_path / "part.stl")
+    options = dict(mc_stride=2, only_largest_component=True)
+    text, = _left_out(_dumbbell(1).export, path, filter_first=True, **options)
+    assert "a wall needs about 3 voxels" in text
+    text, = _left_out(_dumbbell(1).export, path, filter_first=False, **options)
+    assert "a wall needs about 4 voxels" in text
+
+
 def test_following_the_advice_keeps_the_part_whole(tmp_path):
     path = str(tmp_path / "part.stl")
     text, = _left_out(_dumbbell(2).export, path, only_largest_component=True)
