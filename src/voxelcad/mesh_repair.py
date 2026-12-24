@@ -272,21 +272,25 @@ def largest_piece(mesh):
     return _polydata(welded.points, faces[np.isin(region, keep)]).clean()
 
 
-def save_stl(mesh, filename):
+def save_stl(mesh, filename, normals=True):
     """Write a mesh to a binary STL file, each triangle as it is.
 
     PyVista's own save() works out which way the triangles face again, and
     around an edge with three or four of them it turns whole patches over: a
     part of 138 mm^3 was read back as 93.
+
+    normals=False leaves the direction of each triangle at 0, 0, 0; the order
+    of its corners tells it all the same.
     """
     corners = np.asarray(mesh.points, dtype='<f4')[
         mesh.triangulate().faces.reshape(-1, 4)[:, 1:]]
-    normals = np.cross(corners[:, 1] - corners[:, 0],
-                       corners[:, 2] - corners[:, 0])
-    length = np.linalg.norm(normals, axis=1, keepdims=True)
     triangles = np.zeros(len(corners), dtype=[
         ('normal', '<f4', 3), ('corners', '<f4', (3, 3)), ('unused', '<u2')])
-    triangles['normal'] = normals / np.where(length > 0, length, 1)
+    if normals:
+        across = np.cross(corners[:, 1] - corners[:, 0],
+                          corners[:, 2] - corners[:, 0])
+        length = np.linalg.norm(across, axis=1, keepdims=True)
+        triangles['normal'] = across / np.where(length > 0, length, 1)
     triangles['corners'] = corners
     with open(filename, 'wb') as f:
         f.write(b'VoxelCAD'.ljust(80) + np.uint32(len(corners)).tobytes())

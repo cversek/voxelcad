@@ -1469,7 +1469,7 @@ class VoxelModel:
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                save_stl(surf_mesh, filename)
+                save_stl(surf_mesh, filename, normals=compute_normals)
                 if surf_mesh.n_cells == 0:
                     _warn_empty(filename, self)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
