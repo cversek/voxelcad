@@ -2,29 +2,33 @@
 
 ## Build and Installation
 
-### Cython extensions won't compile
+### The compiled kernel is missing
 
-**Symptom**: `python setup.py build_ext --inplace` fails.
+**Symptom**: `import voxelcad` warns that the compiled kernel is not available, or an export raises `RuntimeError: Scaled smoothing (...) needs VoxelCAD's compiled kernel`.
 
-**Common causes**:
+`pip install` compiles the kernel. If that fails, it installs VoxelCAD without it, and pip shows the reason only with `-v`. Ask VoxelCAD for the state:
 
-| Error | Fix |
-|-------|-----|
-| `ModuleNotFoundError: numpy` | `pip install numpy` before building |
-| `ModuleNotFoundError: Cython` | `pip install Cython` before building |
-| `fatal error: 'omp.h' not found` (macOS) | `brew install libomp` |
-| `-fopenmp: not found` (Linux) | Install gcc with OpenMP: `apt install gcc` |
-
-VoxelCAD works without Cython - it falls back to NumPy. But renders will be 10-60x slower.
-
-### `pip install -e .` doesn't compile Cython
-
-Expected behavior. Editable installs don't trigger `build_ext`. Run it separately:
-
-```bash
-pip install -e .
-python setup.py build_ext --inplace
+```python
+import voxelcad
+status = voxelcad.ENV.kernel_status()
+print(status['compiled'])       # True if the kernel is there and loads
+print(status['reason'])         # why not: not built, or the import error
+print(status['missing'])        # what a build needs and does not find
+print(status['build_command'])  # the command for the way you installed it
 ```
+
+The warning and the error show the same. Run the build command, then start Python again.
+
+**Common causes** (in the output of the build command):
+
+| Message | Fix |
+|-------|-----|
+| `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
+| `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
+| `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` |
+| `no working OpenMP, building a single-threaded kernel` | Works, but slower. macOS: `brew install libomp`, then build again |
+
+Without the kernel VoxelCAD renders through NumPy, 10-60x slower. Smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
 
 ### NumPy 2.0 deprecation warnings during build
 
@@ -34,13 +38,7 @@ Harmless. The build uses `NPY_NO_DEPRECATED_API` to suppress them. If you see th
 
 ### "Cython kernel unavailable, falling back to NumPy"
 
-**RuntimeWarning** emitted when `ENV.use_cython=True` but the specific kernel function wasn't compiled. Usually means `build_ext` wasn't run or failed partially.
-
-Fix: rebuild extensions.
-
-```bash
-python setup.py build_ext --inplace
-```
+**RuntimeWarning** emitted when your code sets `ENV.use_cython = True` although the kernel is missing. See [The compiled kernel is missing](#the-compiled-kernel-is-missing).
 
 ### Out of memory / "Killed"
 

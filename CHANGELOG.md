@@ -18,8 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
 
+- `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
+  why not, what a build lacks, and the command that builds it for the way this
+  copy was installed.
+
 ### Changed
 
+- SciPy, PyVista and psutil are now installed along with VoxelCAD. Without
+  PyVista and psutil it could not be imported, and without SciPy not export.
+- `python setup.py build_ext` fails when Cython or numpy is missing. It printed
+  a warning and reported success.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
   It is smaller than the requested size when the extent is not a whole number
   of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
@@ -27,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pip install` compiles the kernel. It was left out, and the default smoothing
+  export failed until `build_ext --inplace` was run by hand. Without a working
+  compiler the install still succeeds, without the kernel; without OpenMP the
+  kernel is single-threaded. The source distribution contains the `.pyx` file.
+- A missing or broken kernel is reported with the reason and the build command.
+  The import error was dropped, and the command named did not work for a copy
+  installed by pip.
 - `render_surface_mesh()` returned the mesh of the first call whatever the
   options of the next one, and `export()` did the same where it goes through
   that mesh (`only_largest_component=True`, or no fused kernels). A second call

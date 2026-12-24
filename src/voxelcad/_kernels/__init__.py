@@ -7,26 +7,11 @@ Falls back to NumPy evaluate_slice() path when Cython extensions are unavailable
 Usage:
     from voxelcad._kernels import CYTHON_AVAILABLE
     from voxelcad._kernels import evaluate_and_pack_gyroid  # None if unavailable
+
+Users read the state with voxelcad.ENV.kernel_status().
 """
 
-import os
-
-CYTHON_AVAILABLE = False
-
-# Kernel function references (None when unavailable)
-evaluate_and_pack_cube = None
-evaluate_and_pack_sphere = None
-evaluate_and_pack_cylinder = None
-evaluate_and_pack_gyroid = None
-evaluate_and_pack_wiggly_gyroid = None
-evaluate_and_pack_hyperwiggly_gyroid = None
-resample_and_pack = None
-compute_sdf_cdt = None
-convolve_sdf_spatial = None
-fused_scale_convolve = None
-sweep_mc_mesh = None
-fused_stl_export = None
-fused_mesh_export = None
+from voxelcad._kernels import _build_help
 
 try:
     from ._fused_parallel import (
@@ -47,8 +32,50 @@ try:
         _get_optimal_threads,
     )
     CYTHON_AVAILABLE = True
-except ImportError:
-    pass
+    KERNEL_IMPORT_ERROR = None
+except Exception as exc:
+    # Not only ImportError: a kernel built for another numpy raises ValueError
+    # or RuntimeError. The reason is kept for kernel_error() and ENV.
+    CYTHON_AVAILABLE = False
+    KERNEL_IMPORT_ERROR = _build_help.explain_import_error(exc)
+    # Kernel function references: None when unavailable. All of them, since an
+    # outdated kernel fails halfway through the import above.
+    evaluate_and_pack_cube = None
+    evaluate_and_pack_sphere = None
+    evaluate_and_pack_cylinder = None
+    evaluate_and_pack_gyroid = None
+    evaluate_and_pack_wiggly_gyroid = None
+    evaluate_and_pack_hyperwiggly_gyroid = None
+    resample_and_pack = None
+    compute_sdf_cdt = None
+    convolve_sdf_spatial = None
+    fused_scale_convolve = None
+    sweep_mc_mesh = None
+    fused_stl_export = None
+    fused_mesh_export = None
+
+
+def build_advice():
+    """Why the kernel is missing, what a build lacks, and the build command."""
+    missing = _build_help.find_missing()
+    lines = [f"Reason: {KERNEL_IMPORT_ERROR}"]
+    if missing:
+        lines.append(f"Missing for a build: {', '.join(missing)}")
+    else:
+        lines.append(f"A build seems to lack nothing here (C compiler: "
+                     f"{_build_help.find_compiler()})")
+    lines.append(f"Build it with:\n    {_build_help.build_command()}")
+    return "\n".join(lines)
+
+
+def kernel_error(what, instead=None):
+    """RuntimeError for a feature that has no fallback without the kernel."""
+    text = (f"{what} needs VoxelCAD's compiled kernel, which is not "
+            f"available.\n{build_advice()}")
+    if instead:
+        text += f"\n{instead}"
+    return RuntimeError(text)
+
 
 def compute_cdt_field(packed, rx, ry, rz, stride=1, voxel_size=None):
     """Compute CDT distance field as float32 in real units (mm).
@@ -73,7 +100,7 @@ def compute_cdt_field(packed, rx, ry, rz, stride=1, voxel_size=None):
     """
     import numpy as np
     if compute_sdf_cdt is None:
-        raise RuntimeError("Cython extension not available for CDT computation")
+        raise kernel_error("The CDT distance field")
     sdf_int8 = compute_sdf_cdt(packed, rx, ry, rz, stride)
     sdf_f32 = sdf_int8.astype(np.float32)
     if voxel_size is not None:
@@ -88,6 +115,9 @@ def compute_cdt_field(packed, rx, ry, rz, stride=1, voxel_size=None):
 
 __all__ = [
     'CYTHON_AVAILABLE',
+    'KERNEL_IMPORT_ERROR',
+    'build_advice',
+    'kernel_error',
     'compute_cdt_field',
     'evaluate_and_pack_cube',
     'evaluate_and_pack_sphere',

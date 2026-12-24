@@ -5,12 +5,11 @@
 ```bash
 conda create -n voxelcad python=3.10
 conda activate voxelcad
-conda install -c conda-forge pyvista ipython tqdm cython numpy
-pip install -e .
-python setup.py build_ext --inplace
+conda install -c conda-forge pyvista ipython tqdm c-compiler
+pip install git+https://github.com/cversek/voxelcad
 ```
 
-The last command compiles Cython extensions for 10-60x speedups. VoxelCAD works without them (pure NumPy fallback), but large models will be slow.
+The last command also compiles the Cython kernel, which needs a C compiler. Without the kernel VoxelCAD still installs, but renders 10-60x slower and cannot do the default smoothing export. See [Troubleshooting](troubleshooting.md#the-compiled-kernel-is-missing).
 
 ## Your First Model
 

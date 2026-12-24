@@ -31,27 +31,24 @@ Start coarse (`voxel_size=0.5`) for iteration. Increase for final export.
 
 ## Cython Acceleration
 
-VoxelCAD includes Cython kernels that provide 10-60x speedups over the NumPy fallback. Build them after installation:
-
-```bash
-python setup.py build_ext --inplace
-```
-
-Check if they're active:
+VoxelCAD includes Cython kernels that provide 10-60x speedups over the NumPy fallback. `pip install` compiles them. Check if they're active:
 
 ```python
-from voxelcad.environment import ENV
-print(ENV.use_cython)  # True if compiled, False if fallback
+import voxelcad.environment as ENV
+status = ENV.kernel_status()
+print(status['compiled'])       # True if the kernels are there and load
+print(status['use_cython'])     # True if rendering uses them
+print(status['build_command'])  # how to build them for this installation
 ```
 
-If Cython isn't compiled, VoxelCAD still works - it falls back to NumPy with a warning on first use.
+Without them VoxelCAD warns on import and renders through NumPy; the default smoothing export needs them. See [Troubleshooting](troubleshooting.md#the-compiled-kernel-is-missing).
 
 ### Force NumPy Fallback
 
 For debugging or comparison:
 
 ```python
-from voxelcad.environment import ENV
+import voxelcad.environment as ENV
 ENV.use_cython = False
 ```
 

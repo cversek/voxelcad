@@ -2,21 +2,41 @@
 Build configuration for VoxelCAD Cython extensions.
 
 Usage:
-    python setup.py build_ext --inplace
+    pip install .                            # compiles the kernel by itself
+    python setup.py build_ext --inplace      # compiles it in a source checkout
 
-The Cython extensions are optional — VoxelCAD works without them via
-NumPy evaluate_slice() fallback. Extensions provide 50-100x speedup
-for geometry evaluation via fused evaluate+threshold+pack kernels.
+`pip install` goes on without the kernel when it cannot be compiled: geometry
+evaluation then uses the NumPy path, 10-60x slower, and the default smoothing
+export raises an error that says how to build the kernel. An explicit
+`build_ext` fails instead, because the kernel is all it was asked for.
 
 (working with Craig Wm. Versek <cversek@gmail.com>)
 """
 
 import os
-import sys
 import platform
 import subprocess
+import tempfile
 
 from setuptools import setup, Extension
+from setuptools.command.build_ext import build_ext
+from setuptools.errors import CompileError
+
+KERNEL = "voxelcad._kernels._fused_parallel"
+
+OPENMP_PROBE = """
+#include <omp.h>
+int main(void) {
+    int n = 0;
+    #pragma omp parallel for reduction(+:n)
+    for (int i = 0; i < 4; i++) n += omp_get_num_threads();
+    return n == 0;
+}
+"""
+PLAIN_PROBE = "int main(void) { return 0; }\n"
+PYTHON_PROBE = "#include <Python.h>\n" + PLAIN_PROBE
+
+NO_OPENMP = {'compile': [], 'link': [], 'include': [], 'library': []}
 
 
 def get_openmp_flags():
@@ -37,54 +57,111 @@ def get_openmp_flags():
             }
         except (subprocess.CalledProcessError, FileNotFoundError):
             print("WARNING: libomp not found. Install with: brew install libomp")
-            print("         Building without OpenMP (kernels will be single-threaded)")
-            return {'compile': [], 'link': [], 'include': [], 'library': []}
+            return NO_OPENMP
     else:
-        # Linux (gcc)
+        # Linux: the compiler picks its own runtime (gcc libgomp, clang libomp)
         return {
             'compile': ['-fopenmp'],
-            'link': ['-lgomp'],
+            'link': ['-fopenmp'],
             'include': [],
             'library': [],
         }
 
 
-def get_extensions():
-    """Build list of Cython extensions. Returns [] if deps missing."""
-    try:
-        import numpy as np
-        from Cython.Build import cythonize
-    except ImportError as e:
-        print(f"WARNING: {e}. Skipping Cython extension build.")
-        return []
+class BuildKernel(build_ext):
+    """build_ext that needs numpy, Cython and a compiler only when it builds.
 
-    omp = get_openmp_flags()
+    Metadata and sdist commands also read ext_modules, and must work without.
+    """
 
-    # Suppress NumPy 2.0 deprecation warnings
-    numpy_api_macro = [('NPY_NO_DEPRECATED_API', 'NPY_1_7_API_VERSION')]
+    def build_extensions(self):
+        # Only the user typing "build_ext" puts it in this list, pip does not
+        required = 'build_ext' in self.distribution.commands
+        for ext in self.extensions:
+            ext.optional = not required
+        # A kernel left in build/ may be the broken one that a reinstall is to
+        # replace, and "up to date" only compares file times
+        self.force = self.force or not required
+        try:
+            self.prepare_extensions()
+        except Exception as exc:
+            if required:
+                raise CompileError(f"cannot build {KERNEL}: {exc}")
+            self.warn(f"cannot build {KERNEL}: {exc}")
+        else:
+            super().build_extensions()
+        for ext in self.extensions:
+            if not os.path.exists(self.get_ext_fullpath(ext.name)):
+                self.warn(
+                    f"VoxelCAD is installed WITHOUT its compiled kernel "
+                    f"({ext.name}), see the messages above. Rendering will be "
+                    f"slow and the default smoothing export will not work.")
 
-    extensions = [
+    def prepare_extensions(self):
+        """Fill in what depends on this machine: flags, headers, C sources."""
+        omp = self.find_openmp()
+        if not self.can_build(PYTHON_PROBE, NO_OPENMP):
+            raise RuntimeError(
+                "the compiler does not find Python.h (install the headers of "
+                "this Python, on Debian and Ubuntu: apt install python3-dev)")
+        try:
+            import numpy as np
+            from Cython.Build import cythonize
+        except ImportError as exc:
+            raise RuntimeError(
+                f"{exc} (install it first: pip install numpy Cython)")
+        for ext in self.extensions:
+            ext.include_dirs += [np.get_include()] + omp['include']
+            ext.library_dirs += omp['library']
+            ext.extra_compile_args += omp['compile']
+            ext.extra_link_args += omp['link']
+        built = cythonize(self.extensions, force=self.force,
+                          compiler_directives={'language_level': "3"})
+        for ext, new in zip(self.extensions, built):
+            ext.sources = new.sources
+
+    def find_openmp(self):
+        """OpenMP flags that work here, or none for a single-threaded kernel."""
+        omp = get_openmp_flags()
+        if omp['compile'] and self.can_build(OPENMP_PROBE, omp):
+            return omp
+        # The compiler itself may be what does not work
+        if not self.can_build(PLAIN_PROBE, NO_OPENMP):
+            raise RuntimeError(
+                "no working C compiler (install gcc or clang, and check the "
+                "CC environment variable if it is set)")
+        self.warn("no working OpenMP, building a single-threaded kernel")
+        return NO_OPENMP
+
+    def can_build(self, source, flags):
+        """True if a small C program compiles and links with these flags."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fname = os.path.join(tmp, 'probe.c')
+            with open(fname, 'w') as f:
+                f.write(source)
+            try:
+                objects = self.compiler.compile(
+                    [fname], output_dir=tmp, include_dirs=flags['include'],
+                    extra_postargs=flags['compile'])
+                self.compiler.link_executable(
+                    objects, 'probe', output_dir=tmp,
+                    library_dirs=flags['library'],
+                    extra_postargs=flags['link'])
+            except Exception as exc:
+                print(f"compiler check failed: {exc}")
+                return False
+        return True
+
+
+setup(
+    ext_modules=[
         Extension(
-            "voxelcad._kernels._fused_parallel",
+            KERNEL,
             ["src/voxelcad/_kernels/_fused_parallel.pyx"],
-            include_dirs=[np.get_include()] + omp['include'],
-            library_dirs=omp['library'],
-            extra_compile_args=['-O3'] + omp['compile'],
-            extra_link_args=omp['link'],
-            define_macros=numpy_api_macro,
+            extra_compile_args=['-O3'],
+            # Suppress NumPy 2.0 deprecation warnings
+            define_macros=[('NPY_NO_DEPRECATED_API', 'NPY_1_7_API_VERSION')],
         ),
-    ]
-
-    return cythonize(
-        extensions,
-        compiler_directives={'language_level': "3"},
-    )
-
-
-# Only build extensions when explicitly requested (build_ext),
-# not during pip install metadata discovery
-ext_modules = []
-if 'build_ext' in sys.argv:
-    ext_modules = get_extensions()
-
-setup(ext_modules=ext_modules)
+    ],
+    cmdclass={'build_ext': BuildKernel},
+)

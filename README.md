@@ -78,13 +78,28 @@ Memory: ~50 MB peak (Cython streaming) vs ~4.6 GB (NumPy vectorized).
 ## Installation
 
 ```bash
-pip install -e ".[viz,dev]"
-python setup.py build_ext --inplace
+pip install git+https://github.com/cversek/voxelcad
 ```
 
-The second command compiles Cython extensions for 10-60x speedup. Without it, VoxelCAD falls back to NumPy with a warning.
+This compiles the Cython kernel, so it needs a C compiler and the Python headers (Debian and Ubuntu: `apt install gcc python3-dev`; macOS: `xcode-select --install`, and `brew install libomp` for multi-threading). pip fetches everything else, Cython included. There are no prebuilt wheels yet.
 
-**Requirements**: Python 3.9+, NumPy. Optional: Cython (10-60x speedup), PyVista (visualization), scipy (CDT fallback).
+Check that the kernel is there:
+
+```bash
+python -c "import voxelcad; print(voxelcad.ENV.kernel_status())"
+```
+
+If it could not be compiled, the install still succeeds, and importing VoxelCAD warns with the reason and the command that builds it. Until then rendering is 10-60x slower and the default smoothing export (`model.export("part.stl")`) raises an error; `method='cdt'` works.
+
+To work on VoxelCAD itself:
+
+```bash
+git clone https://github.com/cversek/voxelcad && cd voxelcad
+pip install -e ".[dev]"
+python setup.py build_ext --inplace   # again after each change to a .pyx file
+```
+
+**Requirements**: Python 3.9+. NumPy, SciPy, PyVista, matplotlib and psutil are installed along.
 
 ## Documentation
 

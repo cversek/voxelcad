@@ -64,4 +64,4 @@ Open a GitHub issue with:
 - What you expected
 - What happened instead
 - Steps to reproduce
-- Python version, OS, and whether Cython extensions are compiled (`python -c "import voxelcad; print(voxelcad.ENV.use_cython)"`)
+- Python version, OS, and whether Cython extensions are compiled (`python -c "import voxelcad; print(voxelcad.ENV.kernel_status())"`)
