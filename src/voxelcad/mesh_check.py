@@ -371,8 +371,8 @@ def warn_if_closed(stats, grid, stride, filter_first=False):
                     f"{stride}), and a gap needs about {2 * stride + 1} "
                     f"voxels to stay open. Use mc_stride=1.")
         if not filter_first:
-            what.append(f"filter_first=True is enough, and makes a smaller "
-                        f"file, for slots of {stride + 1} voxels or more and "
+            what.append(f"filter_first=True, with method='auto', is enough, "
+                        f"and makes a smaller file, for slots of {stride + 1} voxels or more and "
                         f"round holes of {2 * stride} or more.")
     else:
         what.append(f"A slot needs about 2 voxels to stay open, a round hole "
