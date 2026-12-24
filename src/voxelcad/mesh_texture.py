@@ -9,6 +9,10 @@ so a closed mesh stays closed, whatever the pattern.
 Texture last but for decimation: flat facets decimate well.  Decimation can
 open a few edges, so do it with `voxelcad.mesh_repair.watertight_to_budget`,
 which takes the finished mesh.
+
+Where two parts of a surface lie closer than the heights, moved points can meet
+or cross.  An edge then may have four triangles: look with
+`voxelcad.mesh_repair.closure_report` before the file goes out.
 """
 import warnings
 from typing import NamedTuple
