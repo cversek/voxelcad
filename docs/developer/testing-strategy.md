@@ -15,6 +15,7 @@ python -m pytest tests/ -k "sphere"                   # by name
 | Booleans | `test_csg_truth`, `test_lazy_csg`, `test_same_grid_boolean`, `test_query_planner`, `test_nested_csg_planning`, `test_csg_second_evaluator` |
 | Packed bits; kernel against NumPy | `test_endian_regression`, `test_fallback_paths` |
 | Export: options, place, faces, closed | `test_export`, `test_export_origin`, `test_export_face_position`, `test_closed_surface`, `test_filter_first`, `test_offset_surface`, `test_surface_cache` |
+| Every export option with every shape, and with every other option | `test_options_by_parts`, `test_option_pairs` |
 | Warnings about the mesh | `test_thin_wall_warning`, `test_far_voxels`, `test_closed_gap_warning` |
 | Input that is refused, memory | `test_refused_input` |
 | Number of threads | `test_threads` |
@@ -30,7 +31,8 @@ python -m pytest tests/ -k "sphere"                   # by name
 2. **Test the kernel and NumPy** if your code has both. Set `ENV.use_cython` with `monkeypatch`, so that it is set back.
 3. **Keep grids small.** The fixtures in `tests/conftest.py` (`cube32`, `sphere32`, `cylinder32`, `gyroid32`) have shapes of 32 voxels a side, in a grid of 34.
 4. **Try several positions and tilts.** What an export loses depends on where a wall falls between the samples.
-5. **A new page of the docs** goes on the list `PAGES` in `test_docs_snippets.py`. Each Python snippet runs alone there, as pasted, and a thin-wall or closed-gap warning fails it.
+5. **A new shape or export option** goes into `PARTS` or `OPTIONS` of `test_options_by_parts.py`, which then crosses it with all the others. `VOXELCAD_ALL_PAIRS=1` tries each pair of options on each part, in three minutes.
+6. **A new page of the docs** goes on the list `PAGES` in `test_docs_snippets.py`. Each Python snippet runs alone there, as pasted, and a thin-wall or closed-gap warning fails it.
 
 The kernel and NumPy evaluate shapes with the same formulas, so their voxels should be equal. If about half of them differ, bits or axes are packed in the wrong order. If few do, all at the surface, look for a difference in rounding.
 
