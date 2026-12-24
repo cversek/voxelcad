@@ -491,8 +491,19 @@ def test_only_void_inside_the_envelope_counts():
     assert 0 < everything['trapped_pct'] < 100
     # No void at all
     full = np.ones((5, 5, 5), dtype=bool)
-    assert plaster_flow_check(full, full, 1.0, 2.0) == {
-        'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.warns(UserWarning, match='no void in the envelope'):
+        assert plaster_flow_check(full, full, 1.0, 2.0) == {
+            'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.raises(ValueError, match='envelope is empty'):
+        plaster_flow_check(full, ~full, 1.0, 2.0)
+
+
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_an_array_with_holes_is_not_taken_for_solid(bad):
+    field = np.zeros((6, 6, 6))
+    field[2, 2, 2] = bad
+    with pytest.raises(ValueError, match='neither solid nor empty'):
+        measure_wall_thickness(field, 1.0)
 
 
 # --- pores -------------------------------------------------------------------

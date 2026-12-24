@@ -32,6 +32,7 @@ because it samples too few voxels, are what voxelcad.ThinWallWarning is about.
 """
 import itertools
 import math
+import warnings
 from fractions import Fraction
 
 import numpy as np
@@ -69,6 +70,9 @@ def _load(voxels, voxel_size, name="voxels"):
     if V.ndim != 3:
         raise ValueError(f"{name} must be a 3D boolean array or a VoxelModel, "
                          f"got an array of shape {V.shape}")
+    if V.dtype.kind in 'fc' and not np.isfinite(V).all():
+        raise ValueError(f"{name} has values that are nan or infinite, which "
+                         f"are neither solid nor empty")
     if voxel_size is None:
         raise ValueError("voxel_size is needed with an array")
     return V.astype(bool, copy=False), _voxel_size(voxel_size)
@@ -537,7 +541,14 @@ def _load_porous(solid, envelope, voxel_size):
     if E.shape != S.shape:
         raise ValueError(f"solid and envelope must have the same shape, got "
                          f"{S.shape} and {E.shape}")
-    return S, E & ~S, h
+    if not E.any():
+        raise ValueError("The envelope is empty")
+    void = E & ~S
+    if not void.any():
+        warnings.warn("There is no void in the envelope to look at: the part "
+                      "has no pores, or the envelope lies inside it",
+                      stacklevel=3)
+    return S, void, h
 
 
 def _reached(S, h, size, label):
