@@ -18,8 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pore sizes. They take a model or a boolean array. The two that look for
   connected regions need scipy (`pip install scipy`).
 - `voxelcad.mfg.lint()` checks a mesh or a model against a vendor's rules: size,
-  closed or not, thinnest wall and wire, clearance, number of parts and file
-  size. `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
+  closed or not, shells that cross or face the wrong way, thinnest wall and
+  wire, clearance, number of parts and file size. Thickness is measured with
+  rays through the mesh, not on voxels. What can't be decided says `LOOK`.
+  `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
   `fit_to_byte_budget()` brings a mesh under a file size.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
