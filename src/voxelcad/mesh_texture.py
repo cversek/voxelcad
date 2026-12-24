@@ -23,6 +23,8 @@ from voxelcad.mesh_repair import _welded
 
 #: A facet needs about this many edges across a period to come out
 EDGES_PER_PERIOD = 4
+#: Times that the relief in an inner corner is eased; a dozen are enough
+MOST_EASING = 60
 
 
 class Tier(NamedTuple):
@@ -85,10 +87,15 @@ PRIMITIVES = {'cube_corner': _cube_corner, 'pyramid': _pyramid,
 _WHOLE_SHIFT = {'cube_corner': (0.75 ** 0.5, 1.5)}
 
 
+def _across(points, faces):
+    """Normals of the triangles, twice as long as their area."""
+    a, b, c = (points[faces[:, k]] for k in range(3))
+    return np.cross(b - a, c - a)
+
+
 def _point_normals(points, faces):
     """Unit normals of the points, each triangle counting by its area."""
-    a, b, c = (points[faces[:, k]] for k in range(3))
-    across = np.cross(b - a, c - a)
+    across = _across(points, faces)
     normals = np.zeros_like(points)
     for k in range(3):
         np.add.at(normals, faces[:, k], across)
@@ -122,6 +129,33 @@ def _height(points, normals, tier, primitive):
     return tier.amplitude * height
 
 
+def _eased(points, faces, normals, move):
+    """The moves, made smaller where a triangle would turn over.
+
+    In an inner corner the normals run together, and the relief of the two
+    sides would pass through each other.  The points around are eased by half
+    as much or less, or those between would stand out as spikes.
+    """
+    before = _across(points, faces)
+    size = np.linalg.norm(before, axis=1)
+    wide = size > 1e-3 * np.median(size) if len(size) else size > 0
+    one, other = faces.ravel(), np.roll(faces, -1, axis=1).ravel()
+    one, other = np.append(one, other), np.append(other, one)
+    around = np.maximum(np.bincount(one, minlength=len(points)), 1)
+    move = move.copy()
+    for _ in range(MOST_EASING):
+        after = _across(points + move[:, None] * normals, faces)
+        turned = wide & (np.einsum('ij,ij->i', before, after) < 0)
+        if not turned.any():
+            break
+        ease = np.zeros(len(points))
+        ease[faces[turned]] = 1.0
+        ease = np.maximum(ease, np.bincount(
+            one, ease[other], minlength=len(points)) / around)
+        move *= 1.0 - 0.3 * ease
+    return move
+
+
 def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     """Move the points of a mesh along its normals by a pattern of facets.
 
@@ -139,7 +173,8 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         PyVista PolyData with the same points in the same order, moved, and
         the data that came with the mesh, except its normals, which are not
         those of the new surface.  No point moves further than the sum
-        of the amplitudes.
+        of the amplitudes, and points in inner corners move less, where a
+        triangle would turn over.
 
     Warns:
         UserWarning if the triangles are too large for a period: the facets
@@ -164,6 +199,7 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     move = np.zeros(len(points))
     for tier in tiers:
         move += tier.sign * _height(points, normals, tier, primitive)
+    move = _eased(points, faces, normals, move)
     if len(faces) and tiers:
         edge = np.median(np.linalg.norm(
             points[faces[:, 0]] - points[faces[:, 1]], axis=1))
