@@ -264,6 +264,16 @@ cdef inline int _slices_each(int slices, long long slice_bits,
     return ((slices + n_threads - 1) // n_threads + whole - 1) // whole * whole
 
 
+cdef int _is_transform(double[:, ::1] M4inv) except -1:
+    """Whether a matrix was given. The loops read three rows of four from it."""
+    if M4inv is None:
+        return 0
+    if M4inv.shape[0] < 3 or M4inv.shape[1] != 4:
+        raise ValueError(f"M4inv is a 4 x 4 matrix, not {M4inv.shape[0]} x "
+                         f"{M4inv.shape[1]}")
+    return 1
+
+
 # ---------------------------------------------------------------------------
 # Cube kernel
 # ---------------------------------------------------------------------------
@@ -302,7 +312,7 @@ def evaluate_and_pack_cube(
     cdef long long lin_idx
     cdef double x, y, z, xp, yp, zp
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
 
     n_threads = _get_optimal_threads(rz, n_threads)
     each = _slices_each(rz, slice_bits, n_threads)
@@ -376,7 +386,7 @@ def evaluate_and_pack_sphere(
     cdef double x, y, z, xp, yp, zp
     cdef double dx, dy, dz, dz_sq, dy_sq
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
 
     n_threads = _get_optimal_threads(rz, n_threads)
     each = _slices_each(rz, slice_bits, n_threads)
@@ -456,7 +466,7 @@ def evaluate_and_pack_cylinder(
     cdef double x, y, z, xp, yp, zp
     cdef double dx, dy, Zc, Pz, R, R_sq, dist_sq
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
 
     n_threads = _get_optimal_threads(rz, n_threads)
     each = _slices_each(rz, slice_bits, n_threads)
@@ -554,7 +564,7 @@ def evaluate_and_pack_gyroid(
     cdef double cosXa, sinXa, cosYa, sinYa, cosZa, sinZa
     cdef double lo, hi
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
     cdef double[::1] cos_x_v, sin_x_v, cos_y_v, sin_y_v
 
     if use_thresh2:
@@ -676,7 +686,7 @@ def evaluate_and_pack_wiggly_gyroid(
     cdef double Fw1, Fw2
     cdef int inside
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
     cdef double[::1] cos_x, sin_x, cos_bx, sin_bx, xa_v
     cdef double[::1] cos_y, sin_y, cos_by, sin_by, ya_v
 
@@ -843,7 +853,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
     cdef double Fw1, Fw2
     cdef int inside
     cdef int each
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
     cdef double half_amp = 0.5 * w_amp
     cdef int p1 = w_expon + 1
     cdef double[::1] hw_cos_x, hw_sin_x, hw_cos_bx, hw_sin_bx, hw_cos_3bx, hw_sin_3bx, hw_xa_v
@@ -1015,6 +1025,11 @@ def resample_and_pack(
         np.ndarray[uint8]: packed boolean array (F-order)
     """
     _check_sampling(src_packed.shape[0], src_rx, src_ry, src_rz, 1)
+    if (src_x.shape[0], src_y.shape[0], src_z.shape[0]) != (
+            src_rx, src_ry, src_rz):
+        raise ValueError(f"the source has {src_x.shape[0]} x {src_y.shape[0]} "
+                         f"x {src_z.shape[0]} coordinates for {src_rx} x "
+                         f"{src_ry} x {src_rz} voxels")
     cdef int drx = dst_x.shape[0]
     cdef int dry = dst_y.shape[0]
     cdef int drz = dst_z.shape[0]
@@ -1028,13 +1043,15 @@ def resample_and_pack(
     cdef unsigned char *out = &out_view[0]
     cdef unsigned char *src = &src_packed[0]
 
+    if src_rx * src_ry * src_rz == 0:
+        return packed
     cdef double src_x0 = src_x[0]
     cdef double src_y0 = src_y[0]
     cdef double src_z0 = src_z[0]
     cdef double src_dx = src_x[1] - src_x[0] if src_x.shape[0] > 1 else 1.0
     cdef double src_dy = src_y[1] - src_y[0] if src_y.shape[0] > 1 else 1.0
     cdef double src_dz = src_z[1] - src_z[0] if src_z.shape[0] > 1 else 1.0
-    cdef int has_transform = M4inv is not None
+    cdef int has_transform = _is_transform(M4inv)
 
     cdef int i, j, k
     cdef long long lin_idx, src_lin
@@ -1112,7 +1129,7 @@ cdef void _cdt_init(
     cdef int sy = <int>((ry + stride - 1) // stride)
     cdef int sz = <int>((rz + stride - 1) // stride)
     cdef long long full_slice = rx * ry
-    cdef int pad_slice = px * py
+    cdef long long pad_slice = <long long>px * py
 
     # Interior (exterior=0): CDT(V) = distance to nearest empty voxel.
     #   Occupied voxels -> 127 (to be computed), empty voxels -> 0 (seeds).
@@ -1142,10 +1159,10 @@ cdef void _cdt_init(
 
 cdef void _cdt_forward(signed char *d, int px, int py, int pz) noexcept nogil:
     """Forward raster scan: 13 forward-cone neighbors, chessboard cost=1."""
-    cdef int i, j, k, idx, v, nv
-    cdef int sxy = px * py
-    cdef int base_k, base_km1
-    cdef int base_jk, base_jm1_k, base_jm1_km1, base_j_km1, base_jp1_km1
+    cdef int i, j, k, v, nv
+    cdef long long sxy = <long long>px * py
+    cdef long long idx, base_k, base_km1
+    cdef long long base_jk, base_jm1_k, base_jm1_km1, base_j_km1, base_jp1_km1
 
     for k in range(1, pz - 1):
         base_k = k * sxy
@@ -1195,10 +1212,10 @@ cdef void _cdt_forward(signed char *d, int px, int py, int pz) noexcept nogil:
 
 cdef void _cdt_backward(signed char *d, int px, int py, int pz) noexcept nogil:
     """Backward raster scan: 13 backward-cone neighbors, chessboard cost=1."""
-    cdef int i, j, k, idx, v, nv
-    cdef int sxy = px * py
-    cdef int base_k, base_kp1
-    cdef int base_jk, base_jp1_k, base_jm1_kp1, base_j_kp1, base_jp1_kp1
+    cdef int i, j, k, v, nv
+    cdef long long sxy = <long long>px * py
+    cdef long long idx, base_k, base_kp1
+    cdef long long base_jk, base_jp1_k, base_jm1_kp1, base_j_kp1, base_jp1_kp1
 
     for k in range(pz - 2, 0, -1):
         base_k = k * sxy
@@ -1299,7 +1316,7 @@ def compute_sdf_cdt(
     cdef int py = sy + 4
     cdef int pz = sz + 4
     cdef long long total = <long long>px * <long long>py * <long long>pz
-    cdef int pad_slice = px * py
+    cdef long long pad_slice = <long long>px * py
 
     n_threads = _get_optimal_threads(pz, n_threads)
 
@@ -1326,8 +1343,7 @@ def compute_sdf_cdt(
 
         # SDF = interior - exterior (in-place into interior)
         for k in prange(pz, num_threads=n_threads, schedule='static'):
-            for idx in range(<long long>(k * pad_slice),
-                             <long long>((k + 1) * pad_slice)):
+            for idx in range(k * pad_slice, (k + 1) * pad_slice):
                 interior[idx] = <signed char>(
                     <int>interior[idx] - <int>exterior[idx])
 
@@ -2980,6 +2996,10 @@ def connected_labels(const unsigned char[::1] packed, long long rx,
     if packed.shape[0] < n_bytes:
         raise ValueError(f"{rx} x {ry} x {rz} voxels take {n_bytes} bytes, "
                          f"not {packed.shape[0]}")
+    if np.any(np.asarray(points) < 0) or np.any(
+            np.asarray(points) >= (rx, ry, rz)):
+        raise ValueError(f"a point lies outside the grid of {rx} x {ry} x "
+                         f"{rz} voxels")
     memset(&t, 0, sizeof(forest_t))
     memset(slices, 0, sizeof(slices))
     with nogil:

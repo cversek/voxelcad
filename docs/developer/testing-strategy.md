@@ -18,6 +18,7 @@ python -m pytest tests/ -k "sphere"                   # by name
 | Every export option with every shape, and with every other option | `test_options_by_parts`, `test_option_pairs` |
 | Warnings about the mesh | `test_thin_wall_warning`, `test_far_voxels`, `test_closed_gap_warning` |
 | Input that is refused, memory | `test_refused_input` |
+| Compiled functions with empty, short or misshapen arrays | `test_odd_inputs` |
 | Number of threads | `test_threads` |
 | Import, 3MF | `test_from_mesh`, `test_read_3mf`, `test_mesh_3mf` |
 | Decimation, texture | `test_mesh_repair`, `test_mesh_texture` |
@@ -35,6 +36,21 @@ python -m pytest tests/ -k "sphere"                   # by name
 6. **A new page of the docs** goes on the list `PAGES` in `test_docs_snippets.py`. Each Python snippet runs alone there, as pasted, and a thin-wall or closed-gap warning fails it.
 
 The kernel and NumPy evaluate shapes with the same formulas, so their voxels should be equal. If about half of them differ, bits or axes are packed in the wrong order. If few do, all at the surface, look for a difference in rounding.
+
+## Stray Reads in the Kernels
+
+The loops in the `.pyx` files run without bounds checks. A read outside an array often does no harm that a test sees. The compiler's address checker reports each one, with its line. On Linux with gcc:
+
+```bash
+F="-fsanitize=address -g"
+CFLAGS=$F LDFLAGS=$F python setup.py build_ext --inplace --force
+export ASAN_OPTIONS=detect_leaks=0 PYTHONMALLOC=malloc
+LD_PRELOAD=$(gcc -print-file-name=libasan.so) python tests/test_odd_inputs.py
+LD_PRELOAD=$(gcc -print-file-name=libasan.so) python -m pytest tests/
+python setup.py build_ext --inplace --force     # the normal kernels again
+```
+
+Python ends at the first stray read. A new compiled function goes into the tables of `test_odd_inputs.py`. `VOXELCAD_BIG=1` adds a grid of more than two billion voxels, where 32-bit indices wrap around.
 
 ## Benchmarks
 
