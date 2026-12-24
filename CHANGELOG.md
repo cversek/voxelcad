@@ -68,6 +68,7 @@ Files:
 
 Finished meshes:
 
+- `export(..., exact=True)` and `render_surface_mesh(exact=True)` move the mesh onto the shapes the part is made of: flat faces come out flat, edges sharp and rims round. It works for all primitives, transforms and booleans, and the mesh is as closed as without. Arrays and imported meshes in a part keep their mesh. Off by default.
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from being closed, and `watertight_to_budget()` gives a closed mesh of a part under a number of triangles or a file size.
 - `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a mesh: a closed one stays closed and keeps its pieces, cavities and holes. VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still used without the compiled kernel. A warning tells when `target_reduction` was too much for a part.
 - `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or several. It moves points and adds no triangle, so a closed mesh stays closed. In inner corners, gaps and thin walls the relief is made lower, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it.

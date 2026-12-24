@@ -12,6 +12,34 @@ from voxelcad._kernels import (
 
 from voxelcad import inputs
 from voxelcad.cube import Cube
+from voxelcad.shape_tree import Sheet
+
+
+def _gyroid(x, y, z):
+    return cos(x)*sin(y) + cos(y)*sin(z) + cos(z)*sin(x)
+
+
+def _gyroid_slope(x, y, z):
+    return (cos(z)*cos(x) - sin(x)*sin(y), cos(x)*cos(y) - sin(y)*sin(z),
+            cos(y)*cos(z) - sin(z)*sin(x))
+
+
+def _wiggled(side, freq, amp, expon, finer):
+    """The gyroid function with its angles shifted along its slope, to one side
+    (1) or the other (-1); `finer` adds the ripples of the hyper-wiggly one."""
+    def ripple(a, b):
+        low = amp*(cos(a)*sin(b))**expon
+        if finer:
+            low = low + 0.5*amp*(cos(3*a)*sin(3*b))**(expon + 1)
+        return low
+
+    def F(x, y, z):
+        bx, by, bz = freq*x, freq*y, freq*z
+        dx, dy, dz = _gyroid_slope(x, y, z)
+        return _gyroid(x + side*ripple(by, bz)*dx, y + side*ripple(bz, bx)*dy,
+                       z + side*ripple(bx, by)*dz)
+    return F
+
 
 class GyroidCube(Cube):
     """A box filled with a gyroid, a lattice of curved walls.
@@ -58,6 +86,24 @@ class GyroidCube(Cube):
         self.phi = phi
         self.thresh1 = thresh1
         self.thresh2 = thresh2
+
+    def _levels(self):
+        """The two values of the gyroid function the solid lies between."""
+        if self.thresh2 is None:
+            low, high = 0.0, self.thresh1
+        else:
+            low, high = self.thresh1, self.thresh2
+        return low + self.structure_param, high + self.structure_param
+
+    def _formula(self):
+        phi = self.phi
+
+        def shifted(function):
+            return lambda x, y, z: function(x + phi[0], y + phi[1], z + phi[2])
+
+        sheet = Sheet(shifted(_gyroid), pi * self.lattice_param,
+                      *self._levels(), slope=shifted(_gyroid_slope))
+        return 'and', sheet, super()._formula()
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for gyroid geometry."""
@@ -153,6 +199,13 @@ class WigglyGyroidCube(GyroidCube):
         self.w_freq   = w_freq
         self.w_expon  = w_expon
         self.w_amp    = w_amp
+
+    def _formula(self, finer=False):
+        sheets = [Sheet(_wiggled(side, self.w_freq, self.w_amp, self.w_expon,
+                                 finer),
+                        pi * self.lattice_param, *self._levels())
+                  for side in (-1, 1)]
+        return 'and', ('or', *sheets), Cube._formula(self)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for wiggly gyroid geometry."""
@@ -256,6 +309,9 @@ class HyperWigglyGyroidCube(GyroidCube):
         self.w_freq   = w_freq
         self.w_expon  = w_expon
         self.w_amp    = w_amp
+
+    def _formula(self):
+        return WigglyGyroidCube._formula(self, finer=True)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for hyper-wiggly gyroid geometry."""

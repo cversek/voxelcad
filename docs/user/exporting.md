@@ -39,6 +39,7 @@ Both hold the same triangles and take the same options. In a 3MF file all pieces
 |--------|---------|---------|
 | `mc_stride` | 2 | Keep every second sample of the smoothed voxels in each direction. 1 keeps all: four times the triangles and four to ten times the time |
 | `isovalue` | 0.0 | Move the surface inward by this many mm; negative moves it outward |
+| `exact` | False | Move the mesh onto the shapes themselves: flat faces, sharp edges, round rims. See [Exact Faces](#exact-faces) |
 | `target_reduction` | 0.0 | Share of the triangles to remove: 0.9 leaves a tenth |
 | `only_largest_component` | False | Keep only the piece with the most volume, with its cavities |
 | `lowpass_cutoff` | 0.25 | What to smooth away: detail finer than this many cycles per voxel. Lower is smoother, up to 0.5; 0 turns the filter off |
@@ -78,7 +79,34 @@ If your part needs more, use `mc_stride=1`, or a smaller [`voxel_size`](performa
 
 ## Exact Faces
 
-For a fit use `mc_stride=1`. The distance between two faces of a cube, with voxels of 0.2 mm:
+```python
+from voxelcad import Cube, Cylinder
+
+plate = Cube([40, 30, 6], voxel_size=0.5) - Cylinder(20, r=4, center=True, voxel_size=0.5).translate([20, 15, 3])
+plate.export("plate.stl", exact=True)
+```
+
+A mesh made from voxels has round edges and faces that are a little uneven. `exact=True` makes the same mesh, and then moves it onto the shapes the part is made of. Faces come out flat, edges sharp and rims round:
+
+![Four parts as before, with exact=True, and with exact=True at 1500 triangles](../pr_images/exact_shapes.png)
+
+The picture has voxels of 0.5 mm, on parts of about 22 mm. The distance from the true surface to the mesh, in voxels, at `mc_stride=2` and three random placements each (p95: for 95 % of the surface it is less):
+
+| | default, p95 | `exact=True`, p95 | default, largest | `exact=True`, largest |
+|---|---|---|---|---|
+| Box, 40 x 30 x 24 voxels | 0.51 | 0.00 | 1.4 | 0.00 |
+| Tube, 36 voxels wide | 0.41 | 0.05 | 1.2 | 0.10 |
+| Bracket with two holes | 0.61 | 0.03 | 1.6 | 0.42 |
+| Gyroid, walls of 4 voxels | 0.75 | 0.10 | 2.7 | 0.91 |
+
+- **Works with** all primitives, the gyroids, every transform and boolean, `target_reduction`, `only_largest_component`, 3MF, every `mc_stride` and `method`. `target_reduction` gets much further, for a flat face needs few triangles: the box is still right with 14 of its 5500.
+- **Only shapes have an exact surface.** What came from an array or `from_mesh()` keeps its mesh, the rest of the part is still exact. If nothing in the part is a shape, it raises a `ValueError`. So does `isovalue`, which moves the surface off the shapes.
+- **It brings nothing back.** A wall, slot or hole that the voxels lost stays lost, and is warned about as before.
+- **Closed as before.** Where the shapes are finer than the samples, such as a wall of one voxel between two holes, the mesh keeps the place it had. There an edge can show a nick; a smaller `mc_stride` or `voxel_size` helps.
+- Round faces are still made of flat triangles, about `mc_stride` voxels long. The tip of a cone stays blunt by a voxel or so.
+- It takes 11 to 17 s and 1.3 to 1.6 GB for a million triangles, and up to 10 s for a small part whose detail is as fine as its samples. It runs on one core.
+
+**Without `exact=True`,** use `mc_stride=1` for a fit. The distance between two faces of a cube, with voxels of 0.2 mm:
 
 | Cube | `mc_stride=1` | Default | `mc_stride=2` with `method='cdt'` or `filter_first=False` |
 |------|---------------|---------|-----------------------------------------------------------|

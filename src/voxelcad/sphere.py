@@ -4,6 +4,7 @@ import voxelcad.environment as ENV
 
 from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
+from voxelcad.shape_tree import Ball
 from voxelcad._kernels import evaluate_and_pack_sphere
 
 from voxelcad.debug import TIMING_START, TIMING_END
@@ -24,6 +25,9 @@ class Sphere(VoxelModel):
         half = np.array(r)*np.ones(3)
         inputs.second_is_voxel_size(voxel_size, 2*half)
         self._set_box(-half, half, voxel_size)
+
+    def _formula(self):
+        return Ball(self.grid.compute_center_vector(), self.r)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for sphere geometry."""
