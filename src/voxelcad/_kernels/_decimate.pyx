@@ -322,6 +322,47 @@ cdef void run(Mesh *m, long n_all, long target) noexcept nogil:
             level += 1
 
 
+cdef void add_planes(Mesh *m, long n_all, double keep_shape) noexcept nogil:
+    """Give each point the squared distances to the planes of its triangles,
+    and a little of that to where it is, both by the area."""
+    cdef long i
+    cdef int k, j, r, c
+    cdef double n[4]
+    cdef double w
+    cdef double *a
+    cdef double *b
+    cdef double *s
+    cdef double *q
+    for i in range(n_all):
+        a = m.p + 3 * m.f[3 * i]
+        b = m.p + 3 * m.f[3 * i + 1]
+        s = m.p + 3 * m.f[3 * i + 2]
+        n[0] = (b[1] - a[1]) * (s[2] - a[2]) - (b[2] - a[2]) * (s[1] - a[1])
+        n[1] = (b[2] - a[2]) * (s[0] - a[0]) - (b[0] - a[0]) * (s[2] - a[2])
+        n[2] = (b[0] - a[0]) * (s[1] - a[1]) - (b[1] - a[1]) * (s[0] - a[0])
+        w = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+        if w == 0:
+            continue
+        for k in range(3):
+            n[k] /= w
+        n[3] = -(n[0] * a[0] + n[1] * a[1] + n[2] * a[2])
+        for k in range(3):
+            q = m.q + 10 * m.f[3 * i + k]
+            s = m.p + 3 * m.f[3 * i + k]
+            j = 0
+            for r in range(4):
+                for c in range(r, 4):
+                    q[j] += w * n[r] * n[c]
+                    j += 1
+            q[0] += keep_shape * w
+            q[4] += keep_shape * w
+            q[7] += keep_shape * w
+            q[3] -= keep_shape * w * s[0]
+            q[6] -= keep_shape * w * s[1]
+            q[8] -= keep_shape * w * s[2]
+            q[9] += keep_shape * w * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2])
+
+
 def collapse_edges(points, faces, long target, double keep_shape=1e-6):
     """Reduce a mesh whose edges all have two triangles to `target` triangles.
 
@@ -349,22 +390,6 @@ def collapse_edges(points, faces, long target, double keep_shape=1e-6):
     scale = float((P.max(axis=0) - P.min(axis=0)).max()) or 1.0
     P = (P - middle) / scale
     Q = np.zeros((n, 10))
-    a, b, c = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]
-    normal = np.cross(b - a, c - a)
-    length = np.linalg.norm(normal, axis=1)
-    normal /= np.where(length > 0, length, 1)[:, None]
-    d = -np.einsum('ij,ij->i', normal, a)
-    plane = np.column_stack([normal, d])
-    rows, cols = np.triu_indices(4)
-    each = plane[:, rows] * plane[:, cols] * length[:, None]
-    for k in range(3):
-        for j in range(10):
-            Q[:, j] += np.bincount(F[:, k], each[:, j], minlength=n)
-    weight = keep_shape * np.bincount(F.ravel(), np.repeat(length, 3), minlength=n)
-    for j, w in ((0, 1), (4, 1), (7, 1), (3, -P[:, 0]), (6, -P[:, 1]),
-                 (8, -P[:, 2]), (9, (P**2).sum(axis=1))):
-        Q[:, j] += weight * w
-    del a, b, c, normal, length, d, plane, each
 
     first = np.full(n, -1, dtype=np.int32)
     after = np.empty(3 * n_all, dtype=np.int32)
@@ -393,10 +418,13 @@ def collapse_edges(points, faces, long target, double keep_shape=1e-6):
             point = m.f[corner]
             m.next[corner] = m.first[point]
             m.first[point] = corner
+        add_planes(&m, n_all, keep_shape)
         run(&m, n_all, target)
     free(m.heap)
     if m.failed:
         raise MemoryError()
     F = F[alive.astype(bool)]
-    used, F = np.unique(F, return_inverse=True)
-    return P[used] * scale + middle, F.reshape(-1, 3).astype(np.int32)
+    used = np.zeros(n, dtype=bool)
+    used[F] = True
+    number = np.cumsum(used, dtype=np.int32) - 1
+    return P[used] * scale + middle, number[F].astype(np.int32)
