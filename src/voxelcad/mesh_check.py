@@ -170,6 +170,7 @@ def warn_if_lost(stats, grid, stride):
     else:
         advice = (f"A wall needs about 2 voxels to come out whole. For walls "
                   f"as thin as one voxel, keep mc_stride=1 and use voxel_size="
-                  f"{_quarter(grid.voxel_size)}.")
+                  f"{_quarter(grid.voxel_size)} (64 times as many voxels, so "
+                  f"64 times the memory).")
     warnings.warn(f"{what}. {advice}", ThinWallWarning,
                   stacklevel=_caller_stacklevel())

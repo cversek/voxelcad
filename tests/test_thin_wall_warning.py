@@ -121,7 +121,7 @@ def test_advice_at_stride_one(tmp_path):
     assert len(seen) == 1
     text = str(seen[0].message)
     assert "Use mc_stride" not in text
-    assert "keep mc_stride=1 and use voxel_size=0.25." in text
+    assert "keep mc_stride=1 and use voxel_size=0.25 (64 times" in text
 
 
 def _render(model, **kw):
@@ -180,7 +180,7 @@ def _advised(message):
     """The options a warning asks for."""
     if "Use mc_stride=1." in message:
         return {'mc_stride': 1}
-    size = re.search(r"voxel_size=(.*)\.$", message).group(1)
+    size = re.search(r"voxel_size=(.*?) \(64 times", message).group(1)
     numbers = tuple(float(x) for x in size.strip('()').split(','))
     return {'voxel_size': numbers if len(numbers) > 1 else numbers[0]}
 
@@ -292,9 +292,9 @@ def test_flat_voxels(tmp_path):
 
 def test_advised_size_keeps_the_shape_of_the_voxel():
     message = _message({'volume': 0.0}, stride=1, voxel=(1.0, 1.0, 0.125))
-    assert "voxel_size=(0.25, 0.25, 0.0312)." in message
+    assert "voxel_size=(0.25, 0.25, 0.0312) (64 times" in message
     message = _message({'volume': 0.0}, stride=1, voxel=(0.5, 0.5, 0.5))
-    assert "voxel_size=0.125." in message
+    assert "voxel_size=0.125 (64 times" in message
 
 
 def test_volume_far_from_the_origin():
