@@ -136,11 +136,11 @@ part = GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.
 smooth = part.render_surface_mesh()
 rough = displace_texture(smooth, [Tier(period=0.6, amplitude=0.3)], primitive="cube_corner")
 print(f"{rough.area / smooth.area:.2f} times the area")
-# 1.45 times the area
+# 1.39 times the area
 watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 ```
 
-![A cube and a gyroid, plain and with the three patterns](../pr_images/texture_patterns.png)
+![A cube, a ball and a gyroid, plain and with the three patterns](../pr_images/texture_patterns.png)
 
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Give several tiers for a fine pattern on a coarse
 one, and `sign=-1` to cut one in. Keep the period at 4 triangle edges or more (a warning tells), and the amplitude
