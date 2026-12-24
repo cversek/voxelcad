@@ -3536,7 +3536,7 @@ cdef void _precompute_layer_edges(mc_args_t *a, int compute_bottom) noexcept nog
 
 
 cdef inline signed char _conv_at_sdf(
-    const signed char *sdf_p, int sdf_yz, int sdf_z,
+    const signed char *sdf_p, long long sdf_yz, int sdf_z,
     int pi, int pj, int out_z,
     const signed char *kern_p, int kx, int ky, int kz_dim, int kern_jk,
 ) noexcept nogil:
@@ -3547,12 +3547,13 @@ cdef inline signed char _conv_at_sdf(
     """
     # Not a short: the weights of a sharp kernel add up to over 800
     cdef int acc = 0
-    cdef int di, dj, dk, sdf_xi, sdf_yj
+    cdef int di, dj, dk
+    cdef long long sdf_xi, sdf_yj
     cdef signed char kern_val
     for di in range(kx):
         sdf_xi = (pi + di) * sdf_yz
         for dj in range(ky):
-            sdf_yj = (pj + dj) * sdf_z
+            sdf_yj = <long long>(pj + dj) * sdf_z
             for dk in range(kz_dim):
                 kern_val = kern_p[di * kern_jk + dj * kz_dim + dk]
                 if kern_val == 0:
@@ -3774,7 +3775,8 @@ def fused_stl_export(
     # --- Phase 95a: SDF input support ---
     cdef int use_sdf = 0
     cdef signed char *sdf_ptr = NULL
-    cdef int sdf_yz = 0, sdf_z = 0
+    cdef long long sdf_yz = 0
+    cdef int sdf_z = 0
     cdef const signed char *kern_ptr = &kernel[0, 0, 0]
     cdef int kern_jk = ky * kz_dim
     cdef signed char[:, :, ::1] _sdf_mv
@@ -4514,7 +4516,8 @@ def fused_mesh_export(
     # --- SDF input support (CDT precision path) ---
     cdef int use_sdf = 0
     cdef signed char *sdf_ptr = NULL
-    cdef int sdf_yz = 0, sdf_z = 0
+    cdef long long sdf_yz = 0
+    cdef int sdf_z = 0
     cdef const signed char *kern_ptr = &kernel[0, 0, 0]
     cdef int kern_jk = ky * kz_dim
     cdef signed char[:, :, ::1] _sdf_mv_m
