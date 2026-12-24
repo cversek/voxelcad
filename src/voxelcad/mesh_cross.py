@@ -74,6 +74,19 @@ def _pierces(start, end, a, b, c, least):
     return through
 
 
+def _close_to(low, high, changed):
+    """Numbers of the triangles whose boxes can touch that of a changed one."""
+    size = (high - low).max()       # so the middles are no farther apart
+    place = np.floor((low + high) / (2 * size)).astype(np.int64)
+    place -= place.min(axis=0) - 1
+    wide = place.max(axis=0) + 2
+    key = place @ [1, wide[0], wide[0] * wide[1]]
+    around = (np.indices((3, 3, 3)).reshape(3, -1).T - 1) @ [
+        1, wide[0], wide[0] * wide[1]]
+    near = np.unique(np.unique(key[changed])[:, None] + around)
+    return np.flatnonzero(np.isin(key, near))
+
+
 def crossings(points, faces, cell, group=None, changed=None):
     """Pairs of triangles that pass through each other, as numbers (n, 2).
 
@@ -90,6 +103,11 @@ def crossings(points, faces, cell, group=None, changed=None):
     corners = points[faces]
     if group is None:
         group = np.full(len(faces), -1)
+    if changed is not None and len(faces):
+        some = _close_to(corners.min(axis=1), corners.max(axis=1), changed)
+        if len(some) < len(faces) // 2:
+            return some[crossings(points, faces[some], cell, group[some],
+                                  changed[some])]
     pairs = _neighbors(corners.min(axis=1), corners.max(axis=1), cell, group,
                        changed)
     # Most lie to one side of each other's plane
