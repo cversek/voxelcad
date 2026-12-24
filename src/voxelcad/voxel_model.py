@@ -1310,10 +1310,6 @@ class VoxelModel:
                 if n_tris == 0:
                     _warn_empty(filename, self)
             else:
-                if _fused_stl is None:
-                    LOGGER.warning(
-                        "fused_stl_export unavailable, falling back to "
-                        "render_surface_mesh + save")
                 surf_mesh = self.render_surface_mesh(
                     isovalue=isovalue,
                     lowpass_cutoff=lowpass_cutoff,
