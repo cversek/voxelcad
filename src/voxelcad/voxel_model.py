@@ -161,8 +161,8 @@ class VoxelModel:
             if ENV.use_cython:
                 warnings.warn(
                     "ENV.use_cython=True but Cython resample_and_pack kernel is not "
-                    "available. Falling back to NumPy resampling. Build Cython "
-                    "extensions with: python setup.py build_ext --inplace",
+                    "available. Falling back to NumPy resampling. "
+                    "ENV.kernel_status() tells why and how to build it.",
                     RuntimeWarning, stacklevel=3)
             return self._render_numpy(grid, M4inv)
         src_data = self.render_volume()
@@ -476,9 +476,11 @@ class VoxelModel:
                 from voxelcad._kernels import (
                     fused_scale_convolve as _fused_sc)
                 if _fused_sc is None:
-                    raise RuntimeError(
-                        "Scaled smoothing requires Cython extension. "
-                        "Run: python setup.py build_ext --inplace")
+                    from voxelcad._kernels import kernel_error
+                    raise kernel_error(
+                        "Scaled smoothing (method='auto' or 'fast_smooth')",
+                        instead="Until then method='cdt' works without it, "
+                                "more slowly.")
                 rx, ry, rz = self.grid.res_vector
                 from voxelcad.utils.spectral import compute_butterworth_kernel
                 kern = compute_butterworth_kernel(
@@ -568,10 +570,10 @@ class VoxelModel:
                 try:
                     from scipy.ndimage import distance_transform_cdt
                 except ImportError:
-                    raise ImportError(
-                        "render_surface_mesh() requires either Cython CDT "
-                        "kernel (build_ext --inplace) or scipy. "
-                        "Install scipy: pip install scipy")
+                    from voxelcad._kernels import kernel_error
+                    raise kernel_error(
+                        "render_surface_mesh() without scipy",
+                        instead="Or install scipy: pip install scipy")
                 V = self._unpack_volume()
                 if mc_stride > 1:
                     V = V[::mc_stride, ::mc_stride, ::mc_stride].copy()

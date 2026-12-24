@@ -40,21 +40,40 @@ log_level = _get_log_level()
 voxel_size = 0.01 # 10 microns
 
 # Auto-detect Cython availability; user can override to False for testing
-try:
-    from voxelcad._kernels import CYTHON_AVAILABLE as _cython_compiled
-except ImportError:
-    _cython_compiled = False
+from voxelcad import _kernels
 
-if _cython_compiled:
-    use_cython = True
-else:
-    use_cython = False
+use_cython = _kernels.CYTHON_AVAILABLE
+
+if not use_cython:
     warnings.warn(
-        "VoxelCAD Cython kernels not compiled. "
-        "Performance will be degraded. "
-        "Run 'python setup.py build_ext --inplace' to compile.",
+        "VoxelCAD's compiled kernel is not available. Rendering will be slow, "
+        "and the default smoothing export will not work.\n"
+        + _kernels.build_advice(),
         stacklevel=1,
     )
+
+
+def kernel_status():
+    """Tell whether VoxelCAD runs on its compiled kernel.
+
+    Returns:
+        dict with
+        'compiled': True if the kernel is there and loads.
+        'use_cython': True if rendering uses it: it is compiled, and
+            ENV.use_cython was not set to False to force the NumPy path.
+            Export and smoothing use the kernel whenever it is compiled.
+        'reason': why it is not available, None if it is.
+        'missing': list of what a build needs and does not find.
+        'build_command': shell command that builds it for this installation.
+    """
+    compiled = _kernels.CYTHON_AVAILABLE
+    return {
+        'compiled': compiled,
+        'use_cython': bool(use_cython and compiled),
+        'reason': _kernels.KERNEL_IMPORT_ERROR,
+        'missing': [] if compiled else _kernels._build_help.find_missing(),
+        'build_command': _kernels._build_help.build_command(),
+    }
 
 
 # Auto-detect tqdm for progress bars in mesh smoothing etc.

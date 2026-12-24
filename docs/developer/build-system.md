@@ -14,7 +14,7 @@ Standard PEP 621 metadata with setuptools backend:
 
 ```toml
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=68.0", "Cython>=3.0", "numpy>=2.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -28,22 +28,24 @@ dynamic = ["version"]
 
 | Group | Contents | Install |
 |-------|----------|---------|
-| core | numpy, matplotlib | `pip install -e .` |
+| core | numpy, matplotlib, psutil, pyvista, scipy | `pip install -e .` |
 | viz | pyvista, vtk, scipy | `pip install -e ".[viz]"` |
-| dev | pytest, cython, pyvista | `pip install -e ".[dev]"` |
+| dev | pytest, cython, setuptools, pyvista | `pip install -e ".[dev]"` |
 
 ## setup.py
 
-Exists solely for Cython extension building. It's guarded to only build when explicitly requested:
+Exists solely for the Cython extension. `ext_modules` is always declared, so every real build compiles it: `pip install .`, `pip install -e .`, a wheel, and `python setup.py build_ext --inplace`.
 
-```python
-ext_modules = []
-if 'build_ext' in sys.argv:
-    ext_modules = get_extensions()
-setup(ext_modules=ext_modules)
-```
+numpy, Cython and the compiler are looked for inside the `build_ext` command, not at the top of the file. Metadata and sdist commands run `setup.py` too, and work without any of them. pip gets Cython and numpy from `build-system.requires`. That asks for numpy 2: a kernel built against it also runs on numpy 1.x, while one built against 1.x does not load on 2.
 
-This prevents `pip install -e .` from failing when numpy or Cython aren't installed yet (build isolation).
+What happens when the kernel cannot be compiled depends on who asked:
+
+| Command | No compiler, Cython or numpy |
+|---------|------------------------------|
+| `pip install` | Installs without the kernel. The reason is a warning in the build output, which pip shows only with `-v`; `import voxelcad` warns |
+| `python setup.py build_ext` | Fails |
+
+pip builds always compile anew. `build_ext` skips a kernel that is newer than its source; add `--force` after changing the compiler, numpy or OpenMP.
 
 ### OpenMP Detection
 
@@ -54,7 +56,7 @@ This prevents `pip install -e .` from failing when numpy or Cython aren't instal
 | macOS | Apple clang | `-Xpreprocessor -fopenmp` | `brew install libomp` |
 | Linux | gcc | `-fopenmp` | gcc with OpenMP (usually default) |
 
-If OpenMP isn't available, kernels compile and run single-threaded.
+The flags are tried on a small program first. If that fails, the kernel is built without them and runs single-threaded.
 
 ### Cython Extensions
 
@@ -64,16 +66,11 @@ Source: `src/voxelcad/_kernels/_fused_parallel.pyx`
 
 Compiler flags: `-O3` plus platform OpenMP flags.
 
-The `_kernels/__init__.py` imports each kernel function with a try/except, setting unavailable functions to `None`. Primitive classes check for `None` before calling the Cython path.
+The `_kernels/__init__.py` imports all kernel functions at once. If any of them is missing, or the import fails, all are set to `None`, `CYTHON_AVAILABLE` is False and `KERNEL_IMPORT_ERROR` keeps the reason. Primitive classes check for `None` before calling the Cython path.
 
-### Missing Dependencies During Build
+### Missing Kernel at Run Time
 
-If numpy or Cython isn't installed when you run `python setup.py build_ext --inplace`:
-
-- **Build time**: prints `WARNING: No module named 'Cython'. Skipping Cython extension build.` to stdout and exits successfully with no extensions compiled. This is a plain `print()`, not a Python warning — easy to miss in piped output.
-- **Runtime**: the first time a primitive renders, it emits a `RuntimeWarning` (e.g., `"Sphere: Cython kernel unavailable, falling back to NumPy"`) and uses the 10-60x slower NumPy path.
-
-To avoid surprises, use `make install` which installs `[dev]` dependencies (including Cython) before building.
+`_kernels/_build_help.py` finds out how the running copy was installed (from pip's `direct_url.json`), the build command for it, and what is missing. `ENV.kernel_status()` returns this for users. Code that has no fallback raises `_kernels.kernel_error("What needs it")`.
 
 ## Makefile
 
@@ -91,7 +88,7 @@ make clean        # remove build artifacts and .so files
 ## Adding a New Cython Kernel
 
 1. Add your function to `_fused_parallel.pyx`
-2. Add an import line to `_kernels/__init__.py` with a try/except fallback to `None`
+2. Add it in `_kernels/__init__.py`: to the import, and as `None` to the `except` branch
 3. Run `make build` to compile
 4. Reference the function in your primitive's `_render_cython()` method
 
