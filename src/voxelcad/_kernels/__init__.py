@@ -2,7 +2,7 @@
 VoxelCAD fused evaluate-and-pack kernels.
 
 Provides Cython+OpenMP accelerated geometry evaluation with direct bit-packing.
-Falls back to NumPy evaluate_slice() path when Cython extensions are unavailable.
+Without them the shapes are evaluated by their _render_numpy().
 
 Usage:
     from voxelcad._kernels import CYTHON_AVAILABLE
@@ -91,7 +91,8 @@ def compute_cdt_field(packed, rx, ry, rz, stride=1, voxel_size=None):
 
     Returns a float32 3D array of signed distances from the surface,
     scaled from chessboard voxel units to real-world metric units.
-    Positive = inside, negative = outside.
+    Positive = inside, negative = outside.  Oblique distances come out too
+    short: a step along a diagonal counts as one.
 
     Args:
         packed: F-order packed binary volume (uint8).

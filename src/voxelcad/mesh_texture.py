@@ -6,9 +6,9 @@ mesh keeps its triangles and each point moves along its normal, by a height
 read from a repeating pattern of flat facets.  No triangle is added or lost,
 so a closed mesh stays closed, whatever the pattern.
 
-Texture last but for decimation: flat facets decimate well.  Decimation can
-open a few edges, so do it with `voxelcad.mesh_repair.watertight_to_budget`,
-which takes the finished mesh.
+Texture last but for decimation: flat facets decimate well.  PyVista's own
+decimation can open a few edges, so use
+`voxelcad.mesh_repair.watertight_to_budget`, which takes the finished mesh.
 
 Where two parts of a surface lie closer than the heights, moved points can meet
 or cross.  An edge then may have four triangles: look with
@@ -203,9 +203,10 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         triangle would turn over.
 
     Warns:
-        UserWarning if much of the relief had to be eased, or if the triangles are too large for a period: the facets
-        then come out blurred or as a pattern of their own.  Render the mesh
-        from smaller voxels, and decimate after texturing, not before.
+        UserWarning if much of the relief had to be eased, or if the triangles
+        are too large for a period: the facets then come out blurred or as a
+        pattern of their own.  Render the mesh from smaller voxels, and
+        decimate after texturing, not before.
     """
     if primitive not in PRIMITIVES:
         raise ValueError(f"Unknown primitive {primitive!r}. Use "
