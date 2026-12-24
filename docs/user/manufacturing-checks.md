@@ -136,13 +136,16 @@ RESULT: PASS
 
 ## Time and Memory
 
-Measured on one core of a busy machine, so read the times as rough. Memory is the peak above the input array. The gyroid has walls of 4 voxels and pores of 19 at 200^3, twice that at 400^3.
+Measured with 8 threads on a busy machine, so read the times as rough. Memory is the peak above the input array. The gyroid has `lattice_param=0.25`, thresholds of 0.45 and voxels of 0.1.
 
-| Gyroid, 23 % solid | 200^3 | 400^3 |
-|--------------------|-------|-------|
-| `measure_wall_thickness` | 2 s, 0.3 GB | 50 s, 1.7 GB |
-| `open_thin_walls`, 6 voxels | 1 s, 0.1 GB | 30 s, 1.1 GB |
-| `plaster_flow_check`, 6 voxels | 4 s, 0.3 GB | 35 s, 1.4 GB |
-| `pore_stats` | 15 s, 0.3 GB | 10 min, 1.7 GB |
+| | Gyroid, 200^3 | Gyroid, 400^3 | Block, 200^3 |
+|---|---|---|---|
+| `measure_wall_thickness` | 4 s | 105 s | 3 s with `max_thickness` at 7 voxels |
+| `open_thin_walls`, 6 voxels | 2 s | 17 s | 2 s |
+| `plaster_flow_check`, 6 voxels | 2 s | 11 s | |
+| `pore_stats` | 24 s | 3.5 min | |
+| peak memory | 0.3 GB | 2.1 GB | 0.5 GB |
 
-Time grows with the thickness in voxels, not only with the grid. A solid block of 200^3 takes 15 s with `max_thickness` at 6 voxels, 40 s to open, and more than 6 minutes to measure in full. At 400^3 the block takes 4 minutes and 3.7 GB with `max_thickness`, and more than 7 minutes to open. Voxels of three slightly different edges, as in a model whose size is not a whole number of voxels, take 2 to 5 times as long and more memory.
+`measure_wall_thickness` and `pore_stats` look at every size from the thickest down, so their time grows with the thickness in voxels too; `max_thickness` ends that.
+
+Without VoxelCAD's compiled kernel the results are the same and the times 2 to 3 times as long, on a solid block 10 to 25 times.
