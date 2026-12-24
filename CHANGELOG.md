@@ -26,21 +26,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used without the compiled kernel. A warning tells when `target_reduction` was
   too much for a part.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
-  the mesh misses part of the solid. The default `mc_stride=2` samples every
-  second voxel, and a wall of one to three voxels could vanish without a word:
-  a gyroid of 332 mm^3 was written as 0.9 mm^3. The warning gives the numbers,
+  the mesh misses part of the solid. The default `mc_stride=2` keeps every
+  second sample, and thin walls could vanish without a word: a gyroid of
+  332 mm^3 was written as 0.9 mm^3. The warning gives the numbers,
   the place where most voxels are missing, and what to do. It comes again when
-  a cached mesh is used again. Meshes and defaults are unchanged. Offset
+  a cached mesh is used again. Offset
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
-
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ClosedGapWarning`
   when the mesh closes gaps of the solid: slots and holes that fill up, and
   channels that are sealed into hollows although they are open in the voxels.
-  At the default `mc_stride=2` nine holes of 0.8 mm through a block of 0.25 mm
-  voxels were all sealed without a word. Cavities made on purpose stay silent.
-  The warning gives the numbers, a place, and what to do. Meshes are unchanged.
-  The performance guide lists the narrowest gaps that stay open, and what the
+  Nine holes of 0.8 mm through a block of 0.25 mm voxels used to be sealed, all
+  of them, without a word. Cavities made on purpose stay silent.
+  The warning gives the numbers, a place, and what to do. The performance guide lists the narrowest gaps that stay open, and what the
   check does not see.
 - `only_largest_component=True` emits a `ThinWallWarning` when it leaves out
   more than 3 % of the solid that is connected to the largest piece in the
@@ -48,10 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An export of a part without a single filled voxel, such as a rod thinner than
   a voxel, says why it is empty and which `voxel_size` to try.
 
-- `export()` and `render_surface_mesh()` take `filter_first=True`: smooth all
-  voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
-  At the default stride a flat wall of 3 voxels then keeps 91 % of its volume at
-  worst, against 26 %, and the export takes no longer. Off by default.
 - `export("part.3mf")` writes a 3MF file, with the options of STL. It carries
   its unit, millimetres, and its triangles share their points.
   `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
@@ -66,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Thin walls survive the default export, and every default mesh changes a
+  little.** With `mc_stride` above 1, `export()` and `render_surface_mesh()` now
+  smooth all voxels and then keep every `mc_stride`-th; they used to smooth only
+  those kept. At the default stride a flat wall of 3 voxels keeps 91 % of its
+  volume at worst, against 26 %, and the export takes no longer. Typical parts
+  come out slightly smaller: the median wall of 6 voxels keeps 98 %, not 100 %.
+  `filter_first=False` brings the old order back. `method='cdt'` is unchanged.
 - SciPy, PyVista and psutil are now installed along with VoxelCAD. Without
   PyVista and psutil it could not be imported, and without SciPy not export.
 - `python setup.py build_ext` fails when Cython or numpy is missing. It printed

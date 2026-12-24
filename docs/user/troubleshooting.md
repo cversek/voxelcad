@@ -55,11 +55,11 @@ Bare "Killed" message (no Python traceback) means the OS terminated the process 
 
 ### ThinWallWarning on export
 
-Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` samples every second voxel. Export with `mc_stride=1`. If that still warns, the walls are about one voxel thick or less; the message then names a `voxel_size` that is small enough. Without a warning, low ribs and letters can still be missing. See [Export Parameters](performance-guide.md#export-parameters).
+Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` keeps every second sample. Export with `mc_stride=1`. If that still warns, the walls are about one voxel thick or less; the message then names a `voxel_size` that is small enough. Without a warning, low ribs and letters can still be missing. See [Export Parameters](performance-guide.md#export-parameters).
 
 ### ClosedGapWarning on export
 
-The mesh closed slots, holes or channels that are open in the voxels: they filled up, or lost their ends and stayed behind as hollows. A powder or resin could not get out of those. Export with `mc_stride=1`. `filter_first=True` makes a smaller file and is enough for gaps that are not too narrow; the message gives the widths. If the warning stays at `mc_stride=1`, use the smaller `voxel_size` it names. Channels with necks thinner than a voxel, as between touching balls, need voxels that put two or three across the neck.
+The mesh closed slots, holes or channels that are open in the voxels: they filled up, or lost their ends and stayed behind as hollows. A powder or resin could not get out of those. Export with `mc_stride=1`. With `filter_first=False` or `method='cdt'`, leaving those out may be enough, and makes a smaller file; the message gives the widths. If the warning stays at `mc_stride=1`, use the smaller `voxel_size` it names. Channels with necks thinner than a voxel, as between touching balls, need voxels that put two or three across the neck.
 
 ### "The part is empty ... None of its voxels is filled"
 

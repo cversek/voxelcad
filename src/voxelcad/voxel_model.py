@@ -527,15 +527,15 @@ class VoxelModel:
                 Uses quadric error metric decimation (single pass).
             mc_stride: Subsample factor for SDF computation. stride=2
                 computes distance transform at half resolution (8x fewer
-                voxels). A wall needs about 2 * mc_stride voxels to come out
+                voxels). A wall needs about mc_stride + 1 voxels to come out
                 whole; a ThinWallWarning tells when part of the solid is
                 missing from the mesh, a ClosedGapWarning when slots, holes or
                 channels are closed in it.
             method: 'auto', 'cdt', or 'fast_smooth'.
             filter_first: With mc_stride above 1, smooth all voxels and then
-                keep every mc_stride-th, in place of smoothing only those
-                that are kept. Thin walls and gaps then don't fall between
-                the samples. Not for method 'cdt', except for an offset
+                keep every mc_stride-th (the default). False smooths only
+                those that are kept: thin walls and gaps can fall between
+                them. Method 'cdt' has no such choice, except for an offset
                 surface.
 
         Returns:

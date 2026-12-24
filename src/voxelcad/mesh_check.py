@@ -306,7 +306,15 @@ def _quarter(voxel_size):
     return voxel_size_text(voxel_size, 4)
 
 
-def warn_if_lost(stats, grid, stride):
+def _wall_needed(stride, filter_first):
+    """How many voxels a wall takes at this sampling, in words."""
+    if filter_first:
+        return (f"a wall needs about {stride + 1} voxels, and a round rod "
+                f"{2 * stride}, to come out whole")
+    return f"a wall needs about {2 * stride} voxels to come out whole"
+
+
+def warn_if_lost(stats, grid, stride, filter_first=False):
     """Emit a ThinWallWarning if the mesh misses part of the solid."""
     filled, lost = stats['filled_voxels'], stats['lost_voxels']
     if filled == 0:
@@ -334,8 +342,8 @@ def warn_if_lost(stats, grid, stride):
 
     if stride > 1:
         advice = (f"The mesh samples every {stride} voxels (mc_stride="
-                  f"{stride}), and a wall needs about {2 * stride} voxels to "
-                  f"come out whole. Use mc_stride=1.")
+                  f"{stride}), and {_wall_needed(stride, filter_first)}. "
+                  f"Use mc_stride=1.")
     else:
         advice = (f"A wall needs about 2 voxels to come out whole. For walls "
                   f"as thin as one voxel, keep mc_stride=1 and use voxel_size="
@@ -367,12 +375,16 @@ def warn_if_closed(stats, grid, stride, filter_first=False):
     if not what:
         return
     if stride > 1:
+        needs = f"a gap needs about {2 * stride + 1} voxels"
+        if filter_first:
+            needs = (f"a slot needs about {stride + 1} voxels, and a round "
+                     f"hole {2 * stride},")
         what.append(f"The mesh samples every {stride} voxels (mc_stride="
-                    f"{stride}), and a gap needs about {2 * stride + 1} "
-                    f"voxels to stay open. Use mc_stride=1.")
+                    f"{stride}), and {needs} to stay open. Use mc_stride=1.")
         if not filter_first:
-            what.append(f"filter_first=True, with method='auto', is enough, "
-                        f"and makes a smaller file, for slots of {stride + 1} voxels or more and "
+            what.append(f"The default, without method='cdt' and "
+                        f"filter_first=False, is enough, and makes a smaller "
+                        f"file, for slots of {stride + 1} voxels or more and "
                         f"round holes of {2 * stride} or more.")
     else:
         what.append(f"A slot needs about 2 voxels to stay open, a round hole "
@@ -463,7 +475,7 @@ def _filled_bodies(packed, shape, points):
     return label(V, np.ones((3, 3, 3)))[0][tuple(points.T)]
 
 
-def warn_if_left_out(stats, grid, stride):
+def warn_if_left_out(stats, grid, stride, filter_first=False):
     """Emit a ThinWallWarning if the largest piece is only part of a body."""
     volume = stats.get('left_out_volume', 0.0)
     solid = stats['filled_voxels'] * float(
@@ -473,8 +485,8 @@ def warn_if_left_out(stats, grid, stride):
     n = stats['left_out']
     if stride > 1:
         advice = (f"The mesh samples every {stride} voxels (mc_stride="
-                  f"{stride}), and a wall needs about {2 * stride} voxels to "
-                  f"come out whole. Use mc_stride=1.")
+                  f"{stride}), and {_wall_needed(stride, filter_first)}. "
+                  f"Use mc_stride=1.")
     else:
         advice = (f"A wall needs about 2 voxels to come out whole. Keep "
                   f"mc_stride=1 and use voxel_size="
@@ -492,6 +504,6 @@ def warn_if_left_out(stats, grid, stride):
 
 def check_mesh(stats, grid, stride, filter_first=False):
     """Warn about everything that the mesh lost or closed."""
-    warn_if_lost(stats, grid, stride)
+    warn_if_lost(stats, grid, stride, filter_first)
     warn_if_closed(stats, grid, stride, filter_first)
-    warn_if_left_out(stats, grid, stride)
+    warn_if_left_out(stats, grid, stride, filter_first)

@@ -110,8 +110,9 @@ def test_a_detail_between_the_probed_samples_leaves_no_hole(tmp_path):
         V[tuple(int(digit, 16) for digit in at)] = True
     part = VoxelModel(grid=VoxelGrid((0, 16), (0, 16), (0, 16), voxel_size=1),
                       voxel_data=V)
-    mesh = part.render_surface_mesh(mc_stride=2, cache=False)
-    part.export(str(tmp_path / 'part.stl'), mc_stride=2)
+    mesh = part.render_surface_mesh(mc_stride=2, filter_first=False,
+                                    cache=False)
+    part.export(str(tmp_path / 'part.stl'), mc_stride=2, filter_first=False)
     for made in (mesh, pv.read(tmp_path / 'part.stl')):
         corners = np.asarray(made.points)[made.faces.reshape(-1, 4)[:, 1:]]
         assert len(corners) == 8

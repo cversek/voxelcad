@@ -12,6 +12,7 @@ import pytest
 
 import voxelcad
 import voxelcad._kernels as kernels
+import voxelcad.voxel_model as voxel_model
 from voxelcad import (ClosedGapWarning, Cube, Cylinder, GyroidCube, Sphere,
                       ThinWallWarning)
 from voxelcad.mesh_check import (_empty_regions, field_stats, lost_allowed,
@@ -21,6 +22,19 @@ from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
 
 from .test_export_face_position import FUSED, all_paths
+
+
+@pytest.fixture(autouse=True)
+def sampled_first(monkeypatch):
+    """The parts here are made for filter_first=False, where more gets lost.
+
+    So that is the default in this file, and tests of the real one pass
+    filter_first=True.
+    """
+    real = voxel_model._filters_first
+    monkeypatch.setattr(voxel_model, '_filters_first',
+                        lambda first, *args: real(bool(first), *args))
+
 
 VS = 0.25
 KERNEL = compute_butterworth_kernel(4, 0.25, 3)
@@ -102,6 +116,14 @@ def test_the_numbers_are_those_of_the_mesh():
                          np.einsum('ij,ij->i', a, np.cross(b, c)) / 6)
     assert (volume < 0).sum() == 9
     assert -volume[volume < 0].sum() == pytest.approx(5.393, rel=1e-3)
+
+
+def test_the_default_order(tmp_path):
+    """What was sealed stays open; one voxel is still too narrow."""
+    for part in (_slot(0.5), _slot(0.75), _drilled(0.5)):
+        assert not _closed(part, tmp_path, filter_first=True)
+    text, = _closed(_slot(0.25), tmp_path, filter_first=True)
+    assert "filled up" in text and "Use mc_stride=1." in text
 
 
 def _seen_mesh(model):
@@ -312,10 +334,12 @@ def test_filter_first_keeps_the_gaps_it_is_advised_for(stride, kind):
     stats = {'sealed_hollows': 0, 'closed_voxels': 900,
              'closed_in_block': 9999, 'closed_block': (0, 0, 0)}
     text = str(_seen(warn_if_closed, stats, grid, stride)[0].message)
-    assert "filter_first=True, with method='auto'," in text
+    assert "The default, without method='cdt' and" in text
     width = int(re.search(rf"{kind} (\d+)", text).group(1))
-    assert "filter_first" not in str(_seen(
-        warn_if_closed, stats, grid, stride, True)[0].message)
+    first = str(_seen(warn_if_closed, stats, grid, stride, True)[0].message)
+    assert "filter_first" not in first
+    assert (f"a slot needs about {stride + 1} voxels, and a round hole "
+            f"{2 * stride}," in first)
     rng = np.random.default_rng(stride)
     at = np.stack(np.indices((48, 48, 48)), axis=-1) - 23.5
     for turn in range(6):

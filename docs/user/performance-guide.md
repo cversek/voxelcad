@@ -162,50 +162,50 @@ model.export("output.stl",
     isovalue=0.0,         # move the surface inward, in mm; negative: outward
     lowpass_cutoff=0.25,  # Butterworth cutoff (cycles/voxel)
     lowpass_order=4,      # Butterworth filter order
-    filter_first=False,   # smooth all voxels, then sample (thin walls)
+    filter_first=True,    # smooth all voxels, then sample (thin walls)
     compute_normals=False, # include face normals in STL
 )
 ```
 
 `mc_stride=2` is the default and recommended for most use cases. It halves the MC grid resolution (8x fewer cells) while preserving surface quality thanks to the Butterworth low-pass filter whose cutoff (0.25 cycles/voxel) matches the stride-2 Nyquist frequency.
 
-**Thin walls.** Only every `mc_stride`-th voxel is sampled, so a thin wall can vanish. Thinnest wall, in voxels, that came out in one piece at every position and tilt tried (`lowpass_cutoff=0.25`):
+**Thin walls.** VoxelCAD smooths all voxels and then keeps every `mc_stride`-th sample, so a thin wall can still be lost. Thinnest wall or rod, in voxels, that came out in one piece in all 100 positions and tilts tried (`lowpass_cutoff=0.25`):
 
-| `mc_stride` | Plate | Rod | Gyroid wall |
-|-------------|-------|-----|-------------|
-| 1 | 2 | 2 | 2 |
-| 2 (default) | 3 | 4 | 3 |
-| 3 | 4 | 6 | 4 |
-| 4 | 5 | 8 | more than 8 |
+| `mc_stride` | Plate | Square rod | Round rod |
+|-------------|-------|------------|-----------|
+| 1 | 2 | 2 | 3 |
+| 2 (default) | 2 | 3 | 4 |
+| 3 | 3 | 5 | 5 |
+| 4 | 4 | 6 | 6 |
 
-In one piece is not yet the right thickness: at the default stride a plate of 3 voxels keeps 27 % to 126 % of its volume, depending on where it falls on the samples, and one of 4 voxels 94 % to 122 %. Plan for walls of `2 * mc_stride` voxels, or use `mc_stride=1`.
+In one piece is not yet the right thickness. Plan for walls of `mc_stride + 1` voxels and rods of `2 * mc_stride`, or use `mc_stride=1`. At the default stride a wall of 3 voxels keeps 91 % to 112 % of its volume. Rods come out thinner: upright ones of 3 voxels keep 18 % to 94 %, of 4 voxels 56 % to 94 %.
 
 **Narrow gaps.** Slots and holes close the same way. Narrowest gap, in voxels, that stayed open from end to end at all 30 positions and tilts tried:
 
-| `mc_stride` | Slot | Round hole | Slot, `filter_first=True` | Round hole, `filter_first=True` |
-|-------------|------|------------|---------------------------|---------------------------------|
-| 1 | 2 | 2.5 | | |
-| 2 (default) | 4 | 5 | 2 | 4 |
-| 3 | 6 | 7 | 4 | 5 |
-| 4 | 8 | 10 | 5 | 7 |
+| `mc_stride` | Slot | Round hole |
+|-------------|------|------------|
+| 1 | 2 | 2.5 |
+| 2 (default) | 2 | 4 |
+| 3 | 4 | 5 |
+| 4 | 5 | 7 |
 
-**`filter_first=True`** smooths all voxels and then keeps every `mc_stride`-th, so no wall falls between the samples:
+**`filter_first=False`** keeps every `mc_stride`-th voxel and smooths only those, as VoxelCAD did up to version 0.1. A wall can then fall between the samples:
 
 ```python
 from voxelcad import GyroidCube
 
-model = GyroidCube(10, lattice_param=0.3, thresh1=-0.3, thresh2=0.3, voxel_size=0.2)
-model.export("thin.stl", filter_first=True)
+model = GyroidCube(10, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.2)
+model.export("as_in_0_1.stl", filter_first=False)
 ```
 
 Worst and best case for flat walls and gaps at `mc_stride=2`, over 12 angles and 8 positions, in percent of the volume they should have:
 
-| | Default | `filter_first=True` |
+| | Default | `filter_first=False` |
 |---|---|---|
-| Wall of 3 voxels | 26 to 135 | 91 to 112 |
-| Gap of 3 voxels | 39 to 149 | 99 to 121 |
+| Wall of 3 voxels | 91 to 112 | 26 to 135 |
+| Gap of 3 voxels | 99 to 121 | 39 to 149 |
 
-The mesh has about as many triangles as the default, and the export is no slower: 0.09 s against 0.24 s for a gyroid of 202 voxels a side on 2 threads, and 0.64 s with `mc_stride=1`. It needs 2 bytes of memory for each sample, about twice the packed voxels at `mc_stride=2`. Walls and gaps of 2 voxels are still too thin for a stride of 2: a gap can close. It is off by default because it changes the mesh of every part a little. It does not go with `method='cdt'`, except for an offset surface.
+The default is no slower: 0.09 s against 0.24 s for a gyroid of 202 voxels a side on 2 threads, and 0.64 s with `mc_stride=1`. It needs 2 bytes of memory for each sample, about twice the packed voxels at `mc_stride=2`. `method='cdt'` always samples first, except for an offset surface.
 
 A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. With `only_largest_component=True` it also tells when more than 3 % of the solid was left out although it is connected to the piece that was kept: the mesh lost a thin bridge. Bodies that are separate in the voxels as well are left out in silence.
 
@@ -220,6 +220,7 @@ No warning does not mean that every detail is there. On a big solid the checks d
 
 - **low ribs, letters and logos**: at the default stride, strokes one or two voxels wide and up to four voxels high can vanish completely, and strokes up to three wide and six high can go missing in part. Export parts with fine raised or engraved detail at `mc_stride=1`, with strokes of at least 2 voxels;
 - a thin wall that turns to lace or comes out much too thin;
+- a fin one voxel thick on a big solid: some of its scraps stay, and count as mesh nearby;
 - a single post of one to three voxels that is lost, or a field of thin posts;
 - a plate of one to three voxels close above a big solid (2 to 4 voxels), and a rim one voxel thick around one: the mesh of the solid counts as near;
 - engraved lines and letters, and single round holes of one or two voxels, that fill up;
