@@ -2,6 +2,7 @@ import os, time
 from dataclasses import dataclass, field
 from typing import OrderedDict, List, Dict, Any, Optional, Tuple
 import numpy as np
+import psutil
 import pyvista as pv
 
 import voxelcad.environment as ENV
@@ -41,12 +42,22 @@ class ExecutionPlan:
     operations: List[Tuple[str, int, int]] = field(default_factory=list)
     common_grid: Optional['VoxelGrid'] = None
 
+    def volumes_at_once(self):
+        """Packed volumes in memory at the worst moment of rendering."""
+        kept, most = 0, 1
+        for _, left, right in self.operations:
+            kept -= (left < 0) + (right < 0)
+            most = max(most, kept + 3)      # two operands and their result
+            kept += 1
+        return most
+
     def __repr__(self):
         return (f"ExecutionPlan(leaves={len(self.leaves)}, "
                 f"common_grid={'set' if self.common_grid else 'None'})")
 
 
-#: Scaled data may have voxels larger by this factor, or less
+#: Voxels of a boolean, or of scaled data, may differ by this factor or less
+MIXED_SIZES = 2.0
 STRETCHED_DATA = 1.5
 
 #: Lowest and highest corner of a box that holds nothing
@@ -67,6 +78,54 @@ def _without(a, b):
     """Bytes of a without those of b, with no third array."""
     result = np.bitwise_not(b)
     return np.bitwise_and(a, result, out=result)
+
+
+def _check_fits(grid, volumes=1):
+    """Refuse, before anything is allocated, voxels that memory can't hold."""
+    res = [int(n) for n in grid.res_vector]
+    count = res[0]*res[1]*res[2]
+    # Eight voxels are a byte; the NumPy path makes them as one byte each
+    need = count*volumes/8 + (0 if ENV.use_cython else count)
+    free = psutil.virtual_memory().available
+    # Half of it: the export wants some, and others use the machine too
+    if need <= free/2:
+        return
+    # A little more than needed, for the room around the part
+    larger = 1.05*grid.voxel_size.astype(float)*(2*need/free)**(1/3)
+    step = 10.0**(np.floor(np.log10(larger)) - 1)
+    raise MemoryError(
+        f"This part takes {' x '.join(map(str, res))} = {count:,} voxels, "
+        f"and with them {need/1e9:.3g} GB of memory. That is more than half "
+        f"of the {free/1e9:.3g} GB that are free. Use a larger voxel_size for "
+        f"all that it is made of: {voxel_size_text(np.ceil(larger/step)*step)} "
+        f"would fit, now it is {voxel_size_text(grid.voxel_size)}.")
+
+
+def _warn_if_mixed(a, b):
+    """Tell when a boolean brings together coarse voxels and fine ones.
+
+    The finest size of a tree holds for all of it, so one forgotten voxel_size
+    can cost a thousand times the memory.
+    """
+    def ratio(fine, coarse):
+        return float((coarse/fine).max())
+
+    fine = np.minimum(a.grid.voxel_size, b.grid.voxel_size)
+    coarse = np.maximum(a._coarsest(), b._coarsest())
+    here = ratio(fine, coarse)
+    # Said already where the operands themselves were put together
+    before = max(ratio(m.grid.voxel_size, m._coarsest()) for m in (a, b))
+    if here <= (1 + 1e-6)*max(MIXED_SIZES, before):
+        return
+    size = voxel_size_text(fine)
+    default = np.allclose(fine, ENV.voxel_size)
+    inputs.warn(
+        f"This combines parts with voxel_size={voxel_size_text(coarse)} and "
+        f"voxel_size={size}. The finer one, {size}, is used for all of it: "
+        f"{float((coarse/fine).prod()):,.0f} times as many voxels as with the "
+        f"other. Give both the same voxel_size."
+        + (f" {size} is what a part takes that is made without one, "
+           f"voxelcad.ENV.voxel_size." if default else ""))
 
 
 def _evaluate(model, grid):
@@ -247,6 +306,7 @@ class VoxelModel:
                             "other")
         else:
             inner = 0
+        _check_fits(grid)
         part = cls(grid=grid, voxel_data=fill(mesh, grid),
                    _voxel_shape=tuple(int(n) for n in grid.res_vector))
         edge = inner*grid.compute_size_vector()/grid.res_vector
@@ -276,6 +336,10 @@ class VoxelModel:
     def _tree_grid(self):
         """The grid that a boolean with this part has to take in."""
         return self.grid
+
+    def _coarsest(self):
+        """The largest voxel_size of the parts this one is made of."""
+        return self.grid.voxel_size
 
     def _data_stretch(self):
         """How many times larger voxels that are data became, 0 without any.
@@ -453,6 +517,7 @@ class VoxelModel:
             return self.voxel_data
         if self.grid is None:
             self.construct_grid()
+        _check_fits(self.grid)
         TIMING_START("render_volume")
         LOGGER.info(f"{self.__class__.__name__} -> render_volume")
         self.voxel_data = self.render_on_grid(self.grid)
@@ -1361,6 +1426,7 @@ class VoxelModel:
             raise TypeError(
                 f"part {sign} other: other must be a part as well, such as "
                 f"Cube(5) or a | b, got {other!r}")
+        _warn_if_mixed(self, other)
         result = CSGModel(self, op, other)
         if (self.voxel_data is not None and other.voxel_data is not None
                 and self.grid.same_grid(other.grid)):
@@ -1455,6 +1521,7 @@ class CSGModel(VoxelModel):
         self.right = right
         self._all_voxels = left._tree_grid() | right._tree_grid()
         self._box = _box_of(op, left._own_box(), right._own_box())
+        self._coarsest_size = np.maximum(left._coarsest(), right._coarsest())
         self._rendered = None
         super().__init__(grid=self._all_voxels.around(*self._box))
 
@@ -1473,6 +1540,9 @@ class CSGModel(VoxelModel):
 
     def _own_box(self):
         return self._box if self._is_tree else self.grid.box()
+
+    def _coarsest(self):
+        return self._coarsest_size if self._is_tree else self.grid.voxel_size
 
     def _data_stretch(self):
         if not self._is_tree:
@@ -1523,6 +1593,7 @@ class CSGModel(VoxelModel):
             return self.voxel_data
 
         plan = self._plan_execution()
+        _check_fits(plan.common_grid, plan.volumes_at_once())
 
         TIMING_START("render_volume_csg")
         grid = plan.common_grid.widened()
@@ -1578,6 +1649,7 @@ class TransformedModel(VoxelModel):
         """Delegate to source with inverse transform."""
         if self.voxel_data is not None:
             return self.voxel_data
+        _check_fits(self.grid)
         self.voxel_data = self.source.render_on_grid(self.grid, self.M4inv)
         self._voxel_shape = tuple(int(r) for r in self.grid.res_vector)
         return self.voxel_data

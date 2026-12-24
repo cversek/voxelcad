@@ -236,6 +236,23 @@ def test_a_part_at_the_end_of_all_grids_is_closed():
         assert closure_report(mesh)['watertight']
 
 
+def test_many_parts_do_not_each_take_memory(monkeypatch):
+    """Every leaf was kept on the grid of the whole part."""
+    from voxelcad import voxel_model
+    asked = []
+    monkeypatch.setattr(voxel_model, '_check_fits',
+                        lambda grid, volumes=1: asked.append(volumes))
+    row = Sphere(1, voxel_size=0.25)
+    for i in range(30):
+        row = row | Sphere(1, voxel_size=0.25).translate([2.5 * i, 0, 0])
+    plan = row._plan_execution()
+    assert len(plan.leaves) == 31 and plan.volumes_at_once() == 3
+    row.render_volume()
+    assert asked == [3]
+    a, b, c, d = (Sphere(r, voxel_size=0.25) for r in (1, 2, 3, 4))
+    assert ((a | b) - (c | d))._plan_execution().volumes_at_once() == 4
+
+
 # --- What is data stays data ------------------------------------------------
 
 def _block_of_data():

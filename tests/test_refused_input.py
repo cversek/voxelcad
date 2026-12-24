@@ -1,4 +1,5 @@
 """What used to give a wrong part without a word."""
+import re
 import warnings
 
 import numpy as np
@@ -201,3 +202,91 @@ def test_voxels_of_half_the_part_draw_a_warning():
     with pytest.warns(UserWarning, match=r'voxel_size=30.*Cube\(\[40') as seen:
         Cube(40, 30)
     assert seen[0].filename == __file__
+
+
+# --- Voxel sizes in a boolean, and memory -------------------------------------
+
+def test_a_forgotten_voxel_size_is_told():
+    plate = Cube(4, voxel_size=0.2)
+    hole = Cylinder(h=9, r=1).translate([2, 2, -1])
+    with pytest.warns(UserWarning) as seen:
+        part = plate - hole
+    text = str(seen[0].message)
+    assert len(seen) == 1 and seen[0].filename == __file__
+    assert 'voxel_size=0.2 and voxel_size=0.01' in text
+    assert 'The finer one, 0.01, is used' in text and '8,000 times' in text
+    assert 'voxelcad.ENV.voxel_size' in text
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')      # said once for one mistake
+        part - Sphere(1, voxel_size=0.2)
+        part.rotate_z(30).scale(2)
+        plate | Sphere(1, voxel_size=0.1)
+        plate | Sphere(1, voxel_size=0.4)
+    with pytest.warns(UserWarning, match='is used for all of it') as seen:
+        (plate | plate) & Sphere(1, voxel_size=(0.2, 0.2, 0.09))
+    assert 'ENV' not in str(seen[0].message)
+
+
+@pytest.fixture
+def one_megabyte_free(monkeypatch):
+    from types import SimpleNamespace
+    from voxelcad import voxel_model
+    monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+                        lambda: SimpleNamespace(available=1e6))
+    # A refusal comes before anything is made
+    real = np.zeros
+    monkeypatch.setattr(np, 'zeros', lambda shape, *a, **k: real(shape, *a, **k)
+                        if np.prod(shape, dtype=float) < 1e8
+                        else pytest.fail('allocated'))
+
+
+@pytest.mark.parametrize('numpy_path', [False, True])
+def test_a_grid_that_memory_cannot_hold_is_refused(one_megabyte_free,
+                                                   monkeypatch, numpy_path):
+    if numpy_path:
+        monkeypatch.setattr(ENV, 'use_cython', False)
+    def parts(size):
+        ball = Sphere(5, voxel_size=size)
+        yield ball, 1
+        yield ball.rotate_z(20), 1
+        yield ball - Cube(3, voxel_size=size), 3
+        yield VoxelModel, 1
+    pv = pytest.importorskip("pyvista")
+    for number in range(4):
+        def render(size):
+            part, arrays = list(parts(size))[number]
+            if part is VoxelModel:
+                VoxelModel.from_mesh(pv.Sphere(radius=5), voxel_size=size)
+            else:
+                part.render_volume()
+            return arrays
+        with pytest.raises(MemoryError) as said:
+            render(0.02)
+        text = str(said.value)
+        count = int(re.search(r'= ([\d,]+) voxels', text).group(1)
+                    .replace(',', ''))
+        arrays = [1, 1, 3, 1][number]
+        need = count * arrays / 8 + (0 if ENV.use_cython else count)
+        assert f'{need / 1e9:.3g} GB' in text and '0.001 GB' in text
+        assert 'now it is 0.02' in text
+        advised = float(re.search(r': ([\d.]+) would fit', text).group(1))
+        assert render(advised) == arrays
+        with pytest.raises(MemoryError):
+            render(advised / 1.4)       # no larger than it has to be
+
+
+def test_half_of_the_free_memory_is_left_alone(monkeypatch):
+    from types import SimpleNamespace
+    from voxelcad import voxel_model
+    monkeypatch.setattr(ENV, 'use_cython', True)
+    grid = VoxelGrid((0, 1), (0, 1), (0, 1), voxel_size=0.01)   # 125000 bytes
+    for free, volumes, fits in ((1e6, 1, True), (255e3, 1, True),
+                                (245e3, 1, False), (1e6, 4, True),
+                                (1e6, 5, False)):
+        monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+                            lambda: SimpleNamespace(available=free))
+        if fits:
+            voxel_model._check_fits(grid, volumes)
+        else:
+            with pytest.raises(MemoryError, match='1,000,000 voxels'):
+                voxel_model._check_fits(grid, volumes)
