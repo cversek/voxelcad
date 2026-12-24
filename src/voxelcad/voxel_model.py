@@ -9,6 +9,7 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
+from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -368,7 +369,9 @@ class VoxelModel:
                 Uses quadric error metric decimation (single pass).
             mc_stride: Subsample factor for SDF computation. stride=2
                 computes distance transform at half resolution (8x fewer
-                voxels). Safe when geometry bandwidth < 0.5/stride.
+                voxels). A wall needs about 2 * mc_stride voxels to come out
+                whole; a ThinWallWarning tells when part of the solid is
+                missing from the mesh.
             method: 'auto', 'cdt', or 'fast_smooth'.
 
         Returns:
@@ -410,6 +413,8 @@ class VoxelModel:
         # fast_smooth with fused kernel produces pv_surf directly.
         # All other paths produce 'scalar_field' for marching cubes below.
         _fused_mesh_done = False
+        # Loss check: an offset surface (isovalue != 0) is meant to differ
+        stats = {} if isovalue == 0.0 else None
         if method == 'fast_smooth':
             # Try fully fused path (streaming, no intermediate SDF volume)
             from voxelcad._kernels import fused_mesh_export as _fused_me
@@ -427,7 +432,7 @@ class VoxelModel:
                     self.voxel_data, rx, ry, rz, kern['int8'],
                     vsv[0], vsv[1], vsv[2],
                     stride=mc_stride, isovalue=isovalue,
-                    ox=ox, oy=oy, oz=oz)
+                    ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
@@ -489,7 +494,7 @@ class VoxelModel:
                     vsv[0], vsv[1], vsv[2],
                     stride=mc_stride, isovalue=isovalue,
                     sdf_input=_sdf_int8,
-                    ox=ox, oy=oy, oz=oz)
+                    ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...CDT + fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
@@ -592,6 +597,9 @@ class VoxelModel:
             # Every branch above drops the border at stride 1, keeps it above
             ox, oy, oz = self._sample_origin(
                 mc_stride, pad=0 if mc_stride == 1 else 1)
+            if stats is not None:
+                stats.update(field_stats(
+                    self._unpack_volume(), scalar_field, mc_stride))
             _t0 = time.time()
             from voxelcad._kernels import sweep_mc_mesh as _cython_mc
             if _cython_mc is not None:
@@ -628,6 +636,11 @@ class VoxelModel:
                 del ugrid
             LOGGER.info(f"\t...MC completed in {time.time()-_t0:.1f} s "
                         f"({pv_surf.n_cells} tris)")
+            if stats is not None:
+                stats['volume'] = 0.0 if pv_surf.n_cells == 0 else mesh_volume(
+                    pv_surf.points, pv_surf.faces.reshape(-1, 4)[:, 1:])
+        if stats is not None:
+            warn_if_lost(stats, self.grid, mc_stride)
         if only_largest_component and pv_surf.n_points > 0:
             _t0 = time.time()
             LOGGER.info(f"\textracting largest component "
@@ -862,15 +875,18 @@ class VoxelModel:
                         self.voxel_data, rx, ry, rz, mc_stride)
                 else:
                     LOGGER.info(f"\tfused STL export (no intermediate volumes)...")
+                stats = {} if isovalue == 0.0 else None
                 n_tris = _fused_stl(
                     self.voxel_data, rx, ry, rz, kern['int8'],
                     vsv[0], vsv[1], vsv[2], filename,
                     stride=mc_stride, isovalue=isovalue,
                     compute_normals=int(compute_normals),
                     sdf_input=_sdf_arg,
-                    ox=ox, oy=oy, oz=oz)
+                    ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
+                if stats is not None:
+                    warn_if_lost(stats, self.grid, mc_stride)
             else:
                 if _fused_stl is None:
                     LOGGER.warning(

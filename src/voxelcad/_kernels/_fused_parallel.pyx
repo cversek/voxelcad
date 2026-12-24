@@ -42,6 +42,29 @@ cdef extern from "pthread.h" nogil:
     int pthread_create(pthread_t *, void *, void *(*)(void *), void *)
     int pthread_join(pthread_t, void **)
 
+# State of the loss check, see _loss_push()
+ctypedef struct loss_t:
+    const unsigned char *src
+    long long rx
+    long long ry
+    long long rz
+    int stride
+    int px
+    int py
+    int nb                  # bytes in a bit row of rx voxels
+    float isovalue
+    unsigned char *masks    # 4 slices x nb x py, a ring
+    unsigned char *reach    # nb x py
+    unsigned char *row      # nb, filled up to whole words
+    int q                   # padded index of the last slice taken
+    long long lost
+    # Lost voxels per block of 8 x 8 x 8 cells, for the blocks of this height
+    int bx                  # blocks along x
+    int by
+    long long *block
+    long long worst         # the fullest block so far, and where it is
+    int worst_at[3]
+
 # MC layer-processing arguments struct (OPT 10: enables pthread extraction)
 ctypedef struct mc_args_t:
     signed char *slice_a
@@ -88,6 +111,13 @@ ctypedef struct mc_args_t:
     int mesh_faces_cap
     int *id_layers[5]
     int id_jstride[5]
+    # Six times the enclosed volume, summed over the emitted triangles
+    double volume6
+    # Loss check, NULL when not asked for
+    loss_t *loss
+
+cdef extern from *:
+    unsigned long long __builtin_bswap64(unsigned long long) nogil
 
 np.import_array()
 
@@ -2069,6 +2099,215 @@ cdef inline int _lew_copy_3d(
     return n
 
 
+cdef inline double _tet6(const float *a, const float *b, const float *c,
+                         float ox, float oy, float oz) noexcept nogil:
+    """Six times the signed volume of the tetrahedron (o, a, b, c)."""
+    cdef double ax = a[0] - ox, ay = a[1] - oy, az = a[2] - oz
+    cdef double bx = b[0] - ox, by = b[1] - oy, bz = b[2] - oz
+    cdef double cx = c[0] - ox, cy = c[1] - oy, cz = c[2] - oz
+    return (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz)
+            + az * (bx * cy - by * cx))
+
+
+# ---------------------------------------------------------------------------
+# Loss check: filled voxels that the mesh does not reach
+# ---------------------------------------------------------------------------
+# Cell p of an axis is the stride voxels from sample p up to sample p + 1.  A
+# filled voxel is LOST when no sample from p - 1 to p + 2, on all three axes,
+# is inside the mesh: its own cell holds no mesh, and neither does any cell
+# next to it.  The one sample of slack is what smoothing takes off a corner.
+
+#
+# A solid loses a few such voxels all along a sharp edge, a wall loses many in
+# one place.  So they are also counted in blocks of 8 x 8 x 8 cells.
+#
+# The masks are bit rows along x, first voxel in the high bit like the packed
+# volume, so a whole word of voxels is checked at once.
+
+cdef inline int _popcount64(unsigned long long v) noexcept nogil:
+    v = v - ((v >> 1) & 0x5555555555555555ULL)
+    v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL)
+    v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL
+    return <int>((v * 0x0101010101010101ULL) >> 56)
+
+
+cdef inline unsigned long long _bits64(const unsigned char *src,
+                                       long long bit,
+                                       long long n_bytes) noexcept nogil:
+    """The 64 packed bits from position bit on; zeros past the last byte."""
+    cdef long long at = bit >> 3, m
+    cdef int shift = <int>(bit & 7)
+    cdef unsigned long long word = 0
+    if at + 9 <= n_bytes:
+        memcpy(&word, src + at, 8)
+        word = __builtin_bswap64(word)
+        if shift:
+            word = (word << shift) | (src[at + 8] >> (8 - shift))
+        return word
+    for m in range(8):
+        word = word << 8
+        if at + m < n_bytes:
+            word = word | src[at + m]
+    if shift:
+        word = word << shift
+        if at + 8 < n_bytes:
+            word = word | (src[at + 8] >> (8 - shift))
+    return word
+
+
+cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
+    """Take the next padded slice (NULL = empty) and count one cell layer.
+
+    Slice 0 is the empty border and is not pushed; its mask is zero.
+    """
+    cdef int i, j, m, b, first, last, p
+    cdef long long x0, x1, y, z, n_bytes
+    cdef long long *block
+    cdef unsigned char bits
+    cdef unsigned char *mask
+    cdef unsigned char *row
+    cdef const signed char *f
+    cdef unsigned long long word
+    cdef int py = a.py, nb = a.nb
+    cdef float iso = a.isovalue
+
+    a.q += 1
+    mask = a.masks + <long long>(a.q & 3) * nb * py
+    memset(mask, 0, <size_t>nb * py)
+    if field != NULL:
+        # mask[m, j] = byte m of the bit row of sample row j.  Padded sample i
+        # reaches cells i - 3 .. i, that is voxels (i - 3) * s .. (i + 1) * s.
+        for i in range(a.px):
+            x0 = max(<long long>(i - 3) * a.stride, 0)
+            x1 = min(<long long>(i + 1) * a.stride, a.rx)
+            if x0 >= x1:
+                continue
+            f = field + <long long>i * py
+            first = <int>(x0 >> 3)
+            last = <int>((x1 - 1) >> 3)
+            for m in range(first, last + 1):
+                bits = 0xFF
+                if m == first:
+                    bits = bits & (0xFF >> (x0 & 7))
+                if m == last:
+                    bits = bits & <unsigned char>(0xFF << (7 - ((x1 - 1) & 7)))
+                row = mask + <long long>m * py
+                for j in range(py):
+                    row[j] = row[j] | (bits if f[j] > iso else 0)
+
+    p = a.q - 3
+    if p < 0:
+        return
+    # Cell layer p is reached by slices p .. p + 3, cell row j by j .. j + 3
+    for m in range(nb):
+        row = a.reach + <long long>m * py
+        for j in range(py):
+            row[j] = (a.masks[<long long>m * py + j]
+                      | a.masks[<long long>(nb + m) * py + j]
+                      | a.masks[<long long>(2 * nb + m) * py + j]
+                      | a.masks[<long long>(3 * nb + m) * py + j])
+        # Looks ahead only, so it can run in place
+        for j in range(py - 3):
+            row[j] = row[j] | row[j + 1] | row[j + 2] | row[j + 3]
+        if py >= 3:
+            row[py - 3] = row[py - 3] | row[py - 2] | row[py - 1]
+
+    n_bytes = (a.rx * a.ry * a.rz + 7) >> 3
+    for j in range(py - 2):
+        # Bits past the end of the row (they are the next row) never count
+        for m in range(nb):
+            a.row[m] = a.reach[<long long>m * py + j]
+        if a.rx & 7:
+            a.row[nb - 1] = a.row[nb - 1] | <unsigned char>(0xFF >> (a.rx & 7))
+        block = a.block + <long long>(j >> 3) * a.bx
+        for z in range(<long long>p * a.stride,
+                       min(<long long>(p + 1) * a.stride, a.rz)):
+            for y in range(<long long>j * a.stride,
+                           min(<long long>(j + 1) * a.stride, a.ry)):
+                for m in range(0, nb, 8):
+                    memcpy(&word, a.row + m, 8)
+                    word = ~__builtin_bswap64(word)
+                    if word:
+                        word = word & _bits64(
+                            a.src, a.rx * (y + a.ry * z) + 8 * m, n_bytes)
+                        if word:
+                            a.lost += _popcount64(word)
+                            # 8 cells are 8 * stride voxels: stride bytes
+                            for b in range(8):
+                                block[(m + b) // a.stride] += _popcount64(
+                                    (word >> (56 - 8 * b)) & 0xFF)
+                                if m + b + 1 == nb:
+                                    break
+
+    # The top of a layer of blocks, or of the grid
+    if (p & 7) == 7 or <long long>(p + 1) * a.stride >= a.rz:
+        for m in range(a.bx * a.by):
+            if a.block[m] > a.worst:
+                a.worst = a.block[m]
+                a.worst_at[0] = m % a.bx
+                a.worst_at[1] = m // a.bx
+                a.worst_at[2] = p >> 3
+            a.block[m] = 0
+
+
+cdef long long _count_filled(const unsigned char *src, long long n_bits,
+                             int n_threads) noexcept nogil:
+    """Count the filled voxels; bits past the last voxel are not looked at."""
+    cdef long long filled = 0, m, words = n_bits >> 6, bit
+    cdef unsigned long long word
+    for m in prange(words, num_threads=n_threads, schedule='static'):
+        filled += _popcount64((<const unsigned long long*>src)[m])
+    for bit in range(words << 6, n_bits):
+        filled += (src[bit >> 3] >> (7 - (bit & 7))) & 1
+    return filled
+
+
+cdef class _LossCount:
+    """Owns the buffers of one loss check and reports its result."""
+    cdef loss_t c
+    cdef unsigned char[::1] masks, reach, row
+    cdef long long[::1] block
+    cdef const unsigned char[::1] packed
+
+    def __init__(self, const unsigned char[::1] packed, long long rx,
+                 long long ry, long long rz, int stride, float isovalue):
+        cdef int nb = <int>((rx + 7) >> 3)
+        self.packed = packed
+        self.c.src = &packed[0]
+        self.c.rx, self.c.ry, self.c.rz = rx, ry, rz
+        self.c.stride = stride
+        self.c.isovalue = isovalue
+        self.c.px = <int>((rx + stride - 1) // stride) + 2
+        self.c.py = <int>((ry + stride - 1) // stride) + 2
+        self.c.nb = nb
+        self.c.q = 0
+        self.c.lost = 0
+        self.c.bx = (nb - 1) // stride + 1
+        self.c.by = ((self.c.py - 3) >> 3) + 1
+        self.block = np.zeros(self.c.bx * self.c.by, dtype=np.int64)
+        self.c.block = &self.block[0]
+        self.c.worst = 0
+        self.c.worst_at = [0, 0, 0]
+        self.masks = np.zeros(4 * <size_t>nb * self.c.py, dtype=np.uint8)
+        self.reach = np.zeros(<size_t>nb * self.c.py, dtype=np.uint8)
+        # Whole words; the bytes past the row stay "reached"
+        self.row = np.full((nb + 7) // 8 * 8, 0xFF, dtype=np.uint8)
+        self.c.masks = &self.masks[0]
+        self.c.reach = &self.reach[0]
+        self.c.row = &self.row[0]
+
+    def report(self, stats, double volume6, int n_threads):
+        """Close the last cell layer and fill the caller's dict."""
+        _loss_push(&self.c, NULL)
+        stats['volume'] = volume6 / 6.0
+        stats['filled_voxels'] = _count_filled(
+            self.c.src, self.c.rx * self.c.ry * self.c.rz, n_threads)
+        stats['lost_voxels'] = self.c.lost
+        stats['lost_in_block'] = self.c.worst
+        stats['block'] = (self.c.worst_at[0], self.c.worst_at[1],
+                          self.c.worst_at[2])
+
+
 cdef void* _mc_thread_func(void *arg) noexcept nogil:
     cdef mc_args_t *a = <mc_args_t*>arg
     while True:
@@ -2081,6 +2320,8 @@ cdef void* _mc_thread_func(void *arg) noexcept nogil:
         a.mc_go = 0
         pthread_mutex_unlock(&a.mutex)
         _mc_process_layer(a)
+        if a.loss != NULL:
+            _loss_push(a.loss, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -2264,6 +2505,10 @@ cdef void _mc_process_layer(mc_args_t *a) noexcept nogil:
                 fptr[9] = vert_coords[ei2][0]
                 fptr[10] = vert_coords[ei2][1]
                 fptr[11] = vert_coords[ei2][2]
+                if a.loss != NULL:
+                    a.volume6 += _tet6(
+                        vert_coords[ei0], vert_coords[ei1], vert_coords[ei2],
+                        mc_ox, mc_oy, mc_oz)
                 up = <unsigned short*>(&a.stl_buf[buf_off + 48])
                 up[0] = 0
                 a.buf_count += 1
@@ -2429,6 +2674,7 @@ def fused_stl_export(
     int compute_normals=0,
     const signed char[:, :, ::1] sdf_input=None,
     float ox=0.0, float oy=0.0, float oz=0.0,
+    stats=None,
 ):
     """Fully fused binary STL export: packed bits -> STL file on disk.
 
@@ -2459,6 +2705,11 @@ def fused_stl_export(
         ox, oy, oz: world coordinates of the grid origin (grid.xlim[0],
             ylim[0], zlim[0]); added to every written vertex so the STL
             is in world coordinates. Default 0 keeps grid-local output.
+        stats: optional dict, filled with what the mesh kept: 'volume' (of
+            the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
+            inside sample in their own or a neighbouring cell), and
+            'lost_in_block' and 'block', the most of those in one block of
+            8 x 8 x 8 cells and the index of that block.
 
     Returns:
         int: number of triangles written
@@ -2794,6 +3045,14 @@ def fused_stl_export(
     mc_args.mc_n_threads = mc_threads
     pthread_mutex_init(&mc_args.write_mutex, NULL)
 
+    # Loss check, only when asked for
+    mc_args.loss = NULL
+    mc_args.volume6 = 0.0
+    cdef _LossCount loss = None
+    if stats is not None:
+        loss = _LossCount(packed, rx, ry, rz, stride, isovalue)
+        mc_args.loss = &loss.c
+
     # --- OPT 10: Init pthread MC pipeline ---
     mc_args.mc_go = 0
     mc_args.mc_finished = 0
@@ -2979,6 +3238,9 @@ def fused_stl_export(
         pthread_cond_destroy(&mc_args.slice_ready)
         pthread_cond_destroy(&mc_args.mc_done)
 
+    if loss is not None:
+        loss.report(stats, mc_args.volume6, n_threads)
+
     # Flush remaining buffer
     if mc_args.buf_count > 0:
         fwrite(stl_buf, 1, mc_args.buf_count * 50, fp)
@@ -3120,6 +3382,12 @@ cdef void _mc_mesh_fused_assign_emit(mc_args_t *a) noexcept nogil:
                     a.mesh_faces[nf * 3] = edge_vids[edge_buf[t_idx]]
                     a.mesh_faces[nf * 3 + 1] = edge_vids[edge_buf[t_idx + 2]]
                     a.mesh_faces[nf * 3 + 2] = edge_vids[edge_buf[t_idx + 1]]
+                    if a.loss != NULL:
+                        a.volume6 += _tet6(
+                            &a.mesh_verts[a.mesh_faces[nf * 3] * 3],
+                            &a.mesh_verts[a.mesh_faces[nf * 3 + 1] * 3],
+                            &a.mesh_verts[a.mesh_faces[nf * 3 + 2] * 3],
+                            a.mc_ox, a.mc_oy, a.mc_oz)
                     nf += 1
                 t_idx += 3
 
@@ -3146,6 +3414,8 @@ cdef void* _mc_mesh_thread_func(void *arg) noexcept nogil:
         a.mc_go = 0
         pthread_mutex_unlock(&a.mutex)
         _mc_mesh_process_layer(a, a.k == 0)
+        if a.loss != NULL:
+            _loss_push(a.loss, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -3164,6 +3434,7 @@ def fused_mesh_export(
     int mc_threads=0,
     const signed char[:, :, ::1] sdf_input=None,
     float ox=0.0, float oy=0.0, float oz=0.0,
+    stats=None,
 ):
     """Fully fused mesh export: packed bits -> (vertices, faces) arrays.
 
@@ -3179,6 +3450,11 @@ def fused_mesh_export(
         stride: subsample factor (1 = full resolution, 2 = half)
         isovalue: isosurface level (typically 0.0)
         n_threads: OpenMP threads for convolution (0 = auto-detect)
+        stats: optional dict, filled with what the mesh kept: 'volume' (of
+            the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
+            inside sample in their own or a neighbouring cell), and
+            'lost_in_block' and 'block', the most of those in one block of
+            8 x 8 x 8 cells and the index of that block.
 
     Returns:
         tuple: (vertices float32[N,3], faces int32[M,3])
@@ -3453,6 +3729,14 @@ def fused_mesh_export(
     mc_args.mesh_verts_cap = est_tris
     mc_args.mesh_faces_cap = est_tris
     
+    # Loss check, only when asked for
+    mc_args.loss = NULL
+    mc_args.volume6 = 0.0
+    cdef _LossCount loss = None
+    if stats is not None:
+        loss = _LossCount(packed, rx, ry, rz, stride, isovalue)
+        mc_args.loss = &loss.c
+
     # --- Init pthread pipeline ---
     mc_args.mc_go = 0
     mc_args.mc_finished = 0
@@ -3630,6 +3914,9 @@ def fused_mesh_export(
         pthread_cond_destroy(&mc_args.slice_ready)
         pthread_cond_destroy(&mc_args.mc_done)
     
+    if loss is not None:
+        loss.report(stats, mc_args.volume6, n_threads)
+
     nv_final = mc_args.mesh_n_verts
     nf_final = mc_args.mesh_n_faces
     verts_np.resize((nv_final, 3), refcheck=False)

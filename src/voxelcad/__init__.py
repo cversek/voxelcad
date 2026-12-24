@@ -10,5 +10,6 @@ from voxelcad.sphere import Sphere
 from voxelcad.cylinder import Cylinder
 from voxelcad.gyroid_cube import GyroidCube
 from voxelcad.voxel_model import union_all
+from voxelcad.mesh_check import ThinWallWarning
 
 import voxelcad.environment as ENV
