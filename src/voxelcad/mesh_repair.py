@@ -61,6 +61,7 @@ def closure_report(mesh, tolerance=None):
         - open_edges: edges with one triangle, the border of a hole;
         - nonmanifold_edges: edges with three triangles or more;
         - watertight: True if there are triangles and neither kind of edge.
+          Which way the triangles face is not looked at.
     """
     mesh, faces = _welded(mesh, tolerance)
     edges = np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]],
@@ -115,10 +116,11 @@ def _light_repair(mesh):
 
 def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
                          max_volume_change=0.02, **render_options):
-    """Closed mesh of a model with no more triangles than a budget allows.
+    """Closed mesh of a part with no more triangles than a budget allows.
 
     Args:
-        model: VoxelModel.
+        model: VoxelModel, or a finished mesh (PyVista PolyData), which is
+            left as it is.
         target_tris: The most triangles.
         max_mb: The largest binary STL file, in MB of 1000000 bytes, as print
             services and file managers count.  With target_tris, the tighter
@@ -127,8 +129,8 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
             is installed (pip install pymeshfix).
         max_volume_change: The largest change of the enclosed volume, as a
             share of the full mesh, that still counts as the same part.
-        render_options: For render_surface_mesh(), such as mc_stride or
-            only_largest_component.
+        render_options: For the render_surface_mesh() of a model, such as
+            mc_stride or only_largest_component.
 
     Returns:
         PyVista PolyData, watertight by `closure_report`.  Save it with
@@ -142,7 +144,15 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
         raise ValueError("target_reduction follows from the budget here; "
                          "leave it out")
     budget = _budget(target_tris, max_mb)
-    full = model.render_surface_mesh(**render_options)
+    if hasattr(model, 'render_surface_mesh'):
+        full = model.render_surface_mesh(**render_options)
+    elif render_options:
+        raise TypeError(f"A mesh is not rendered again: leave out "
+                        f"{', '.join(sorted(render_options))}")
+    else:
+        # From an STL file it has points of its own per triangle, and
+        # decimation would keep every edge as a border
+        full, _ = _welded(model)
     if full.n_cells == 0:
         raise BudgetError("The surface of this part is empty")
     report = closure_report(full)

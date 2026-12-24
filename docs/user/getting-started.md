@@ -110,8 +110,8 @@ mesh.save("part.stl")
 ```
 
 It raises `BudgetError` when no such mesh is found, and says what came out. Now and then decimation opens a few
-edges; `pip install pymeshfix` adds the tool that closes them. `closure_report` works on any PyVista
-mesh, also one read back from an STL file.
+edges; `pip install pymeshfix` adds the tool that closes them. Both functions work on any PyVista mesh too, also one
+read back from an STL file.
 
 ### CDT Distance Field
 
