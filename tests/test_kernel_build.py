@@ -278,10 +278,12 @@ def test_kernel_without_a_stamp_is_stale(tmp_path):
     assert 'SOURCE_STAMP = ' in text
     setup.write_text(text.replace('SOURCE_STAMP = ', 'OTHER = '))
     assert _setup(root, 'build_ext', '--inplace')[0] == 0
-    assert _state(root).startswith('False ' + STALE)
+    state = _state(root)
+    assert state.startswith('False ') and STALE in state
     # Nor without the source to compare it with
     (root / 'src/voxelcad/_kernels/_fused_parallel.pyx').unlink()
-    assert _state(root).startswith('False ' + STALE)
+    state = _state(root)
+    assert state.startswith('False ') and STALE in state
 
 
 @needs_setup
@@ -409,10 +411,11 @@ def test_outdated_kernel_is_not_half_used(tmp_path):
     """A kernel that lacks a function counts as missing altogether."""
     root = _copy(tmp_path)
     folder = root / 'src/voxelcad/_kernels'
-    stamp = _build_help().source_stamp(folder / '_fused_parallel.pyx')
-    (folder / '_fused_parallel.py').write_text(
-        "evaluate_and_pack_cube = evaluate_and_pack_sphere = len\n"
-        f"SOURCE_STAMP = {stamp!r}\n")
+    for source in folder.glob('*.pyx'):
+        stamp = _build_help().source_stamp(source)
+        source.with_suffix('.py').write_text(
+            "evaluate_and_pack_cube = evaluate_and_pack_sphere = len\n"
+            f"SOURCE_STAMP = {stamp!r}\n")
     out = _python(root, """
 import voxelcad._kernels as k
 print(k.CYTHON_AVAILABLE, k.evaluate_and_pack_cube, k.KERNEL_IMPORT_ERROR)

@@ -183,6 +183,9 @@ In one piece is not yet the right thickness: at the default stride a plate of 3 
 **`filter_first=True`** smooths all voxels and then keeps every `mc_stride`-th, so no wall falls between the samples:
 
 ```python
+from voxelcad import GyroidCube
+
+model = GyroidCube(10, lattice_param=0.3, thresh1=-0.3, thresh2=0.3, voxel_size=0.2)
 model.export("thin.stl", filter_first=True)
 ```
 
