@@ -28,7 +28,8 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
     order : int
         Butterworth filter order (2, 4, 8, etc.).
     cutoff : float
-        Cutoff frequency in cycles/voxel (0 < cutoff < 0.5).
+        Cutoff frequency in cycles/voxel, up to 0.5. 0 is no filter: a single
+        weight.
     radius : int
         Half-width of the output kernel. The full kernel shape is
         (2*radius+1)^3. Must be large enough to capture the impulse
@@ -63,8 +64,13 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
     freq_mag = np.sqrt(FX**2 + FY**2 + FZ**2)
     del FX, FY, FZ
     exponent = 2 * order
-    H = (1.0 / (1.0 + (freq_mag / cutoff) ** exponent)).astype(np.float32)
-    D *= H
+    if cutoff > 0:
+        H = 1.0 / (1.0 + (freq_mag / cutoff) ** exponent)
+    elif cutoff == 0:
+        H = np.ones_like(freq_mag)
+    else:
+        raise ValueError(f"cutoff must not be negative, got {cutoff}")
+    D *= H.astype(np.float32)
     impulse_response = irfftn(D, s=(n, n, n)).astype(np.float32)
     del D, H
 

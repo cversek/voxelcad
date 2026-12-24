@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- What gave a wrong part without a word is refused now, with the reason: an
+  array that does not fit its grid, or that is not boolean, for `VoxelModel`;
+  an `isovalue` of nan, a `target_reduction` that is not a share (75 wrote an
+  empty file), an `mc_stride` below 1, and options that `export()` does not
+  have.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
   It is smaller than the requested size when the extent is not a whole number
   of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
@@ -35,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
+  as 80.
+- Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
+  where it reaches the end of its grid.
 - An STL file written by way of a mesh holds its triangles as they are. PyVista
   turned whole patches over next to an edge with four triangles, and a part of
   138 mm^3 was read back as 93.
