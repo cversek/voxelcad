@@ -40,7 +40,7 @@ The notebook [ice_cream_cone_demo.ipynb](examples/ice_cream_cone_demo.ipynb) goe
 | [Shapes](docs/user/geometry-catalog.md) | Sphere, box, cylinder, cone, three kinds of gyroid lattice, text; any [closed mesh](docs/user/importing.md) from STL, PLY, OBJ or 3MF |
 | [Booleans](docs/user/boolean-operations.md) | `\|` union, `&` intersection, `-` difference, `^` exclusive or, `~` the rest of the box |
 | [Transforms](docs/user/transforms.md) | Move, turn, scale. Shapes are evaluated in their final place, so nothing gets coarser |
-| [Export](docs/user/exporting.md) | Smooth, closed meshes as STL or 3MF, with warnings for most thin walls and gaps that get lost |
+| [Export](docs/user/exporting.md) | Smooth, closed meshes as STL or 3MF; [flat faces and sharp edges](docs/user/exporting.md#exact-faces) with `exact=True`; warnings for most thin walls and gaps that get lost |
 | [Finishing](docs/user/finishing.md) | Fewer triangles down to a file size, surface texture |
 | [Manufacturing checks](docs/user/manufacturing-checks.md) | Wall thickness, plaster flow, pore sizes, a print service's rules |
 
