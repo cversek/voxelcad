@@ -182,6 +182,8 @@ No warning does not mean that every detail is there. On a big solid the check do
 - a single lost post one voxel thick;
 - narrow slots and engraved lines that fill up: only missing solid is counted.
 
+`render_surface_mesh()` samples every voxel by default (`mc_stride=1`), and `export()` every second one. With `target_reduction` that matters: for a gyroid of 400 voxels a side the first took 54 s and 4 GB, the second 10 s and 1.1 GB. Pass `mc_stride=2` to both.
+
 For an offset surface (`isovalue` not 0) the part before the offset is checked, not the moved surface.
 
 ### CDT Distance Field

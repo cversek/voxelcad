@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `export()` honours `target_reduction`. It was ignored for the default export,
+  which wrote the full mesh. A call that passes it now takes about ten times as
+  long, since the mesh is made and reduced in memory.
 - `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
   as 80.
 - Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
