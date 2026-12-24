@@ -174,6 +174,7 @@ model.export("output.stl",
     lowpass_order=4,      # Butterworth filter order
     filter_first=True,    # smooth all voxels, then sample (thin walls)
     compute_normals=True, # include face normals in STL (default)
+    exact=False,          # True: flat faces, sharp edges, round rims
 )
 ```
 
@@ -244,6 +245,35 @@ No warning does not mean that every detail is there. On a big solid the checks d
 For an offset surface (`isovalue` not 0) the part before the offset is checked, not the moved surface.
 
 This warning is about walls the mesh lost. Whether a wall is thick enough to be made is another question: see [Manufacturing Checks](manufacturing-checks.md).
+
+### Flat Faces and Sharp Edges
+
+```python
+from voxelcad import Cube, Cylinder
+
+plate = Cube([40, 30, 6], voxel_size=0.5) - Cylinder(20, r=4, center=True, voxel_size=0.5).translate([20, 15, 3])
+plate.export("plate.stl", exact=True)
+```
+
+A mesh made from voxels has round edges and faces that are a little uneven. `exact=True` makes the same mesh, and then moves it onto the shapes the part is made of. Faces come out flat, edges sharp and rims round:
+
+![Four parts as before, with exact=True, and with exact=True at 1500 triangles](../pr_images/exact_shapes.png)
+
+The picture has voxels of 0.5 mm, on parts of about 22 mm. The distance from the true surface to the mesh, in voxels, at `mc_stride=2` and three random placements each (p95: for 95 % of the surface it is less):
+
+| | default, p95 | `exact=True`, p95 | default, largest | `exact=True`, largest |
+|---|---|---|---|---|
+| Box, 40 x 30 x 24 voxels | 0.51 | 0.00 | 1.4 | 0.00 |
+| Tube, 36 voxels wide | 0.41 | 0.05 | 1.2 | 0.10 |
+| Bracket with two holes | 0.61 | 0.03 | 1.6 | 0.42 |
+| Gyroid, walls of 4 voxels | 0.75 | 0.10 | 2.7 | 0.91 |
+
+- **Works with** all primitives, the gyroids, every transform and boolean, `target_reduction`, `only_largest_component`, 3MF, every `mc_stride` and `method`. `target_reduction` gets much further, for a flat face needs few triangles: the box is still right with 14 of its 5500.
+- **Only shapes have an exact surface.** What came from an array or `from_mesh()` keeps its mesh, the rest of the part is still exact. If nothing in the part is a shape, it raises a `ValueError`. So does `isovalue`, which moves the surface off the shapes.
+- **It brings nothing back.** A wall, slot or hole that the voxels lost stays lost, and is warned about as before.
+- **Closed as before.** Where the shapes are finer than the samples, such as a wall of one voxel between two holes, the mesh keeps the place it had. There an edge can show a nick; a smaller `mc_stride` or `voxel_size` helps.
+- Round faces are still made of flat triangles, about `mc_stride` voxels long. The tip of a cone stays blunt by a voxel or so.
+- It takes 11 to 17 s and 1.3 to 1.6 GB for a million triangles, and up to 10 s for a small part whose detail is as fine as its samples. It runs on one core.
 
 ### CDT Distance Field
 

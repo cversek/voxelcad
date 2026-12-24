@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a
   finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or
   several. It moves points and adds no triangle, so a closed mesh stays closed.
+- `export(..., exact=True)` and `render_surface_mesh(exact=True)` move the mesh
+  onto the shapes the part is made of: flat faces come out flat, edges sharp
+  and rims round. It works for all primitives, transforms and booleans, and the
+  mesh is as closed as without. Arrays and imported meshes in a part keep their
+  mesh. Off by default.
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
   being closed, and `watertight_to_budget()` gives a closed mesh of a part under
   a number of triangles or a file size.
