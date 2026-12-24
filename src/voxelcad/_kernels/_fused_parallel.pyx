@@ -1230,12 +1230,95 @@ def compute_sdf_cdt(
 # Fused scale + convolve (replaces CDT + convolve for scaled smoothing path)
 # ---------------------------------------------------------------------------
 
+#: Widest filter along x that _filter_plane takes: its table has 2**width rows
+cdef int _FILTER_WIDTH_MAX = 12
+
+
+cdef inline unsigned short _row_window(
+    const unsigned char *src, long long row, long long rx,
+    long long x, int width, long long n_bytes,
+) noexcept nogil:
+    """Voxels x .. x + width - 1 of a row, the first in the highest bit.
+
+    row is the bit position of the row's voxel 0.  Voxels past either end of
+    the row are empty; in the packed volume they would be another row's.
+    """
+    cdef long long first = max(x, 0)
+    cdef long long last = min(x + width, rx)
+    if first >= last:
+        return 0
+    return <unsigned short>(
+        (_bits64(src, row + first, n_bytes) >> (64 - (last - first)))
+        << (x + width - last))
+
+
+cdef void _filter_plane(
+    const unsigned char *src,
+    long long rx, long long ry, long long rz,
+    const int *table, int kx, int ky, int kz,
+    int stride, int i, int sy, int sz, int full,
+    unsigned short *seen, signed char *out,
+) noexcept nogil:
+    """Smooth every stride-th voxel of one x plane, looking at every voxel.
+
+    The voxels a sample sees along x are one number, and table holds what
+    each such number adds to the sum, for each row of the filter.  Samples
+    that share rows share those numbers, so they are read once per plane.
+
+    Args:
+        table: ky * kz blocks of 2**kx sums.
+        i: which sample along x.
+        full: the sum that becomes 127, or 0 to cut the sums off at int8.
+            With the sizes of all weights added up, no sum is cut off.
+        seen: room for (ry + ky - 1) * (rz + kz - 1) numbers, whose border
+            of ky // 2 and kz // 2 is zero, for empty.
+        out: sample (i, 0, 0) of the padded field, rows of sz + 2.
+    """
+    cdef long long n_bytes = (rx * ry * rz + 7) >> 3
+    cdef long long wide = rz + kz - 1
+    cdef long long x = <long long>i * stride - kx // 2
+    cdef long long y, z
+    cdef int j, k, dj, dk, acc
+    cdef int block = 1 << kx
+    cdef unsigned short *corner
+    cdef unsigned short *line
+    cdef const int *t
+
+    for z in range(rz):
+        for y in range(ry):
+            seen[(y + ky // 2) * wide + z + kz // 2] = _row_window(
+                src, rx * (y + ry * z), rx, x, kx, n_bytes)
+    for j in range(sy):
+        for k in range(sz):
+            corner = seen + <long long>j * stride * wide + <long long>k * stride
+            t = table
+            acc = 0
+            for dj in range(ky):
+                line = corner + dj * wide
+                for dk in range(kz):
+                    acc += t[line[dk]]
+                    t += block
+            if full:
+                # Rounded, but never to 0: a surface through a sample can
+                # come out open there
+                if acc > 0:
+                    acc = max((acc * 254 + full) // (2 * full), 1)
+                else:
+                    acc = -max((-acc * 254 + full) // (2 * full), 1)
+            if acc > 127:
+                acc = 127
+            elif acc < -128:
+                acc = -128
+            out[<long long>j * (sz + 2) + k] = <signed char>acc
+
+
 def fused_scale_convolve(
     const unsigned char[::1] packed,
     long long rx, long long ry, long long rz,
     const signed char[:, :, ::1] kernel,
     int stride=1,
     int n_threads=0,
+    bint filter_first=False,
 ):
     """Fused unpack-scale-convolve: packed bits -> smoothed int8 field.
 
@@ -1259,11 +1342,18 @@ def fused_scale_convolve(
         kernel: int8 quantized Butterworth kernel, shape (2r+1, 2r+1, 2r+1)
         stride: subsample factor (1 = full resolution, 2 = half, etc.)
         n_threads: OpenMP threads (0 = auto-detect)
+        filter_first: False: take every stride-th voxel, and smooth those.
+            True: smooth all voxels, and keep every stride-th result. The
+            weights then belong to neighbouring voxels, so nothing thin falls
+            between two samples. The sums are scaled to fit and not cut off:
+            next to a thin wall the filter overshoots, and the surface would
+            move without that. No value is 0.
 
     Returns:
         np.ndarray[int8]: smoothed field, C-contiguous.
             Shape (sx+2, sy+2, sz+2) where s* = ceil(r*/stride).
-            1-voxel padding on each side (padding = -128, saturated empty).
+            1-voxel padding on each side (padding = -128, saturated empty;
+            with filter_first what an empty volume gives).
             Positive inside, negative outside. Zero-crossing at surface.
     """
     # Strided output dimensions (same as compute_sdf_cdt)
@@ -1301,6 +1391,36 @@ def fused_scale_convolve(
 
     if n_threads <= 0:
         n_threads = _get_optimal_threads(px)
+
+    # Without a stride the two orders are the same, and this way is faster
+    cdef int[:, :, ::1] table
+    cdef unsigned short[:, ::1] seen
+    cdef int full = 0
+    if filter_first:
+        if kx > _FILTER_WIDTH_MAX:
+            raise ValueError(f"filter_first takes a filter of "
+                             f"{_FILTER_WIDTH_MAX} voxels or less along x, "
+                             f"not {kx}")
+        total = int(np.asarray(kernel).sum(dtype=np.int64))
+        if total <= 0:
+            raise ValueError("The weights of a smoothing filter add up to "
+                             f"more than 0, not to {total}")
+        full = int(np.abs(np.asarray(kernel, dtype=np.int64)).sum())
+        out_arr[...] = -max((total * 254 + full) // (2 * full), 1)
+    if (filter_first or stride == 1) and kx <= _FILTER_WIDTH_MAX:
+        # What each pattern of filled and empty voxels along x adds up to
+        filled = (np.arange(1 << kx)[:, None] >> np.arange(kx - 1, -1, -1)) & 1
+        table = np.ascontiguousarray(np.einsum(
+            'xyz,px->yzp', np.asarray(kernel, dtype=np.int32),
+            (2 * filled - 1).astype(np.int32)), dtype=np.int32)
+        seen = np.zeros((n_threads, (ry + ky - 1) * (rz + kz - 1)),
+                        dtype=np.uint16)
+        with nogil:
+            for i in prange(sx, num_threads=n_threads, schedule='static'):
+                _filter_plane(src, rx, ry, rz, &table[0, 0, 0], kx, ky, kz,
+                              str, i, sy, sz, full, &seen[threadid(), 0],
+                              &out[i + 1, 1, 1])
+        return out_arr
 
     with nogil:
         # Iterate over padded output grid. Data voxels at [1..sx, 1..sy, 1..sz].
@@ -2752,10 +2872,16 @@ def fused_stl_export(
     # (CDT Precision Path) which needs state-of-the-art ambiguity resolution.
     cdef const signed char[:, ::1] ft = _lew_mod.fast_tiling
 
+    # Around the grid: the empty value of a field that is smoothed already
+    # (a filter of one weight), saturated otherwise
+    cdef signed char empty = _FIELD_EMPTY
+    if sdf_input is not None and kx * ky * kz_dim == 1:
+        empty = sdf_input[0, 0, 0]
+
     # Two Z-slices of convolved output (int8)
-    slice_a_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
-    slice_b_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
-    slice_c_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_a_np = np.full((px, py), empty, dtype=np.int8)
+    slice_b_np = np.full((px, py), empty, dtype=np.int8)
+    slice_c_np = np.full((px, py), empty, dtype=np.int8)
     cdef signed char[:, ::1] slice_a = slice_a_np
     cdef signed char[:, ::1] slice_b = slice_b_np
     cdef signed char[:, ::1] slice_c = slice_c_np
@@ -2901,7 +3027,7 @@ def fused_stl_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = _FIELD_EMPTY
+                        slice_b[pi, pj] = empty
                         band_b[pi, pj] = 0
                     else:
                         slice_b[pi, pj] = _conv_at_sdf(
@@ -2946,7 +3072,7 @@ def fused_stl_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = _FIELD_EMPTY
+                        slice_b[pi, pj] = empty
                     else:
                         # OPT 13: 6-point axis probe — detect surface band
                         center_sx = ((pi - 1) + krx) * str_val
@@ -3081,7 +3207,7 @@ def fused_stl_export(
         # Conv next slice into slice_c while MC runs (overlap)
         if k + 2 < pz:
             if k + 2 >= pz - 1:
-                slice_c_np[:] = _FIELD_EMPTY
+                slice_c_np[:] = empty
                 slice_c = slice_c_np
                 band_c_np[:] = 0  # OPT 15: boundary slice has no surface
                 band_c = band_c_np
@@ -3093,7 +3219,7 @@ def fused_stl_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = _FIELD_EMPTY
+                                slice_c[pi, pj] = empty
                                 band_c[pi, pj] = 0
                             else:
                                 slice_c[pi, pj] = _conv_at_sdf(
@@ -3130,7 +3256,7 @@ def fused_stl_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = _FIELD_EMPTY
+                                slice_c[pi, pj] = empty
                             else:
                                 # OPT 13: 6-point axis probe
                                 center_sx = ((pi - 1) + krx) * str_val
@@ -3487,10 +3613,16 @@ def fused_mesh_export(
     # Fast tiling table
     cdef const signed char[:, ::1] ft = _lew_mod.fast_tiling
 
+    # Around the grid: the empty value of a field that is smoothed already
+    # (a filter of one weight), saturated otherwise
+    cdef signed char empty = _FIELD_EMPTY
+    if sdf_input is not None and kx * ky * kz_dim == 1:
+        empty = sdf_input[0, 0, 0]
+
     # --- Conv slices + band masks ---
-    slice_a_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
-    slice_b_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
-    slice_c_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_a_np = np.full((px, py), empty, dtype=np.int8)
+    slice_b_np = np.full((px, py), empty, dtype=np.int8)
+    slice_c_np = np.full((px, py), empty, dtype=np.int8)
     cdef signed char[:, ::1] slice_a = slice_a_np
     cdef signed char[:, ::1] slice_b = slice_b_np
     cdef signed char[:, ::1] slice_c = slice_c_np
@@ -3606,7 +3738,7 @@ def fused_mesh_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = _FIELD_EMPTY
+                        slice_b[pi, pj] = empty
                         band_b[pi, pj] = 0
                     else:
                         slice_b[pi, pj] = _conv_at_sdf(
@@ -3646,7 +3778,7 @@ def fused_mesh_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = _FIELD_EMPTY
+                        slice_b[pi, pj] = empty
                     else:
                         # OPT 13: 6-point axis probe
                         center_sx = ((pi - 1) + krx) * str_val
@@ -3765,7 +3897,7 @@ def fused_mesh_export(
         # --- Advance: compute next conv slice into slice_c ---
         if k + 2 < pz:
             if k + 2 >= pz - 1:
-                slice_c_np[:] = _FIELD_EMPTY
+                slice_c_np[:] = empty
                 slice_c = slice_c_np
                 band_c_np[:] = 0
                 band_c = band_c_np
@@ -3777,7 +3909,7 @@ def fused_mesh_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = _FIELD_EMPTY
+                                slice_c[pi, pj] = empty
                                 band_c[pi, pj] = 0
                             else:
                                 slice_c[pi, pj] = _conv_at_sdf(
@@ -3814,7 +3946,7 @@ def fused_mesh_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = _FIELD_EMPTY
+                                slice_c[pi, pj] = empty
                             else:
                                 center_sx = ((pi - 1) + krx) * str_val
                                 center_sy = ((pj - 1) + kry) * str_val

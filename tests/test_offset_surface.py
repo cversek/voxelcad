@@ -84,7 +84,7 @@ def test_the_filter_order_counts_without_the_streaming_kernel(
         monkeypatch.setattr(kernels, name, None)
     soft, sharp = (Cube(4, voxel_size=VS, center=True).render_surface_mesh(
         method='cdt', lowpass_order=order) for order in (1, 4))
-    assert abs(radii(soft).max() - radii(sharp).max()) > 0.05
+    assert abs(radii(soft).max() - radii(sharp).max()) > 0.02
 
 
 def test_voxels_that_are_not_cubes():

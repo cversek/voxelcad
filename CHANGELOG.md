@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
   connected regions need scipy (the `viz` extra).
+- `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
+  being closed, and `watertight_to_budget()` gives a closed mesh of a part under
+  a number of triangles or a file size.
+- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a
+  mesh: a closed one stays closed and keeps its pieces, cavities and holes.
+  VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
+  used without the compiled kernel. A warning tells when `target_reduction` was
+  too much for a part.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
@@ -26,6 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
 
+- `export()` and `render_surface_mesh()` take `filter_first=True`: smooth all
+  voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
+  At the default stride a flat wall of 3 voxels then keeps 91 % of its volume at
+  worst, against 26 %, and the export takes no longer. Off by default.
+- `export("part.3mf")` writes a 3MF file, with the options of STL. It carries
+  its unit, millimetres, and its triangles share their points.
+  `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
+  when that is not closed.
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.
@@ -36,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PyVista and psutil it could not be imported, and without SciPy not export.
 - `python setup.py build_ext` fails when Cython or numpy is missing. It printed
   a warning and reported success.
+- What gave a wrong part without a word is refused now, with the reason: an
+  array that does not fit its grid, or that is not boolean, for `VoxelModel`;
+  an `isovalue` of nan, a `target_reduction` that is not a share (75 wrote an
+  empty file), an `mc_stride` below 1, and options that `export()` does not
+  have.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
   It is smaller than the requested size when the extent is not a whole number
   of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
@@ -50,6 +71,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A missing or broken kernel is reported with the reason and the build command.
   The import error was dropped, and the command named did not work for a copy
   installed by pip.
+- A kernel compiled from another version of the source is no longer used. After
+  a `git pull`, or a reinstall that could not compile, the old one stayed in
+  place, `kernel_status()` called it fine, and an export could end in a
+  TypeError. The build now puts a hash of the source into each kernel, and the
+  import compares it. The import warning, `kernel_status()` and the export
+  error name the kernel and the command that rebuilds it. Kernels built before
+  this change count as outdated: build once more.
+- In an environment without pip (`uv venv`) the advised build command uses uv.
+- Docs: the mold example used `block & ~part`, which keeps only the box around
+  the part; the README examples raised a TypeError and a thin-wall warning; and
+  snippets lacked imports or used an undefined `model`.
+- `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
+  as 80.
+- Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
+  where it reaches the end of its grid.
+- `only_largest_component=True` keeps the cavities of the largest piece. It
+  dropped them, and a hollow part came out solid. The largest is the one with
+  the most volume now, not the most triangles.
+- An STL file written by way of a mesh holds its triangles as they are. PyVista
+  turned whole patches over next to an edge with four triangles, and a part of
+  138 mm^3 was read back as 93.
 - `render_surface_mesh()` returned the mesh of the first call whatever the
   options of the next one, and `export()` did the same where it goes through
   that mesh (`only_largest_component=True`, or no fused kernels). A second call

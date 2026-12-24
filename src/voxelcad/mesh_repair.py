@@ -1,12 +1,13 @@
 """Tell whether a mesh is closed, and make a closed one under a size budget.
 
-`render_surface_mesh()` returns a closed surface.  What opens it is decimation,
-now and then: VTK leaves a loose triangle on an edge that has its two already,
-or leaves one out.  `decimate` here puts just those right.  What ruins a mesh is
-a repair tool: it drops what it can't sort out, and on a lattice that can be
-nearly all of the part.  So `watertight_to_budget` decimates once and last,
-hands a tool only what is still open then, and refuses a result that lost
-material.
+`render_surface_mesh()` returns a closed surface, and `decimate` here keeps it
+closed: the compiled kernel only takes steps that leave two triangles on every
+edge.  Most tools have no such check, VTK's among them, and open a lattice now
+and then.  What ruins a mesh for good is a repair tool afterwards: it drops what
+it can't sort out, and on a lattice that can be nearly all of the part.  So
+`watertight_to_budget` decimates once and last, hands a tool only what is open
+then, which without the kernel can happen, and refuses a result that lost
+material or a piece.
 
 Why it does not sample more coarsely instead: a mesh made with a larger
 mc_stride has fewer triangles and is closed too, but it is a worse part for the
@@ -18,9 +19,9 @@ import numpy as np
 #: A binary STL file: a header, then the triangles
 STL_HEADER_BYTES = 84
 STL_TRIANGLE_BYTES = 50
-#: Budgets tried, as shares of the one asked for.  Another count of triangles
-#: takes other steps, so a little less often comes out closed where the first
-#: try did not.
+#: Budgets tried, as shares of the one asked for, where VTK decimates.  Another
+#: count of triangles takes other steps, so a little less often comes out closed
+#: where the first try did not.
 TRIES = (1.0, 0.98, 0.95, 0.9)
 
 
@@ -81,33 +82,159 @@ def _missing_triangles(faces, n_points):
             and a < b and a < c]
 
 
+def _collapse():
+    """The compiled decimation, or None."""
+    import voxelcad.environment as ENV
+    from voxelcad import _kernels
+    return _kernels.collapse_edges if ENV.use_cython else None
+
+
 def decimate(mesh, reduction):
     """Remove a share of the triangles of a mesh, and leave it closed.
 
-    VTK's quadric decimation leaves about one textured mesh in seven, and one
-    plain mesh in thirty, open by a few edges.  Nearly always each place is a
-    single triangle too many or too few.  This one drops or adds just that.
+    With the compiled kernel a closed mesh stays closed, and keeps its pieces,
+    cavities and holes, whatever the reduction.  It is as close to the full mesh
+    as VTK's.  When no further triangle can go, more than asked for are left: a
+    piece keeps four, and a hole or a thin bridge its own few.
+
+    Without the kernel, and for a mesh that is open, VTK decimates.  Of 200
+    closed gyroid parts it opened 91, mostly by single triangles too many or
+    too few; what can be put right by dropping or adding just those is.
 
     Args:
         mesh: PyVista PolyData of triangles, closed.
-        reduction: The share to remove, 0 to 1.
+        reduction: The share to remove, from 0 to less than 1.
 
     Returns:
-        PyVista PolyData.  In the rare case that is left, `closure_report`
-        counts what is still open.
+        PyVista PolyData: points and triangles, without the data that came with
+        the mesh.
     """
+    if not 0 <= reduction < 1:
+        raise ValueError(f"The share of triangles to remove is from 0 to less "
+                         f"than 1, got {reduction}")
+    collapse = _collapse()
+    if collapse is not None and mesh.n_cells:
+        welded, faces = _welded(mesh)
+        _, uses = _edges(faces, welded.n_points)
+        if len(faces) and (uses == 2).all():
+            points, faces = collapse(welded.points, faces,
+                                     max(4, round(len(faces) * (1 - reduction))))
+            return _polydata(points.astype(mesh.points.dtype), faces)
+    return _decimate_vtk(mesh, reduction)
+
+
+def _polydata(points, faces):
+    import pyvista as pv
+    return pv.PolyData(points, np.column_stack(
+        [np.full(len(faces), 3), faces]))
+
+
+def _decimate_vtk(mesh, reduction):
     small = mesh.decimate(reduction)
     if closure_report(small)['watertight']:
         return small
-    import pyvista as pv
     welded, faces = _welded(small)
     kept = _without_loose_triangles(faces, welded.n_points)
     added = _missing_triangles(kept, welded.n_points)
     if len(kept) == len(faces) and not added:
         return small
     kept = np.vstack([kept, np.reshape(added, (-1, 3)).astype(kept.dtype)])
-    return pv.PolyData(welded.points, np.column_stack(
-        [np.full(len(kept), 3), kept])).clean()
+    return _polydata(welded.points, kept).clean()
+
+
+def n_pieces(mesh):
+    """How many closed surfaces a mesh has: its pieces and its cavities."""
+    welded, faces = _welded(mesh)
+    if len(faces) == 0:
+        return 0
+    return int(welded.connectivity()['RegionId'].max()) + 1
+
+
+def _winds_around(point, corners):
+    """How often triangles, (n, 3, 3) corners, close around a point: 1 or 0."""
+    a, b, c = np.moveaxis(corners - point, 1, 0)
+    la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
+    # The solid angle of each triangle (van Oosterom and Strackee, 1983)
+    size = np.einsum('ij,ij->i', a, np.cross(b, c))
+    base = (la * lb * lc + np.einsum('ij,ij->i', a, b) * lc
+            + np.einsum('ij,ij->i', b, c) * la
+            + np.einsum('ij,ij->i', c, a) * lb)
+    return round(float(np.arctan2(size, base).sum()) / (2 * np.pi))
+
+
+def largest_piece(mesh):
+    """The piece of a mesh that encloses the most volume, with its cavities.
+
+    They count in: a thin shell around a loose ball is the larger piece.
+
+    A cavity is a closed surface of its own, which faces inward.  It belongs to
+    the smallest solid around it: a hollow ball that lies loose in a larger one
+    goes, together with its own cavity.
+
+    Args:
+        mesh: PyVista PolyData, closed, its triangles facing outward.
+
+    Returns:
+        PyVista PolyData: the points and triangles that are kept.
+    """
+    welded, faces = _welded(mesh)
+    if len(faces) == 0:
+        return mesh
+    # The labels fit the points and triangles that come with them: VTK puts
+    # them in another order
+    welded = welded.connectivity()
+    region = np.asarray(welded.point_data['RegionId'])
+    if region.max() == 0:
+        return mesh
+    faces = welded.faces.reshape(-1, 4)[:, 1:]
+    region = region[faces[:, 0]]
+    order = np.argsort(region, kind='stable')
+    starts = np.flatnonzero(np.diff(region[order], prepend=-1))
+    corners = np.asarray(welded.points, dtype=np.float64)[faces[order]]
+    volume = np.add.reduceat(np.einsum(
+        'ij,ij->i', corners[:, 0] - corners[0, 0],
+        np.cross(corners[:, 1] - corners[0, 0], corners[:, 2] - corners[0, 0])),
+        starts) / 6
+    low = np.minimum.reduceat(corners.min(axis=1), starts)
+    high = np.maximum.reduceat(corners.max(axis=1), starts)
+    parts = np.split(np.arange(len(order)), starts[1:])
+    best = int(np.argmax(volume))
+    solids = np.flatnonzero(volume > 0)
+    solids = solids[np.argsort(volume[solids])]         # the smallest first
+    keep = [best]
+    for hole in np.flatnonzero(volume < 0):
+        around = solids[(low[solids] <= low[hole]).all(axis=1)
+                        & (high[solids] >= high[hole]).all(axis=1)]
+        point = corners[starts[hole], 0]
+        # The first one that is really around it, and not only its box
+        for solid in around:
+            if solid == best:
+                keep.append(int(hole))
+            if solid == best or _winds_around(point, corners[parts[solid]]):
+                break
+    kept = np.sort(np.concatenate([order[parts[i]] for i in keep]))
+    return _polydata(welded.points, faces[kept]).clean()
+
+
+def save_stl(mesh, filename):
+    """Write a mesh to a binary STL file, each triangle as it is.
+
+    PyVista's own save() works out which way the triangles face again, and
+    around an edge with three or four of them it turns whole patches over: a
+    part of 138 mm^3 was read back as 93.
+    """
+    corners = np.asarray(mesh.points, dtype='<f4')[
+        mesh.triangulate().faces.reshape(-1, 4)[:, 1:]]
+    normals = np.cross(corners[:, 1] - corners[:, 0],
+                       corners[:, 2] - corners[:, 0])
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    triangles = np.zeros(len(corners), dtype=[
+        ('normal', '<f4', 3), ('corners', '<f4', (3, 3)), ('unused', '<u2')])
+    triangles['normal'] = normals / np.where(length > 0, length, 1)
+    triangles['corners'] = corners
+    with open(filename, 'wb') as f:
+        f.write(b'VoxelCAD'.ljust(80) + np.uint32(len(corners)).tobytes())
+        f.write(triangles.tobytes())
 
 
 def closure_report(mesh, tolerance=None):
@@ -168,18 +295,17 @@ def _light_repair(mesh):
         import pymeshfix
     except ImportError:
         return None
-    import pyvista as pv
     mesh, faces = _welded(mesh)
+    # It keeps the largest piece only, unless told otherwise
     points, faces = pymeshfix.clean_from_arrays(
-        np.asarray(mesh.points, dtype='float64'), faces.astype('int32'))
-    if len(faces) == 0:
-        return None
-    return pv.PolyData(
-        points, np.column_stack([np.full(len(faces), 3), faces]))
+        np.asarray(mesh.points, dtype='float64'), faces.astype('int32'),
+        remove_smallest_components=False)
+    return _polydata(points, faces) if len(faces) else None
 
 
 def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
-                         max_volume_change=0.02, **render_options):
+                         max_volume_change=0.02, same_pieces=True,
+                         **render_options):
     """Closed mesh of a part with no more triangles than a budget allows.
 
     Args:
@@ -193,6 +319,8 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
             pymeshfix, if it is installed (pip install pymeshfix).
         max_volume_change: The largest change of the enclosed volume, as a
             share of the full mesh, that still counts as the same part.
+        same_pieces: Refuse a mesh that lost a piece or a cavity, or fell apart.
+            Small ones hardly change the volume.
         render_options: For the render_surface_mesh() of a model, such as
             mc_stride or only_largest_component.
 
@@ -201,8 +329,8 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
         `.save("part.stl")`.
 
     Raises:
-        BudgetError: No closed mesh that keeps the volume was found; the
-            message says what came out.
+        BudgetError: No closed mesh that keeps the volume and the pieces was
+            found; the message says what came out.
     """
     if 'target_reduction' in render_options:
         raise ValueError("target_reduction follows from the budget here; "
@@ -226,6 +354,7 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
     if full.n_cells <= budget:
         return full.copy()
     volume = full.volume
+    pieces = n_pieces(full) if same_pieces else None
 
     def fault(mesh):
         """Why this mesh won't do, or an empty string."""
@@ -238,6 +367,9 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
         if abs(change) > max_volume_change:
             return f"{100 * abs(change):.3g}% of the volume " + (
                 "gained" if change > 0 else "lost")
+        if same_pieces and n_pieces(mesh) != pieces:
+            return (f"{n_pieces(mesh)} pieces and cavities instead of "
+                    f"{pieces}")
         return ''
 
     first, torn, faults = None, True, []

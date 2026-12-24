@@ -75,6 +75,17 @@ model.export("output.stl")
 
 The exported STL can be loaded into any slicer for 3D printing.
 
+### 3MF
+
+```python
+model.export("output.3mf")
+```
+
+A 3MF file says that its numbers are millimetres, and its triangles share their points, so a slicer opens the part at
+the right size and has nothing to sew together. It takes the same options as STL and holds the same triangles in less
+than a third of the bytes, but writing takes about six times as long: 1.5 to 2.5 s per million triangles. All pieces of
+a part are one object, so they keep their places. A finished mesh goes to `voxelcad.mesh_3mf.save_3mf(mesh, "part.3mf")`.
+
 ### Export Methods
 
 VoxelCAD has two export paths:
@@ -98,7 +109,7 @@ edges come out round. Inward, a wall thinner than twice the distance goes, and s
 ### A Closed Mesh Under a Size Limit
 
 Print services cap the file size, and a repair tool run on a decimated lattice can drop most of the part.
-`watertight_to_budget` decimates once, last, and returns only a closed mesh that kept its volume:
+`watertight_to_budget` decimates once, last, and returns only a closed mesh that kept its volume and its pieces:
 
 ```python
 from voxelcad import GyroidCube
@@ -114,9 +125,11 @@ mesh.save("part.stl")
 It raises `BudgetError` when no such mesh is found, and says what came out. Both functions work on any PyVista mesh
 too, also one read back from an STL file.
 
-PyVista's own `mesh.decimate()` leaves some meshes open by a triangle too many or too few.
-`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, puts those right. For the rare
-rest, `pip install pymeshfix` adds a tool that `watertight_to_budget` tries last.
+PyVista's own `mesh.decimate()` opens some meshes, most of all lattices whose walls are hardly a sample thick.
+`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, cannot: a closed mesh stays
+closed and keeps its pieces, cavities and holes. So a part of many crumbs cannot get very small, and a warning tells
+when `target_reduction` asked for too much. Without the compiled kernel VTK decimates, and `pip install pymeshfix` adds
+a tool that `watertight_to_budget` tries on what comes out open.
 
 ### Surface Texture
 
