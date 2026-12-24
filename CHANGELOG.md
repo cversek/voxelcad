@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
   connected regions need scipy (`pip install scipy`).
+- `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a
+  finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or
+  several. It moves points and adds no triangle, so a closed mesh stays closed.
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
   being closed, and `watertight_to_budget()` gives a closed mesh of a part under
   a number of triangles or a file size.
