@@ -1,6 +1,7 @@
 *.stl
 *.png
 !docs/user/_images/**/*.png
+!docs/pr_images/*.png
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
