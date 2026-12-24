@@ -35,7 +35,7 @@ castable.export("castable.stl", mc_stride=1)
 
 # Can plaster with grains and films of 0.5 mm fill it?
 flow = plaster_flow_check(castable, envelope, None, plaster_dia=0.5)
-print(f"trapped: {flow['trapped_pct']:.1f}% of the void")
+print(f"trapped: {flow['trapped_pct']:.1f}% of the void, in pockets: {flow['blocked_pct']:.1f}%")
 pores = pore_stats(castable, envelope)
 print(f"pores: median {pores['median']:.1f} mm, largest {pores['max']:.1f} mm")
 ```
@@ -46,7 +46,7 @@ It prints:
 thickest wall 0.8 mm
 too thin: 19.6% of the solid, afterwards 0.0%
 largest piece: 100.0%
-trapped: 0.3% of the void
+trapped: 0.3% of the void, in pockets: 0.0%
 pores: median 2.2 mm, largest 2.3 mm
 ```
 
@@ -80,7 +80,14 @@ Check the last two together. In the example, `lattice_param=[0.25, 0.25, 0.5]` w
 
 ## Plaster Flow
 
-`plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less. `return_map=True` adds `trapped`, an array that shows where.
+`plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less.
+
+Two kinds of void are trapped, and only one of them spoils a casting:
+
+- **`blocked_pct`**: the ball has room there, but no way in. The plaster leaves such a pocket empty, and the metal fills it.
+- **`narrow_pct`**: the ball never fits, as in sharp corners and fine slots. Every lattice has some. A lot of it means that the pores are finer than the plaster.
+
+They add up to `trapped_pct`. So look for a `blocked_pct` of 0 first. `return_map=True` adds `trapped` and `blocked`, arrays that show where.
 
 ![Void that plaster reaches and void that it does not](../pr_images/mfg_plaster.png)
 

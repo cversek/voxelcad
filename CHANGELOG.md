@@ -14,9 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   largest ball that fits in the wall there. `open_thin_walls()` removes what is
   thinner than a given wall and reports how much, and whether the part fell
   apart. `plaster_flow_check()` tells how much of the void of a porous part a
-  ball of the plaster's size cannot reach from outside, and `pore_stats()` its
-  pore sizes. They take a model or a boolean array. The two that look for
-  connected regions need scipy (the `viz` extra).
+  ball of the plaster's size cannot reach from outside, and how much of that is
+  pockets it would fit into, and `pore_stats()` gives its pore sizes. They take a
+  model or a boolean array. The two that look for connected regions need scipy
+  (the `viz` extra).
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
