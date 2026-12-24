@@ -15,6 +15,7 @@ FOLDER = Path(__file__).resolve().parents[1] / 'examples'
 # What to make coarser in each, and how many files it writes and pictures it
 # shows
 EXAMPLES = {
+    'cast_porous_electrode.py': ({r'^VOXEL = 0\.1 ': 'VOXEL = 0.2 '}, 1, 0),
     'cdt_distance_field_demo.ipynb': (
         {r'voxel_size=0\.05\b': 'voxel_size=0.1', '64, 128, 256': '32'}, 0, 7),
     'gyroid_electrode_support_plug_conn.py': ({'^RES = 1024$': 'RES = 200'}, 1, 1),
