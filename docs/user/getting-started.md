@@ -93,6 +93,26 @@ model.export("offset.stl", method='cdt', isovalue=1.0)  # offset surface
 Use `method='cdt'` when you need offset surfaces (shell walls, toleranced fits)
 or the highest geometric accuracy. The default `'auto'` is fastest for standard export.
 
+### A Closed Mesh Under a Size Limit
+
+Print services cap the file size, and a repair tool run on a decimated lattice can drop most of the part.
+`watertight_to_budget` decimates once, last, and returns only a closed mesh that kept its volume:
+
+```python
+from voxelcad import GyroidCube
+from voxelcad.mesh_repair import closure_report, watertight_to_budget
+
+part = GyroidCube(10, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.2)
+mesh = watertight_to_budget(part, max_mb=0.5)      # or target_tris=10000
+print(closure_report(mesh))
+# {'n_points': 4961, 'n_faces': 9998, 'open_edges': 0, 'nonmanifold_edges': 0, 'watertight': True}
+mesh.save("part.stl")
+```
+
+It raises `BudgetError` when no such mesh is found, and says what came out. Now and then decimation opens a few
+edges; `pip install "voxelcad[repair]"` adds the tool that closes them. `closure_report` works on any PyVista
+mesh, also one read back from an STL file.
+
 ### CDT Distance Field
 
 The CDT (chamfer distance transform) produces a signed distance field that
