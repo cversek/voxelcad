@@ -4,6 +4,7 @@ import pytest
 
 import voxelcad._kernels as kernels
 from voxelcad import Cube, GyroidCube
+from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
 
 from .test_export_origin import read_binary_stl
@@ -65,6 +66,17 @@ def test_new_voxels_make_a_new_mesh():
     V[:V.shape[0] // 2] = False
     m.voxel_data = np.packbits(V.ravel(order='F'))
     assert m.render_surface_mesh().volume < 0.6 * first.volume
+
+
+def test_another_grid_makes_a_new_mesh():
+    """The same voxels in another place, or of another size."""
+    m = Cube(10, voxel_size=0.5)
+    first = m.render_surface_mesh()
+    lims = [(100, 100 + n) for n in m.grid.res_vector]
+    m.grid = VoxelGrid(*lims, voxel_size=1.0)
+    moved = m.render_surface_mesh()
+    assert moved.bounds[0] > 99
+    assert moved.volume == pytest.approx(8 * first.volume, rel=1e-3)
 
 
 def test_supplied_mesh_is_returned():
