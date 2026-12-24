@@ -22,13 +22,12 @@ src/voxelcad/
 Create `src/voxelcad/torus.py`. The `__init__` must:
 
 1. Call `super().__init__(**kwargs)`
-2. Create `self.grid` with the bounding box
+2. Call `self._set_box(low, high, voxel_size)` with the box of the shape. It makes `self.grid`, one voxel larger on each side. No voxel outside the box may be filled: a boolean does not look there
 3. Store geometry parameters as instance attributes
 
 ```python
 import numpy as np
 from voxelcad.voxel_model import VoxelModel
-from voxelcad.voxel_grid import VoxelGrid
 
 class Torus(VoxelModel):
     def __init__(self, R, r, voxel_size=None, **kwargs):
@@ -41,12 +40,8 @@ class Torus(VoxelModel):
         self.R = R
         self.r = r
         extent = R + r
-        self.grid = VoxelGrid(
-            xlim=(-extent, extent),
-            ylim=(-extent, extent),
-            zlim=(-r, r),
-            voxel_size=voxel_size,
-        )
+        high = np.array([extent, extent, r])
+        self._set_box(-high, high, voxel_size)
 ```
 
 ## Step 2: Implement _render_numpy
@@ -159,7 +154,7 @@ Run with `make test` or `python -m pytest tests/test_torus.py -v`.
 
 ## Checklist
 
-- [ ] Subclass `VoxelModel`, set `self.grid` in `__init__`
+- [ ] Subclass `VoxelModel`, call `self._set_box()` in `__init__`
 - [ ] Implement `_render_numpy()` with F-order packbits
 - [ ] Handle `M4inv` parameter for transform support
 - [ ] Add `TIMING_START`/`TIMING_END` instrumentation

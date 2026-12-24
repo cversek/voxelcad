@@ -64,8 +64,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.
 
+- A boolean of parts whose voxel sizes are more than a factor of 2 apart emits a
+  warning with both, and tells which one is used. One part without a
+  `voxel_size` takes the default of 0.01, and a cube of 20 mm became 2040 x 2040
+  x 3002 voxels.
+- A part whose voxels would take more than half of the free memory is refused
+  before anything is allocated. The `MemoryError` gives the count, the bytes and
+  a `voxel_size` that would fit.
+- Docs: how long the cells of a gyroid are and how thick its walls, a recipe for
+  text, and `Cube([x, y, z])`.
+
 ### Changed
 
+- A transform of a boolean goes to the parts it is made of, and gives a boolean:
+  `(a - b).scale(10)` is `a.scale(10) - b.scale(10)`. It looked up the voxels of
+  the result, and a hole of 30 mm radius came out between 28.9 and 31.3; now
+  between 29.8 and 30.2. Only parts that are voxels themselves, from
+  `from_mesh()` or an array, are still looked up, and a warning tells when they
+  are scaled up by more than 1.5.
+- The grid of a boolean is as large as its result can be, not as all operands
+  together: the box of `a` for `a - b`, what both share for `a & b`. Cutting a
+  part with a block of 500 mm took 2 GB for each operand, and now less than
+  1 MB. The voxels and the default mesh stay the same, but `part.grid` and the
+  shape of the array can be smaller. `part.grid` is known before the part is
+  rendered.
+- A boolean keeps three volumes in memory while it is rendered, where it kept
+  one for each part, and evaluates each part only where it is: a plate with 300
+  holes takes 0.5 s in place of 7 s. Patterns made by doubling
+  (`p = p | p.translate(d)`) and then rendered take longer, 0.5 s for 1024
+  cylinders in place of 0.2 s.
+- `a | b` and the others always give a `CSGModel`, also for parts that are
+  rendered already, and so does `~a`. It was a plain `VoxelModel` there.
+- `Cube(10, True)` and `Cube(40, 30, 20)` are refused, with a hint: the second
+  number is `voxel_size`. So are a `center` that is not True or False, and a
+  `voxel_size` larger than the whole part; more than half of it draws a warning.
+- Sizes, factors and axes that make no sense raise a `ValueError` or `TypeError`
+  that says what is expected. It was an `AssertionError` without a word, an
+  error in the export later, or an empty part for a size of 0.
+- A gyroid with nothing between its thresholds, `thresh1 >= thresh2`, is
+  refused. The part was empty, and the docs had the two the wrong way round.
 - SciPy, PyVista and psutil are now installed along with VoxelCAD. Without
   PyVista and psutil it could not be imported, and without SciPy not export.
 - `python setup.py build_ext` fails when Cython or numpy is missing. It printed
@@ -82,6 +119,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `~part` counted the voxel of room around the part as part of its box: `~Cube(5)`
+  was a crust of 32.5 mm^3 and is empty now. An array has no other box than its
+  grid, and `~` of one is unchanged.
+- `export()` takes a `Path`, and `.STL` or `.3MF` in capitals. The error for other
+  names lists the formats.
+- The warning about an empty part blamed thin walls also where a cut had taken
+  everything away. It tells the two apart now.
+- Docs: the finer voxel size of two is used, not the coarser; scaled parts keep
+  their voxel size; for a fit use `mc_stride=1`, since `method='cdt'` is no more
+  precise; `compute_normals` is True by default.
 - `union_all()` printed a line for each part.
 - `pip install` compiles the kernel. It was left out, and the default smoothing
   export failed until `build_ext --inplace` was run by hand. Without a working
