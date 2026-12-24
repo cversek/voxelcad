@@ -123,6 +123,7 @@ removes no triangles, so a closed mesh stays closed. A union with small solids s
 
 ```python
 from voxelcad import GyroidCube
+from voxelcad.mesh_repair import watertight_to_budget
 from voxelcad.mesh_texture import Tier, displace_texture
 
 part = GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5, voxel_size=0.05)
@@ -130,7 +131,7 @@ smooth = part.render_surface_mesh()
 rough = displace_texture(smooth, [Tier(period=0.6, amplitude=0.3)], primitive="cube_corner")
 print(f"{rough.area / smooth.area:.2f} times the area")
 # 1.45 times the area
-rough.decimate(0.7).save("rough.stl")       # decimate last
+watertight_to_budget(rough, max_mb=5).save("rough.stl")     # decimate last
 ```
 
 ![A cube and a gyroid, plain and with the three patterns](../pr_images/texture_patterns.png)
@@ -138,7 +139,8 @@ rough.decimate(0.7).save("rough.stl")       # decimate last
 The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Give several tiers for a fine pattern on a coarse
 one, and `sign=-1` to cut one in. Keep the period at 4 triangle edges or more (a warning tells), and the amplitude
 well below the thickness of a wall or the width of a gap: a mesh whose sides pass through each other is still closed,
-and `closure_report` can't see it.
+and `closure_report` can't see it. Decimate with `watertight_to_budget`: PyVista's own `decimate` leaves about one
+textured mesh in seven open by a few edges.
 
 ### CDT Distance Field
 

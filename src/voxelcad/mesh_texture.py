@@ -6,8 +6,9 @@ mesh keeps its triangles and each point moves along its normal, by a height
 read from a repeating pattern of flat facets.  No triangle is added or lost,
 so a closed mesh stays closed, whatever the pattern.
 
-Texture last but for decimation: flat facets decimate well, and
-`voxelcad.mesh_repair` says whether the result is still closed.
+Texture last but for decimation: flat facets decimate well.  Decimation can
+open a few edges, so do it with `voxelcad.mesh_repair.watertight_to_budget`,
+which takes the finished mesh.
 """
 import warnings
 from typing import NamedTuple
@@ -116,11 +117,14 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         tiers: One Tier or several; their heights add up.
         primitive: 'cube_corner', 'pyramid' or 'octahedron' (peaks and pits by
             turns).
-        in_place: Change `mesh` itself and return it.
+        in_place: Change `mesh` itself and return it.  A model keeps the mesh
+            that render_surface_mesh() returns, for its next export: ask for
+            one with cache=False before changing it.
 
     Returns:
         PyVista PolyData with the same points in the same order, moved, and
-        the data that came with the mesh.  No point moves further than the sum
+        the data that came with the mesh, except its normals, which are not
+        those of the new surface.  No point moves further than the sum
         of the amplitudes.
 
     Warns:
@@ -131,7 +135,9 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     if primitive not in PRIMITIVES:
         raise ValueError(f"Unknown primitive {primitive!r}. Use "
                          f"{', '.join(map(repr, sorted(PRIMITIVES)))}.")
-    tiers = [tiers] if isinstance(tiers, Tier) else [Tier(*t) for t in tiers]
+    if isinstance(tiers, tuple) and tiers and np.isscalar(tiers[0]):
+        tiers = [tiers]                     # one Tier, or a tuple like one
+    tiers = [Tier(*t) for t in tiers]
     result = mesh.triangulate().copy()      # which shares its points else
     # Points that coincide must move together, or the surface tears: find the
     # moves on a mesh where they are one point
@@ -162,6 +168,9 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         moved = np.array(result.points, dtype=np.float64)
         moved[given] = (points + move[:, None] * normals)[faces]
         result.points = moved.astype(result.points.dtype)
+        for data in (result.point_data, result.cell_data):
+            if data.active_normals_name:
+                del data[data.active_normals_name]
     if in_place:
         mesh.copy_from(result)
         return mesh
