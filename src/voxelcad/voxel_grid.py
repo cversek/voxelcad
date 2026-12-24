@@ -16,6 +16,9 @@ class UniformGrid(_PVGridBase):
         kwargs['cmap']    = cmap
         super().plot(*args,**kwargs)
 
+#: Sizes closer than this, relatively, are the same size
+SAME_SIZE = 1e-6
+
 
 class VoxelGrid:
     """Box of voxels between xlim, ylim and zlim.
@@ -40,7 +43,9 @@ class VoxelGrid:
         #derive the resolution vector to best approximate the voxel size
         sv = self.compute_size_vector()
         #DEBUG_TAG(currentframe());DEBUG_EMBED(local_ns=locals(),global_ns=globals(),exit=False)
-        self.res_vector  = np.ceil(sv/vs).astype('uint')
+        #a float32 size is up to 6e-8 off, so 8.4/0.7 gives 12.0000002: that
+        #is twelve voxels, not thirteen
+        self.res_vector  = np.maximum(1, np.ceil(sv/vs*(1 - SAME_SIZE))).astype('uint')
         self.voxel_size_vector = (sv/self.res_vector).astype('float32')
 
     def same_grid(self, other):
