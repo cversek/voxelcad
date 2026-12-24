@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as 80.
 - Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
   where it reaches the end of its grid.
+- `only_largest_component=True` keeps the cavities of the largest piece. It
+  dropped them, and a hollow part came out solid. The largest is the one with
+  the most volume now, not the most triangles.
 - An STL file written by way of a mesh holds its triangles as they are. PyVista
   turned whole patches over next to an edge with four triangles, and a part of
   138 mm^3 was read back as 93.
