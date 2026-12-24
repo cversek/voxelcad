@@ -79,6 +79,60 @@ def _marching_cubes(scalar_field, spacing, origin, isovalue=0.0):
     return ugrid.contour([isovalue], scalars='scalar_field')
 
 
+def _check_shape(voxel_data, shape, grid):
+    """Refuse voxels that would be read as another part than they are."""
+    if voxel_data.dtype == np.bool_:
+        shape = voxel_data.shape
+    elif voxel_data.ndim > 1:
+        raise TypeError(f"voxel_data must be a boolean array, not "
+                        f"{voxel_data.dtype}: give data.astype(bool), or "
+                        f"data > level")
+    if grid is None or shape is None:
+        return
+    want = tuple(int(n) for n in grid.res_vector)
+    if tuple(shape) != want:
+        raise ValueError(
+            f"voxel_data of shape {tuple(shape)} does not fit a grid of {want} "
+            f"voxels. A combined part (a & b, a - b) gets its grid when it is "
+            f"rendered: call part.render_volume() before you take part.grid.")
+
+
+def _check_options(isovalue, lowpass_cutoff, target_reduction, mc_stride):
+    """Refuse what would give a wrong part, or none, without a word."""
+    if np.isnan(isovalue):
+        raise ValueError("isovalue is a distance, not nan")
+    if not 0 <= lowpass_cutoff <= 0.5:
+        raise ValueError(f"lowpass_cutoff is from 0 (no filter) to 0.5, got "
+                         f"{lowpass_cutoff}")
+    if not 0 <= target_reduction < 1:
+        raise ValueError(f"target_reduction is the share of triangles to "
+                         f"remove, from 0 to less than 1, got "
+                         f"{target_reduction}")
+    if mc_stride < 1 or mc_stride != int(mc_stride):
+        raise ValueError(f"mc_stride is a whole number from 1 on, got "
+                         f"{mc_stride}")
+
+
+def _reduced(mesh, target_reduction):
+    """decimate(), and a warning when that cost the shape or fell short."""
+    small = decimate(mesh, target_reduction)
+    wanted = max(4, round(mesh.n_cells * (1 - target_reduction)))
+    change = small.volume / mesh.volume - 1 if mesh.volume else 0.0
+    said = []
+    if small.n_cells > 1.01 * wanted + 2:
+        said.append(f"{small.n_cells} triangles are left, not {wanted}: every "
+                    f"piece, cavity and hole keeps a few")
+    if abs(change) > 0.05:
+        said.append(f"the volume went from {mesh.volume:.4g} to "
+                    f"{small.volume:.4g}")
+    if said:
+        import warnings
+        warnings.warn(f"target_reduction={target_reduction:g} is too much for "
+                      f"this part: {', and '.join(said)}. Use a smaller one.",
+                      stacklevel=3)
+    return small
+
+
 class VoxelModel:
     # What the mesh in pv_surf was made with, see render_surface_mesh()
     _surf_cache = {}
@@ -93,6 +147,8 @@ class VoxelModel:
                  pv_surf = None,
                  ):
         self.grid = grid
+        if voxel_data is not None:
+            _check_shape(voxel_data, _voxel_shape, grid)
         # Auto-pack bool arrays for 8x storage reduction (F-order: Z-slices contiguous)
         if voxel_data is not None and voxel_data.dtype == np.bool_:
             self._voxel_shape = voxel_data.shape
@@ -441,6 +497,7 @@ class VoxelModel:
             raise ValueError(
                 f"Unknown method {method!r}. "
                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
+        _check_options(isovalue, lowpass_cutoff, target_reduction, mc_stride)
         filter_first = _filters_first(filter_first, method, isovalue,
                                       mc_stride, lowpass_cutoff)
         if method == 'auto':
@@ -475,7 +532,7 @@ class VoxelModel:
                 n_before = self.pv_surf.n_cells
                 LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
                             f"target_reduction={target_reduction})...")
-                result = decimate(self.pv_surf, target_reduction)
+                result = _reduced(self.pv_surf, target_reduction)
                 LOGGER.info(f"\t...decimated to {result.n_cells} tris "
                             f"in {time.time()-_t0:.2f} s")
                 return result
@@ -645,10 +702,11 @@ class VoxelModel:
                     raise kernel_error(
                         "render_surface_mesh() without scipy",
                         instead="Or install scipy: pip install scipy")
-                V = self._unpack_volume()
-                if mc_stride > 1:
-                    V = V[::mc_stride, ::mc_stride, ::mc_stride].copy()
-                    V = np.pad(V, 1, mode='constant', constant_values=False)
+                # With a border of empty samples, also at stride 1: a solid that
+                # reaches the end of the grid has its surface there
+                V = np.pad(self._unpack_volume()[
+                    ::mc_stride, ::mc_stride, ::mc_stride], 1)
+                border = 1
                 LOGGER.info(f"\tscipy CDT fallback on {V.shape} volume "
                             f"(stride={mc_stride})...")
                 scalar_field = (
@@ -744,7 +802,7 @@ class VoxelModel:
             n_before = pv_surf.n_cells
             LOGGER.info(f"\tdecimating mesh ({n_before} tris, "
                         f"target_reduction={target_reduction})...")
-            pv_surf = decimate(pv_surf, target_reduction)
+            pv_surf = _reduced(pv_surf, target_reduction)
             LOGGER.info(f"\t...decimated to {pv_surf.n_cells} tris "
                         f"in {time.time()-_t0:.2f} s")
         t1 = time.time()
@@ -930,9 +988,17 @@ class VoxelModel:
             mc_stride = kwargs.pop('mc_stride', 2)
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
-            filter_first = _filters_first(
-                kwargs.pop('filter_first', False), method, isovalue,
-                mc_stride, lowpass_cutoff)
+            filter_first = kwargs.pop('filter_first', False)
+            if kwargs:
+                raise TypeError(f"export() has no option "
+                                f"{', '.join(map(repr, sorted(kwargs)))}")
+            if method not in ('auto', 'cdt', 'fast_smooth'):
+                raise ValueError(f"Unknown method {method!r}. "
+                                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
+            _check_options(isovalue, lowpass_cutoff, target_reduction,
+                           mc_stride)
+            filter_first = _filters_first(filter_first, method, isovalue,
+                                          mc_stride, lowpass_cutoff)
             # Lazy render guard — fused path needs packed voxel_data
             if self.voxel_data is None:
                 self.render_volume()

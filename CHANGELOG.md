@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
   connected regions need scipy (the `viz` extra).
+- `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
+  being closed, and `watertight_to_budget()` gives a closed mesh of a part under
+  a number of triangles or a file size.
+- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a
+  mesh: a closed one stays closed and keeps its pieces, cavities and holes.
+  VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
+  used without the compiled kernel. A warning tells when `target_reduction` was
+  too much for a part.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
@@ -40,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PyVista and psutil it could not be imported, and without SciPy not export.
 - `python setup.py build_ext` fails when Cython or numpy is missing. It printed
   a warning and reported success.
+- What gave a wrong part without a word is refused now, with the reason: an
+  array that does not fit its grid, or that is not boolean, for `VoxelModel`;
+  an `isovalue` of nan, a `target_reduction` that is not a share (75 wrote an
+  empty file), an `mc_stride` below 1, and options that `export()` does not
+  have.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
   It is smaller than the requested size when the extent is not a whole number
   of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
@@ -65,6 +78,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docs: the mold example used `block & ~part`, which keeps only the box around
   the part; the README examples raised a TypeError and a thin-wall warning; and
   snippets lacked imports or used an undefined `model`.
+- `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
+  as 80.
+- Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
+  where it reaches the end of its grid.
+- An STL file written by way of a mesh holds its triangles as they are. PyVista
+  turned whole patches over next to an edge with four triangles, and a part of
+  138 mm^3 was read back as 93.
 - `render_surface_mesh()` returned the mesh of the first call whatever the
   options of the next one, and `export()` did the same where it goes through
   that mesh (`only_largest_component=True`, or no fused kernels). A second call

@@ -26,8 +26,10 @@ class Tier(NamedTuple):
 
     period: the distance after which the pattern repeats.
     amplitude: the height of a peak over the untextured surface.
-    phase: shift along each axis, as a fraction of a period.  A finer tier at
-        phase 0.5 puts its pattern on the facets of a coarser one.
+    phase: shift of the pattern, as a fraction of a period: 1 is the same as 0.
+        A tier of half the period has a peak on the middle of each facet of the
+        coarser one at phase 0, with 'cube_corner' and 'octahedron'.  With
+        'pyramid' no phase puts one on every facet.
     sign: +1 raises the pattern out of the surface, -1 cuts it in.
     """
     period: float
@@ -74,6 +76,9 @@ def _cube_corner(u, v):
 
 PRIMITIVES = {'cube_corner': _cube_corner, 'pyramid': _pyramid,
               'octahedron': _octahedron}
+#: The way that a phase of 1 shifts each pattern: onto itself.  Rows of cube
+#: corners lie 60 degrees apart, so that is not one period along each axis.
+_WHOLE_SHIFT = {'cube_corner': (0.75 ** 0.5, 1.5)}
 
 
 def _point_normals(points, faces):
@@ -87,7 +92,7 @@ def _point_normals(points, faces):
     return normals / np.where(length == 0, 1.0, length)
 
 
-def _height(points, normals, tier, pattern):
+def _height(points, normals, tier, primitive):
     """Height of the pattern at each point, 0 to the amplitude.
 
     The pattern is flat, so it is laid on the surface along each of the three
@@ -98,12 +103,17 @@ def _height(points, normals, tier, pattern):
     if not tier.amplitude >= 0:
         raise ValueError(f"The amplitude must not be negative "
                          f"({tier.amplitude}); sign=-1 cuts the pattern in")
+    if not np.isfinite(tier.phase):
+        raise ValueError(f"The phase must be a number, not {tier.phase}")
     if tier.sign not in (1, -1):
         raise ValueError(f"The sign is +1 or -1, not {tier.sign}")
-    at = points / tier.period + tier.phase
+    pattern = PRIMITIVES[primitive]
+    right, up = (tier.phase * s for s in _WHOLE_SHIFT.get(primitive, (1, 1)))
+    at = points / tier.period
     share = normals ** 8
     share = share / np.maximum(share.sum(axis=1, keepdims=True), 1e-300)
-    height = sum(share[:, k] * pattern(at[:, (k + 1) % 3], at[:, (k + 2) % 3])
+    height = sum(share[:, k] * pattern(at[:, (k + 1) % 3] + right,
+                                    at[:, (k + 2) % 3] + up)
                  for k in range(3))
     return tier.amplitude * height
 
@@ -149,8 +159,7 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     normals = _point_normals(points, faces)
     move = np.zeros(len(points))
     for tier in tiers:
-        move += tier.sign * _height(points, normals, tier,
-                                    PRIMITIVES[primitive])
+        move += tier.sign * _height(points, normals, tier, primitive)
     if len(faces) and tiers:
         edge = np.median(np.linalg.norm(
             points[faces[:, 0]] - points[faces[:, 1]], axis=1))
