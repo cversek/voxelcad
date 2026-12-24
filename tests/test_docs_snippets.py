@@ -58,3 +58,16 @@ def test_mold_keeps_the_block_around_the_cavity(tmp_path, monkeypatch):
     mold = _run(code, tmp_path, monkeypatch)['mold']
     half_ball = 2 / 3 * np.pi * 3 ** 3
     assert _volume(mold) == pytest.approx(8 ** 3 - half_ball, rel=0.01)
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_links_lead_somewhere():
+    """Pictures and pages; `*.png` in .gitignore swallows new pictures."""
+    lost = []
+    for page in [ROOT / 'README.md', *(ROOT / 'docs').rglob('*.md')]:
+        text = re.sub(r'^```.*?^```', '', page.read_text(encoding='utf-8'),
+                      flags=re.M | re.S)
+        for link in re.findall(r'\]\(([^)#\s]+)', text):
+            if '://' not in link and not (page.parent / link).exists():
+                lost.append(f'{page.relative_to(ROOT)}: {link}')
+    assert not lost
