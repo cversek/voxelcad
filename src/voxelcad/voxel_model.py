@@ -1069,6 +1069,9 @@ class VoxelModel:
                     .astype(np.float32)
                     - distance_transform_cdt(~V, metric='chessboard')
                     .astype(np.float32))
+                if not V.any():
+                    # With nothing to measure to it says -1, which is inside
+                    scalar_field[:] = -1
                 del V
                 LOGGER.info(f"\t...scipy CDT completed in "
                             f"{time.time()-_t0:.1f} s, "
