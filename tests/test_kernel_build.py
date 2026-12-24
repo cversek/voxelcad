@@ -378,6 +378,7 @@ def test_failed_build_does_not_pass_off_the_old_kernel(tmp_path):
     code, out = _setup(root, 'build', CC='/bin/false')
     assert code == 0, out
     assert 'installed WITHOUT its compiled kernel' in out
+    assert not list(root.glob('build/lib*/**/*' + EXT_SUFFIX))
 
 
 @needs_setup
