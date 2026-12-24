@@ -529,9 +529,9 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
 # --- the void ---------------------------------------------------------------
 
-def _holds(grid, other, h):
-    """Whether a grid reaches as far as another one, to half a voxel."""
-    (low, high), (low2, high2) = grid.box(), other.box()
+def _holds(grid, box, h):
+    """Whether a grid reaches as far as a box, to half a voxel."""
+    (low, high), (low2, high2) = grid.box(), box
     return np.all(low2 >= low - h / 2) and np.all(high2 <= high + h / 2)
 
 
@@ -544,7 +544,8 @@ def _load_porous(solid, envelope, voxel_size):
     S, h = _load(solid, voxel_size, "solid")
     own = np.s_[:, :, :]
     if _is_model(solid) and _is_model(envelope):
-        ours, theirs = solid.grid, envelope.grid
+        # The part itself: the room around it can be larger than ours
+        ours, theirs = solid.grid, envelope._own_box()
         if not _holds(ours, theirs, h):
             whole, start = ours._part_of or (ours, None)
             if not _holds(whole, theirs, h):

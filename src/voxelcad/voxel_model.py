@@ -1775,7 +1775,14 @@ class CSGModel(VoxelModel):
         _check_fits(plan.common_grid, plan.volumes_at_once())
 
         TIMING_START("render_volume_csg")
-        grid = plan.common_grid.widened()
+        self._set_rendered(plan.common_grid,
+                           self._combined(plan, plan.common_grid))
+        TIMING_END("render_volume_csg")
+        return self.voxel_data
+
+    def _combined(self, plan, wanted):
+        """The packed voxels of the result on a grid."""
+        grid = wanted.widened()
         results = {}
 
         def operand(ref):
@@ -1786,11 +1793,14 @@ class CSGModel(VoxelModel):
         for k, (op, left, right) in enumerate(plan.operations):
             results[-(k + 1)] = self._BYTEWISE_OP_MAP[op](
                 operand(left), operand(right))
+        return _without_added_columns(results.popitem()[1], grid, wanted)
 
-        self._set_rendered(plan.common_grid, _without_added_columns(
-            results.popitem()[1], grid, plan.common_grid))
-        TIMING_END("render_volume_csg")
-        return self.voxel_data
+    def render_on_grid(self, grid, M4inv=None):
+        """The parts are evaluated on the new grid, not looked up."""
+        if not self._is_tree or M4inv is not None or (
+                self.voxel_data is not None and self.grid.same_grid(grid)):
+            return super().render_on_grid(grid, M4inv)
+        return self._combined(self._plan_execution(), grid)
 
     def _transform(self, M4, M4inv):
         """The same operations on transformed leaves."""
