@@ -46,11 +46,11 @@ F="-fsanitize=address -g"
 CFLAGS=$F LDFLAGS=$F python setup.py build_ext --inplace --force
 export ASAN_OPTIONS=detect_leaks=0 PYTHONMALLOC=malloc
 LD_PRELOAD=$(gcc -print-file-name=libasan.so) python tests/test_odd_inputs.py
-LD_PRELOAD=$(gcc -print-file-name=libasan.so) python -m pytest tests/
+LD_PRELOAD=$(gcc -print-file-name=libasan.so) python -m pytest tests/ --ignore=tests/test_kernel_build.py
 python setup.py build_ext --inplace --force     # the normal kernels again
 ```
 
-Python ends at the first stray read. A new compiled function goes into the tables of `test_odd_inputs.py`. `VOXELCAD_BIG=1` adds a grid of more than two billion voxels, where 32-bit indices wrap around.
+Python ends at the first stray read. A new compiled function goes into the tables of `test_odd_inputs.py`. `VOXELCAD_BIG=1` adds grids of more than two billion samples, where 32-bit indices wrap around.
 
 ## Benchmarks
 

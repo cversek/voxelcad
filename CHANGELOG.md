@@ -60,7 +60,7 @@ What the voxels are:
 - `from_mesh()` refuses a voxel size larger than the whole mesh, as the shapes do: a file in metres came in as one voxel. `plaster_flow_check` and `pore_stats` refuse a voxel size that isn't the envelope's, also when the solid is an array. `lint` counts the pieces of an open mesh alike wherever it lies.
 - A union or a chain of cuts can have any number of parts. From about 1000 on it ended with a `RecursionError`.
 - `exact=True` works with `method='cdt'` where the kernel is not compiled. It ended with an error of Python's.
-- `method='cdt'` works on grids of more than two billion samples. From about 1290 voxels a side at `mc_stride=1` it ended Python.
+- Exports work on grids of more than two billion samples. The default one ended Python from about 2580 voxels a side, `method='cdt'` at `mc_stride=1` from 1290.
 - The compiled functions refuse a transform matrix, coordinates or points that don't fit, when called directly. They read past the end of an array.
 - `render_cdt_grid()` refuses an `mc_stride` that is no whole number from 1 on. 0 ended Python, and 1.5 gave a part of twice the size.
 - A kernel that you compiled before counts as outdated: build once more. `python setup.py build_ext` fails when Cython or numpy is missing. It printed a warning and reported success.

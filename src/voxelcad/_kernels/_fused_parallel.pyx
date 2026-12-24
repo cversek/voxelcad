@@ -1025,8 +1025,9 @@ def resample_and_pack(
         np.ndarray[uint8]: packed boolean array (F-order)
     """
     _check_sampling(src_packed.shape[0], src_rx, src_ry, src_rz, 1)
-    if (src_x.shape[0], src_y.shape[0], src_z.shape[0]) != (
-            src_rx, src_ry, src_rz):
+    # A single layer comes with two coordinates, which tell its thickness
+    if (src_x.shape[0] < src_rx or src_y.shape[0] < src_ry
+            or src_z.shape[0] < src_rz):
         raise ValueError(f"the source has {src_x.shape[0]} x {src_y.shape[0]} "
                          f"x {src_z.shape[0]} coordinates for {src_rx} x "
                          f"{src_ry} x {src_rz} voxels")

@@ -12,8 +12,9 @@ import sys
 
 import numpy as np
 import pytest
+import pyvista as pv
 
-from voxelcad import _kernels as k
+from voxelcad import Cube, _kernels as k
 
 pytestmark = pytest.mark.skipif(not k.CYTHON_AVAILABLE,
                                 reason="needs the kernel")
@@ -149,19 +150,30 @@ def test_no_odd_input_ends_python():
 
 
 @pytest.mark.skipif(not os.environ.get('VOXELCAD_BIG'),
-                    reason="takes 5 GB and half a minute; VOXELCAD_BIG=1")
-def test_distances_past_two_billion_voxels():
+                    reason="VOXELCAD_BIG=1; takes up to 10 GB and minutes")
+class TestPastTwoBillion:
     """32-bit indices wrapped around, and Python crashed."""
-    n = 1300
-    packed = np.zeros((n, n, n // 8 + 1), np.uint8).ravel()[:(n**3 + 7) // 8]
-    at = [n - 30 + np.arange(10)] * 3
-    x, y, z = (a.ravel() for a in np.meshgrid(*at))
-    bit = x + n * (y + n * z)
-    np.bitwise_or.at(packed, bit >> 3, (128 >> (bit & 7)).astype(np.uint8))
-    d = k.compute_sdf_cdt(packed, n, n, n, 1)
-    block = d[(slice(n - 29, n - 19),) * 3]
-    assert (block.min(), block.max()) == (1, 5)
-    assert d[n - 30, n - 25, n - 25] == -1
+
+    def test_distances(self):
+        n = 1300
+        packed = np.zeros((n**3 + 7) // 8, np.uint8)
+        x, y, z = np.indices((10, 10, 10)).reshape(3, -1) + n - 30
+        bit = x + n * (y + n * z)
+        np.bitwise_or.at(packed, bit >> 3, (128 >> (bit & 7)).astype(np.uint8))
+        d = k.compute_sdf_cdt(packed, n, n, n, 1)
+        block = d[(slice(n - 29, n - 19),) * 3]
+        assert (block.min(), block.max()) == (1, 5)
+        assert d[n - 30, n - 25, n - 25] == -1
+
+    def test_default_export(self, tmp_path):
+        """More than two billion samples, of every second voxel each way."""
+        part = Cube([2, 3, 4], voxel_size=0.1)
+        part = part | part.translate([260, 260, 260])
+        part.export(tmp_path / 'a.stl')
+        mesh = pv.read(tmp_path / 'a.stl')
+        assert mesh.n_open_edges == 0
+        assert mesh.volume == pytest.approx(48, rel=0.01)
+        assert mesh.bounds == pytest.approx((0, 262, 0, 263, 0, 264), abs=0.05)
 
 
 if __name__ == '__main__':
