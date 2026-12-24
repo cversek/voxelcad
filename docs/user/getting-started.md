@@ -96,7 +96,7 @@ or the highest geometric accuracy. The default `'auto'` is fastest for standard 
 ### A Closed Mesh Under a Size Limit
 
 Print services cap the file size, and a repair tool run on a decimated lattice can drop most of the part.
-`watertight_to_budget` decimates once, last, and returns only a closed mesh that kept its volume:
+`watertight_to_budget` decimates once, last, and returns only a closed mesh that kept its volume and its pieces:
 
 ```python
 from voxelcad import GyroidCube
@@ -112,9 +112,11 @@ mesh.save("part.stl")
 It raises `BudgetError` when no such mesh is found, and says what came out. Both functions work on any PyVista mesh
 too, also one read back from an STL file.
 
-PyVista's own `mesh.decimate()` leaves some meshes open by a triangle too many or too few.
-`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, puts those right. For the rare
-rest, `pip install pymeshfix` adds a tool that `watertight_to_budget` tries last.
+PyVista's own `mesh.decimate()` opens some meshes, most of all lattices whose walls are hardly a sample thick.
+`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, cannot: a closed mesh stays
+closed and keeps its pieces, cavities and holes. So a part of many crumbs cannot get very small, and a warning tells
+when `target_reduction` asked for too much. Without the compiled kernel VTK decimates, and `pip install pymeshfix` adds
+a tool that `watertight_to_budget` tries on what comes out open.
 
 ### Surface Texture
 

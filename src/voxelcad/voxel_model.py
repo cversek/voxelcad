@@ -10,7 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
-from voxelcad.mesh_repair import decimate
+from voxelcad.mesh_repair import decimate, save_stl
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -35,6 +35,26 @@ class ExecutionPlan:
     def __repr__(self):
         return (f"ExecutionPlan(leaves={len(self.leaves)}, "
                 f"common_grid={'set' if self.common_grid else 'None'})")
+
+
+def _reduced(mesh, target_reduction):
+    """decimate(), and a warning when that cost the shape or fell short."""
+    small = decimate(mesh, target_reduction)
+    wanted = max(4, round(mesh.n_cells * (1 - target_reduction)))
+    change = small.volume / mesh.volume - 1 if mesh.volume else 0.0
+    said = []
+    if small.n_cells > 1.01 * wanted + 2:
+        said.append(f"{small.n_cells} triangles are left, not {wanted}: every "
+                    f"piece, cavity and hole keeps a few")
+    if abs(change) > 0.05:
+        said.append(f"the volume went from {mesh.volume:.4g} to "
+                    f"{small.volume:.4g}")
+    if said:
+        import warnings
+        warnings.warn(f"target_reduction={target_reduction:g} is too much for "
+                      f"this part: {', and '.join(said)}. Use a smaller one.",
+                      stacklevel=3)
+    return small
 
 
 class VoxelModel:
@@ -423,7 +443,7 @@ class VoxelModel:
                 n_before = self.pv_surf.n_cells
                 LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
                             f"target_reduction={target_reduction})...")
-                result = decimate(self.pv_surf, target_reduction)
+                result = _reduced(self.pv_surf, target_reduction)
                 LOGGER.info(f"\t...decimated to {result.n_cells} tris "
                             f"in {time.time()-_t0:.2f} s")
                 return result
@@ -679,7 +699,7 @@ class VoxelModel:
             n_before = pv_surf.n_cells
             LOGGER.info(f"\tdecimating mesh ({n_before} tris, "
                         f"target_reduction={target_reduction})...")
-            pv_surf = decimate(pv_surf, target_reduction)
+            pv_surf = _reduced(pv_surf, target_reduction)
             LOGGER.info(f"\t...decimated to {pv_surf.n_cells} tris "
                         f"in {time.time()-_t0:.2f} s")
         t1 = time.time()
@@ -926,7 +946,7 @@ class VoxelModel:
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                surf_mesh.save(filename)
+                save_stl(surf_mesh, filename)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
