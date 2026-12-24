@@ -505,7 +505,7 @@ def test_triangles_too_large_for_the_period_are_told(meshes):
                                   Tier(1, float('nan')),
                                   Tier(1, float('inf'))])
 def test_a_tier_that_makes_no_sense_is_refused(meshes, tier):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='^The (period|amplitude|sign) '):
         displace_texture(meshes['cube'], tier)
 
 
