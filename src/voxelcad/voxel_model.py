@@ -394,6 +394,9 @@ class VoxelModel:
             pad = inputs.voxel_size(size)
             low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
             high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
+            inputs.second_is_voxel_size(
+                size, high - low - 2*pad, "The numbers in an STL, PLY or OBJ "
+                "file have no unit and are taken as mm")
             grid = VoxelGrid(*zip(low, high), voxel_size=size)
             inner = 1
         elif voxel_size is not None:

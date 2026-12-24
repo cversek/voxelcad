@@ -586,3 +586,11 @@ def test_a_field_of_another_shape_is_refused(tmp_path):
         with pytest.raises(ValueError, match='sdf_input has the shape'):
             kernel_of(*args, sdf_input=wrong)
     assert not name.exists()
+
+
+def test_a_mesh_smaller_than_a_voxel_is_refused():
+    """A plate of 40 x 30 x 6 mm in metres came in as one voxel."""
+    plate = pv.Box((0, 0.04, 0, 0.03, 0, 0.006)).triangulate()
+    with pytest.raises(ValueError, match='larger than the whole part.*as mm'):
+        VoxelModel.from_mesh(plate, voxel_size=0.1)
+    assert VoxelModel.from_mesh(plate, voxel_size=0.002).voxel_data is not None

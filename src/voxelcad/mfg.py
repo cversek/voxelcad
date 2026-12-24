@@ -574,7 +574,8 @@ def _load_porous(solid, envelope, voxel_size):
         E = np.unpackbits(packed)[:S.size].reshape(S.shape, order='F')
         E = E.astype(bool)
     else:
-        E, _ = _load(envelope, None if _is_model(envelope) else h, "envelope")
+        E, _ = _load(envelope, voxel_size if _is_model(envelope) else h,
+                     "envelope")
     if E.shape != S.shape:
         raise ValueError(f"solid and envelope must have the same shape, got "
                          f"{S.shape} and {E.shape}")
@@ -844,9 +845,17 @@ def _shells(n_points, faces):
 
 
 def _count_parts(points, faces):
-    """Closed shells of a mesh, without those that enclose a cavity."""
+    """Shells of a mesh, without those that enclose a cavity.
+
+    Each volume is measured from the shell's own middle: from the origin, that
+    of an open one could have either sign, depending on where it lies.
+    """
     shell = _shells(len(points), faces)
-    a, b, c = (points[faces[:, k]].astype(np.float64) for k in range(3))
+    corners = points[faces].astype(np.float64)
+    count = 3 * np.maximum(np.bincount(shell), 1)
+    middle = np.stack([np.bincount(shell, corners[:, :, k].sum(axis=1)) / count
+                       for k in range(3)], axis=1)
+    a, b, c = (corners[:, k] - middle[shell] for k in range(3))
     volume = np.bincount(shell, np.einsum('ij,ij->i', a, np.cross(b, c)))
     volume = volume[np.unique(shell)] * np.sign(volume.sum())
     return int(np.count_nonzero(volume > 0))
