@@ -109,9 +109,12 @@ print(closure_report(mesh))
 mesh.save("part.stl")
 ```
 
-It raises `BudgetError` when no such mesh is found, and says what came out. Now and then decimation opens a few
-edges; `pip install pymeshfix` adds the tool that closes them. Both functions work on any PyVista mesh too, also one
-read back from an STL file.
+It raises `BudgetError` when no such mesh is found, and says what came out. Both functions work on any PyVista mesh
+too, also one read back from an STL file.
+
+PyVista's own `mesh.decimate()` leaves some meshes open by a triangle too many or too few.
+`voxelcad.mesh_repair.decimate`, which `target_reduction` and `watertight_to_budget` use, puts those right. For the rare
+rest, `pip install pymeshfix` adds a tool that `watertight_to_budget` tries last.
 
 ### Surface Texture
 

@@ -1,10 +1,12 @@
 """Tell whether a mesh is closed, and make a closed one under a size budget.
 
 `render_surface_mesh()` returns a closed surface.  What opens it is decimation,
-now and then, by a few edges; and what ruins it is a repair: a repair tool
-drops what it can't sort out, and on a lattice that can be nearly all of the
-part.  So `watertight_to_budget` decimates once and last, repairs only what
-that opened, and refuses a result that lost material.
+now and then: VTK leaves a loose triangle on an edge that has its two already,
+or leaves one out.  `decimate` here puts just those right.  What ruins a mesh is
+a repair tool: it drops what it can't sort out, and on a lattice that can be
+nearly all of the part.  So `watertight_to_budget` decimates once and last,
+hands a tool only what is still open then, and refuses a result that lost
+material.
 
 Why it does not sample more coarsely instead: a mesh made with a larger
 mc_stride has fewer triangles and is closed too, but it is a worse part for the
@@ -44,6 +46,70 @@ def _welded(mesh, tolerance=None):
     return mesh, mesh.faces.reshape(-1, 4)[:, 1:]
 
 
+def _edges(faces, n_points):
+    """The edges of triangles as (3n, 2) point numbers, in the direction the
+    triangle runs, and for each how many triangles use it either way."""
+    runs = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]],
+                      faces[:, [2, 0]]]).astype(np.int64)
+    edge = np.sort(runs, axis=1)
+    _, which, uses = np.unique(edge[:, 0] * (n_points + 1) + edge[:, 1],
+                               return_inverse=True, return_counts=True)
+    return runs, uses[which.reshape(-1)]
+
+
+def _without_loose_triangles(faces, n_points):
+    """Drop triangles that only hang on an edge others share, or on nothing."""
+    while len(faces):
+        _, uses = _edges(faces, n_points)
+        uses = uses.reshape(3, -1)
+        free, crowded = (uses == 1).sum(axis=0), (uses > 2).sum(axis=0)
+        loose = (free == 3) | ((free == 2) & (crowded == 1))
+        if not loose.any():
+            break
+        faces = faces[~loose]
+    return faces
+
+
+def _missing_triangles(faces, n_points):
+    """The triangles that would fill the holes of three edges."""
+    runs, uses = _edges(faces, n_points)
+    after = {}
+    for a, b in runs[uses == 1].tolist():
+        after.setdefault(b, []).append(a)       # a hole runs the other way
+    return [(a, b, c) for a in after for b in after[a]
+            for c in after.get(b, ()) if a in after.get(c, ())
+            and a < b and a < c]
+
+
+def decimate(mesh, reduction):
+    """Remove a share of the triangles of a mesh, and leave it closed.
+
+    VTK's quadric decimation leaves about one textured mesh in seven, and one
+    plain mesh in thirty, open by a few edges.  Nearly always each place is a
+    single triangle too many or too few.  This one drops or adds just that.
+
+    Args:
+        mesh: PyVista PolyData of triangles, closed.
+        reduction: The share to remove, 0 to 1.
+
+    Returns:
+        PyVista PolyData.  In the rare case that is left, `closure_report`
+        counts what is still open.
+    """
+    small = mesh.decimate(reduction)
+    if closure_report(small)['watertight']:
+        return small
+    import pyvista as pv
+    welded, faces = _welded(small)
+    kept = _without_loose_triangles(faces, welded.n_points)
+    added = _missing_triangles(kept, welded.n_points)
+    if len(kept) == len(faces) and not added:
+        return small
+    kept = np.vstack([kept, np.reshape(added, (-1, 3)).astype(kept.dtype)])
+    return pv.PolyData(welded.points, np.column_stack(
+        [np.full(len(kept), 3), kept])).clean()
+
+
 def closure_report(mesh, tolerance=None):
     """Count what keeps a mesh from being closed.
 
@@ -64,12 +130,10 @@ def closure_report(mesh, tolerance=None):
           Which way the triangles face is not looked at.
     """
     mesh, faces = _welded(mesh, tolerance)
-    edges = np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]],
-                               faces[:, [2, 0]]]), axis=1).astype(np.int64)
-    _, uses = np.unique(edges[:, 0] * (mesh.n_points + 1) + edges[:, 1],
-                        return_counts=True)
+    _, uses = _edges(faces, mesh.n_points)
     opened = int(np.count_nonzero(uses == 1))
-    shared = int(np.count_nonzero(uses > 2))
+    # Each is listed once for every triangle on it
+    shared = round(float(np.sum(1.0 / uses[uses > 2])))
     return {'n_points': int(len(np.unique(faces))),
             'n_faces': int(len(faces)),
             'open_edges': opened,
@@ -125,8 +189,8 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
         max_mb: The largest binary STL file, in MB of 1000000 bytes, as print
             services and file managers count.  With target_tris, the tighter
             of the two holds.
-        repair: Close what decimation opened with one pass of pymeshfix, if it
-            is installed (pip install pymeshfix).
+        repair: Where `decimate` could not close the mesh, try one pass of
+            pymeshfix, if it is installed (pip install pymeshfix).
         max_volume_change: The largest change of the enclosed volume, as a
             share of the full mesh, that still counts as the same part.
         render_options: For the render_surface_mesh() of a model, such as
@@ -179,7 +243,7 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
     first, torn, faults = None, True, []
     for share in TRIES:
         wanted = max(4, int(budget * share))
-        mesh = full.decimate(1 - wanted / full.n_cells)
+        mesh = decimate(full, 1 - wanted / full.n_cells)
         why = fault(mesh)
         if not why:
             return mesh
