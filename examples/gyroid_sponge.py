@@ -1,10 +1,10 @@
 """Gyroid Sponge — high-resolution lattice slab for 3D printing.
 
-Creates a 10x10x10 mm gyroid sponge at 1024^3 resolution with
-Laplacian smoothing and mesh downsampling for clean STL output.
+Creates a 10x10x10 mm gyroid sponge of 1024 voxels a side. The STL file
+has 1.3 GB; the plot shows a coarser mesh.
 
 Usage:
-    python -c "from gyroid_sponge import export; export()"
+    python gyroid_sponge.py
 """
 from voxelcad import GyroidCube, ENV
 
@@ -32,9 +32,12 @@ model = GyroidCube([X,X,H],
 
 #call this to generate the STL
 def export(filename = STL_FILENAME, show=True):
-    print("Rendering surface model via EDT...")
-    model_surf = model.render_surface_mesh_edt(only_largest_component=True)
-    model_surf.save(filename)
+    print("Rendering and exporting...")
+    model.export(filename)
     print(f"Saved: {filename}")
     if show:
-        model_surf.plot(color='white', show_edges=True)
+        model.plot(mode="surf", color="white", mc_stride=4)
+
+
+if __name__ == "__main__":
+    export()

@@ -114,6 +114,7 @@ Installation:
 Other:
 
 - `union_all()` printed a line for each part.
+- The examples run again. Five called `render_surface_mesh_edt()`, which no longer exists, and a notebook needed `trame`.
 - Docs: the finer voxel size of two is used, not the coarser; scaled parts keep their voxel size; for a fit use `mc_stride=1`, since `method='cdt'` is no more precise; `compute_normals` is True by default; the values of `render_cdt_grid()` are steps along axes and diagonals, not true distances. The mold example used `block & ~part`, which keeps only the box around the part; the README examples raised a TypeError and a thin-wall warning; snippets lacked imports or used an undefined `model`.
 
 ## [0.1.0] - 2026-04-02

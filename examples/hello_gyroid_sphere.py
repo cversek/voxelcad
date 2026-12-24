@@ -23,7 +23,7 @@ gyroid = GyroidCube(12, center=True, lattice_param=1.5,
 # Intersect: keep only the gyroid inside the sphere
 model = sphere & gyroid
 
-# Export to STL (CDT SDF + Butterworth low-pass + marching cubes)
+# Export to STL (smoothed, then marching cubes)
 print("Rendering and exporting gyroid sphere...")
 model.export("hello_gyroid_sphere.stl", only_largest_component=True)
 print("Saved: hello_gyroid_sphere.stl")
@@ -33,8 +33,8 @@ model.export("hello_gyroid_sphere_decimated.stl",
              only_largest_component=True, target_reduction=0.9)
 print("Saved: hello_gyroid_sphere_decimated.stl")
 
-# Visualize: full resolution surface with edges
-model.plot(mode="surf", show_edges=True)
+# Visualize: full resolution surface
+model.plot(mode="surf")
 
 # Visualize: decimated surface with edges for comparison
 model.plot(mode="surf", show_edges=True, target_reduction=0.9)
