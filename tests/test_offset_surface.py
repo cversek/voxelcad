@@ -132,7 +132,7 @@ def test_fast_smooth_with_an_offset_says_what_it_does():
 def test_without_scipy_the_error_names_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, 'scipy.ndimage', None)
     ball = Sphere(r=3, voxel_size=VS)
-    with pytest.raises(ImportError, match=r'voxelcad\[viz\]'):
+    with pytest.raises(ImportError, match='pip install scipy'):
         surface(ball, 1.0)
     assert ball.render_surface_mesh().n_cells > 0, "the part itself needs none"
 

@@ -124,7 +124,7 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
             services and file managers count.  With target_tris, the tighter
             of the two holds.
         repair: Close what decimation opened with one pass of pymeshfix, if it
-            is installed (pip install voxelcad[repair]).
+            is installed (pip install pymeshfix).
         max_volume_change: The largest change of the enclosed volume, as a
             share of the full mesh, that still counts as the same part.
         render_options: For render_surface_mesh(), such as mc_stride or
@@ -182,7 +182,7 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
         mesh = _light_repair(first)
         if mesh is None:
             faults.append("not repaired: pymeshfix is not installed "
-                          "(pip install voxelcad[repair])")
+                          "(pip install pymeshfix)")
         else:
             why = fault(mesh)
             if not why:

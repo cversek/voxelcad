@@ -110,7 +110,7 @@ mesh.save("part.stl")
 ```
 
 It raises `BudgetError` when no such mesh is found, and says what came out. Now and then decimation opens a few
-edges; `pip install "voxelcad[repair]"` adds the tool that closes them. `closure_report` works on any PyVista
+edges; `pip install pymeshfix` adds the tool that closes them. `closure_report` works on any PyVista
 mesh, also one read back from an STL file.
 
 ### Surface Texture
