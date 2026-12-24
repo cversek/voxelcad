@@ -73,6 +73,13 @@ def get_extensions():
             extra_link_args=omp['link'],
             define_macros=numpy_api_macro,
         ),
+        Extension(
+            "voxelcad._kernels._decimate",
+            ["src/voxelcad/_kernels/_decimate.pyx"],
+            include_dirs=[np.get_include()],
+            extra_compile_args=['-O3'],
+            define_macros=numpy_api_macro,
+        ),
     ]
 
     return cythonize(

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
+  being closed, and `watertight_to_budget()` gives a closed mesh of a part under
+  a number of triangles or a file size.
+- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a
+  mesh: a closed one stays closed and keeps its pieces, cavities and holes.
+  VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
+  used without the compiled kernel. A warning tells when `target_reduction` was
+  too much for a part.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
@@ -27,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An STL file written by way of a mesh holds its triangles as they are. PyVista
+  turned whole patches over next to an edge with four triangles, and a part of
+  138 mm^3 was read back as 93.
 - `render_surface_mesh()` returned the mesh of the first call whatever the
   options of the next one, and `export()` did the same where it goes through
   that mesh (`only_largest_component=True`, or no fused kernels). A second call
