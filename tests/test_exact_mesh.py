@@ -269,6 +269,42 @@ def test_a_flat_cone_keeps_its_rim(stride):
     assert rim[1] == pytest.approx(8, abs=1e-4)
 
 
+def test_a_new_patch_that_crosses_is_noticed():
+    """Triangles that did not move are not looked at, for the mesh from the
+    voxels does not cross itself; one that was put in can."""
+    points = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [.4, .4, 1],
+                       [.4, .4, -1], [3, 3, 0.]])
+    surfaces, _ = surfaces_at(box(8, 8, 8), [1, 1, 4])
+    net = exact_mesh._Net(surfaces, points, np.array([[0, 1, 2], [3, 4, 5]]))
+    net.place, net.back = points.copy(), np.ones(6, dtype=bool)
+    net.surface, net.calm = np.full(2, -1), np.zeros(2, dtype=bool)
+    assert len(net.crossed()) == 0
+    net.joined = np.array([True, False])
+    assert net.crossed().tolist() == [0, 1]
+    # And said, so that all is done again without a patch there
+    assert len(net.give_back(np.empty(0, dtype=int))) == 2
+
+
+def test_done_again_without_patches_where_one_got_stuck(monkeypatch):
+    real, kept, joining = exact_mesh._Net.give_back, [], []
+
+    def stuck(self, bad):
+        real(self, bad)
+        return np.array([[1., len(joining), 3]]) if len(joining) < 7 else []
+
+    def finish(self, real=exact_mesh._Net.finish):
+        if len(self.keep) > len(kept):
+            kept.append(self.keep)
+            joining.append(self.joining)
+        return real(self)
+
+    monkeypatch.setattr(exact_mesh._Net, 'give_back', stuck)
+    monkeypatch.setattr(exact_mesh._Net, 'finish', finish)
+    assert closure_report(exact(drilled('round_hole')[0]))['watertight']
+    assert [len(keep) for keep in kept[:3]] == [1, 2, 3]
+    assert joining[:5] == 5 * [True] and joining[-1] is False
+
+
 @pytest.mark.parametrize('sides, filled', [
     ([[1, 0, 4], [2, 1, 4], [3, 2, 4], [0, 3, 4]], True),
     # Here the edge that would mend it is in use on the other side
@@ -313,6 +349,15 @@ def test_ears():
     dart = np.array([[0, 0], [2, 1], [0, 2], [1, 1.]])
     assert exact_mesh._ears(dart, set()) is not None
     assert exact_mesh._ears(dart, {(1, 3), (3, 1)}) is None
+
+
+def test_few_points_go_back():
+    """Where the lattice is as fine as the samples, only the places themselves
+    keep the mesh of the voxels: 81 of 4162 points, and 267 before that."""
+    part = lattice()
+    mesh = exact(part, mc_stride=3)
+    value, _ = Shape(shape_of(part)).nearest(np.asarray(mesh.points, float), 1.)
+    assert (np.abs(value) > .02).sum() < .04 * mesh.n_points
 
 
 def random_part(rng):
