@@ -137,6 +137,79 @@ def one_way(mesh):
     return len(there) == len(runs) and all((b, a) in there for a, b in there)
 
 
+def n_crossing(mesh):
+    """Pairs of triangles through each other: all pairs, in whole numbers."""
+    points = np.rint(np.asarray(mesh.points, float) * 2**20).astype(object)
+    faces = mesh.faces.reshape(-1, 4)[:, 1:]
+    corners = np.asarray(mesh.points)[faces]
+    low, high = corners.min(axis=1), corners.max(axis=1)
+
+    def side(a, b, c, d):
+        u, v, w = b - a, c - a, d - a
+        volume = (u[0] * (v[1] * w[2] - v[2] * w[1])
+                  - u[1] * (v[0] * w[2] - v[2] * w[0])
+                  + u[2] * (v[0] * w[1] - v[1] * w[0]))
+        return (volume > 1e-4 * 8**20) - (volume < -1e-4 * 8**20)
+
+    def pierces(one, other):
+        a, b, c = points[faces[other]]
+        for i, j in faces[one][[[0, 1], [1, 2], [2, 0]]]:
+            if i in faces[other] or j in faces[other]:
+                continue
+            p, q = points[i], points[j]
+            if side(a, b, c, p) * side(a, b, c, q) < 0 and abs(
+                    side(p, q, a, b) + side(p, q, b, c) + side(p, q, c, a)) == 3:
+                return True
+        return False
+
+    return sum(
+        pierces(i, j) or pierces(j, i) for i in range(len(faces))
+        for j in i + 1 + np.flatnonzero(((low[i] <= high[i + 1:])
+                                         & (low[i + 1:] <= high[i])).all(axis=1)))
+
+
+def crossed_boxes():
+    """Two pieces that touch along lines.  Found by RT."""
+    a = Cube([24, 20, 14], center=True, voxel_size=1.0)
+    return a ^ a.rotate([0, 0, 1], 20).translate([5, 3, 2])
+
+
+def box_and_rod():
+    return Cube([24, 20, 14], center=True, voxel_size=1.0) ^ Cylinder(
+        20, r=6, center=True, voxel_size=1.0).rotate_x(20).translate([5, 3, 2])
+
+
+@pytest.mark.parametrize('part, options', [
+    (crossed_boxes, dict(exact=True, target_reduction=0.9)),
+    (box_and_rod, dict(target_reduction=0.95))])
+def test_a_reduced_mesh_does_not_cross_itself(kernel, monkeypatch, part,
+                                              options):
+    part = part()
+    small = part.render_surface_mesh(mc_stride=2, **options)
+    assert n_crossing(small) == 0
+    topology(small)
+    # Without looking for crossings there are some, or this shows nothing
+    monkeypatch.setattr(mr, 'AGAIN', 1)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter('always')
+        assert n_crossing(part.render_surface_mesh(
+            mc_stride=2, cache=False, **options)) > 0
+    assert any('pass through each other' in str(w.message) for w in said)
+
+
+def test_held_points_stay_and_the_rest_goes(kernel, sphere32):
+    mesh = sphere32.render_surface_mesh()
+    points, faces = np.asarray(mesh.points), mesh.faces.reshape(-1, 4)[:, 1:]
+    held = points[:, 2] > 0
+    kept, few = _kernels.collapse_edges(points, faces, 1000, held=held)
+    top = points[held]
+    near = np.abs(kept[:, None] - top[::97]).sum(axis=2).min(axis=0)
+    assert near.max() < 1e-5 and len(few) < len(faces)
+    assert (kept[:, 2] > 1e-5).sum() >= held.sum()
+    with pytest.raises(ValueError, match='held'):
+        _kernels.collapse_edges(points, faces, 1000, held=held[:-1])
+
+
 @pytest.mark.parametrize('stride', [1, 2])
 @pytest.mark.parametrize('seed', range(6))
 def test_the_kernel_keeps_closed_what_vtk_opens(kernel, seed, stride):
@@ -181,7 +254,7 @@ def test_pieces_cavities_and_holes_survive_any_reduction(kernel):
     full = part.render_surface_mesh(mc_stride=1)
     assert topology(full) == (4, 1)
     least = mr.decimate(full, 0.9999)
-    assert topology(least) == (4, 1) and least.n_cells < 60
+    assert topology(least) == (4, 1) and least.n_cells < 100
 
 
 def test_the_mesh_given_is_left_alone_and_its_precision_kept(kernel, sphere32):

@@ -16,6 +16,9 @@ the full surface when decimated, and 0.05 to 0.25 mm off from mc_stride=2.
 """
 import numpy as np
 
+from voxelcad import inputs
+from voxelcad.mesh_cross import cell_for, crossing_places, crossings
+
 #: A binary STL file: a header, then the triangles
 STL_HEADER_BYTES = 84
 STL_TRIANGLE_BYTES = 50
@@ -100,7 +103,9 @@ def decimate(mesh, reduction):
     With the compiled kernel a closed mesh stays closed, and keeps its pieces,
     cavities and holes, whatever the reduction.  It is as close to the full mesh
     as VTK's.  When no further triangle can go, more than asked for are left: a
-    piece keeps four, and a hole or a thin bridge its own few.
+    piece keeps four, and a hole or a thin bridge its own few.  Nor do triangles
+    come to pass through each other: where they would, the mesh stays as fine as
+    it was, and more triangles than asked for can be left.
 
     Without the kernel, and for a mesh that is open, VTK decimates.  Of 200
     closed gyroid parts it opened 91, mostly by single triangles too many or
@@ -122,10 +127,54 @@ def decimate(mesh, reduction):
         welded, faces = _welded(mesh)
         _, uses = _edges(faces, welded.n_points)
         if len(faces) and (uses == 2).all():
-            points, faces = collapse(welded.points, faces,
-                                     max(4, round(len(faces) * (1 - reduction))))
-            return _polydata(points.astype(mesh.points.dtype), faces)
+            target = max(4, round(len(faces) * (1 - reduction)))
+            return _polydata(*_collapsed(collapse, np.asarray(welded.points),
+                                         faces, target, mesh.points.dtype))
     return _decimate_vtk(mesh, reduction)
+
+
+#: Times to reduce a mesh again because triangles crossed
+AGAIN = 14
+#: Share of crossing triangles from which on the mesh is too coarse everywhere
+TOO_COARSE = 0.05
+
+
+def _collapsed(collapse, points, faces, target, dtype):
+    """Reduce, and where triangles then cross, reduce the full mesh again.
+
+    Where a few cross, the points around stay as they are, farther around each
+    time, and after three times what is held comes on top of the target.  Where
+    many do, the target was too low.  It ends at the full mesh."""
+    held = np.zeros(len(points), dtype=bool)
+    edge = float(np.median(np.linalg.norm(
+        points[faces[:, 0]] - points[faces[:, 1]], axis=1)))
+    near, wanted, holds, least, tree = 1.5 * edge, target, 0, None, None
+    for left in reversed(range(AGAIN)):
+        small, few = collapse(points, faces, wanted, held=held)
+        small = small.astype(dtype)
+        pairs = crossings(small, few, cell_for(small, few))
+        if least is None or len(pairs) < least[0]:
+            least = len(pairs), small, few
+        if len(pairs) == 0:
+            break
+        if left <= 4:           # nothing helped: straight to the full mesh
+            wanted = max(wanted, len(faces) * (5 - left) // 4)
+        elif len(pairs) > TOO_COARSE * len(few):
+            wanted = target = int(np.ceil(1.5 * max(wanted, len(few))))
+        else:
+            if tree is None:
+                from scipy.spatial import cKDTree
+                tree = cKDTree(points)
+            places = np.unique(crossing_places(small, few, pairs), axis=0)
+            around = tree.query_ball_point(places, near)
+            held[np.concatenate(around).astype(int)] = True
+            near, holds = min(1.3 * near, 2.5 * edge), holds + 1
+            if holds >= 3:
+                wanted = max(wanted, target + int(held[faces].all(axis=1).sum()))
+    if least[0] and not len(crossings(points, faces, cell_for(points, faces))):
+        inputs.warn(f"{least[0]} pairs of triangles pass through each other "
+                    f"after the reduction to {len(least[2])}. Remove fewer.")
+    return least[1:]
 
 
 def _polydata(points, faces):

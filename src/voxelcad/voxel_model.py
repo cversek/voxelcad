@@ -278,7 +278,8 @@ def _reduced(mesh, target_reduction):
     said = []
     if small.n_cells > 1.01 * wanted + 2:
         said.append(f"{small.n_cells} triangles are left, not {wanted}: every "
-                    f"piece, cavity and hole keeps a few")
+                    f"piece, cavity and hole keeps a few, and so do places "
+                    f"where triangles would cross")
     if abs(change) > 0.05:
         said.append(f"the volume went from {mesh.volume:.4g} to "
                     f"{small.volume:.4g}")

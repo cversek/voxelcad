@@ -130,3 +130,35 @@ def crossings(points, faces, cell, group=None, changed=None):
                                   *(points[plane[t, k]] for k in range(3)),
                                   TOUCH * cell)
     return pairs[crossed]
+
+
+def crossing_places(points, faces, pairs):
+    """Where pairs of triangles from crossings() meet, one point (n, 3) each."""
+    corners = np.asarray(points, dtype=float)[faces]
+    total, count = np.zeros((len(pairs), 3)), np.zeros(len(pairs))
+    for one, other in ((0, 1), (1, 0)):
+        line, plane = corners[pairs[:, one]], corners[pairs[:, other]]
+        normal = np.cross(plane[:, 1] - plane[:, 0], plane[:, 2] - plane[:, 0])
+        off = np.stack([_dot(line[:, k] - plane[:, 0], normal)
+                        for k in range(3)], axis=1)
+        for i in range(3):
+            j = (i + 1) % 3
+            k = np.flatnonzero(_pierces(line[:, i], line[:, j],
+                                        *plane.transpose(1, 0, 2), 0.0))
+            share = off[k, i] / (off[k, i] - off[k, j])
+            total[k] += line[k, i] + share[:, None] * (line[k, j] - line[k, i])
+            count[k] += 1
+    # One without: they meet within rounding.  The middle of both will do
+    middle = corners[pairs].mean(axis=(1, 2))
+    return np.where(count[:, None] > 0,
+                    total / np.maximum(count, 1)[:, None], middle)
+
+
+def cell_for(points, faces):
+    """A size of the cubes for crossings() that suits triangles of all sizes."""
+    corners = np.asarray(points, dtype=float)[faces]
+    box = corners.max(axis=1) - corners.min(axis=1)
+    cell = max(float(np.median(box.max(axis=1))), float(box.max()) * 1e-3)
+    while (np.floor(box / cell) + 1).prod(axis=1).sum() > 30 * len(faces) + 1e5:
+        cell *= 1.5
+    return cell

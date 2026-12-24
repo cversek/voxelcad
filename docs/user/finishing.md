@@ -32,6 +32,7 @@ A mesh read back from an STL file works too. Sizes are in MB of 1,000,000 bytes.
 - **Every piece, cavity and hole keeps a few triangles**, so a part of many crumbs cannot get very small.
 - **Mind the stride.** `watertight_to_budget(part)` starts from `render_surface_mesh()`, which keeps every sample (`mc_stride=1`), and `export()` from every second one. Reducing a gyroid of 400 voxels a side to a tenth took 50 s and 4 GB the first way, 10 to 18 s and 1.1 GB the second. Pass `mc_stride=2` to either for speed, or 1 for [thin walls](exporting.md#thin-walls-and-narrow-gaps).
 - **Don't use a coarser stride to get fewer triangles.** For the same number, a decimated mesh is closer to the part.
+- **Triangles don't come to pass through each other.** Where a reduction would do that, the mesh stays finer. So a strong one can leave more triangles than asked for, and a warning says so.
 - **PyVista's own `mesh.decimate()` opens some meshes**, most of all lattices whose walls are hardly a sample thick, and about one textured mesh in seven. The functions above cannot, with the [compiled kernel](troubleshooting.md#the-compiled-kernel-is-missing). Without it they use PyVista's, and `pip install pymeshfix` adds a repair that `watertight_to_budget` tries on what comes out open.
 
 ## Is the Mesh Closed?
