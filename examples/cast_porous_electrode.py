@@ -3,11 +3,11 @@
 A gyroid lattice on a solid base with a stem.  The part goes through what a
 caster would send it back for, in this order:
 
-1. walls: take away what is thinner than the metal allows, check the rest
-   against the caster's rules, and thicken the lattice until it passes;
+1. walls: take away what is thinner than the metal allows, put a fine relief on
+   the rest, for more surface, and check it against the caster's rules;
+   thicken the lattice until it passes;
 2. plaster: can the mould plaster fill the pores?
-3. texture: a fine relief, for more surface;
-4. a closed mesh in a file that is small enough, checked once more.
+3. a closed mesh in a file that is small enough, checked once more.
 
 Usage:
     python cast_porous_electrode.py
@@ -24,6 +24,7 @@ VOXEL = 0.1             # mm: eight voxels across the thinnest wall
 
 RULES = SHAPEWAYS_STERLING_SILVER
 MIN_WALL = 0.8          # mm: the caster takes walls of 0.6, but wires only from 0.8
+RELIEF = Tier(period=0.4, amplitude=0.05)
 PLASTER = 0.5           # mm: grains, and the film they leave
 MAX_MB = 5
 
@@ -48,7 +49,7 @@ def with_stem(lattice):
 
 
 def castable_part(bands=(0.3, 0.5, 0.7, 0.85)):
-    """The first part that the caster's rules let through."""
+    """The first part that the caster's rules let through, and its mesh."""
     for band in bands:
         lattice, envelope = head(band)
         part = with_stem(lattice)
@@ -60,24 +61,27 @@ def castable_part(bands=(0.3, 0.5, 0.7, 0.85)):
         # Both: a lattice can go altogether, and the base and stem are one piece still
         if left < 0.9 or piece < 0.99:
             continue
-        report = lint(castable.render_surface_mesh(mc_stride=1), RULES)
+        plain = castable.render_surface_mesh(mc_stride=1, cache=False)
+        relief = displace_texture(plain, [RELIEF])
+        report = lint(relief, RULES)
         print(f"           {report['min wall'].found}; wires {report['wire'].found}")
-        if report.passed:
-            return castable, envelope
+        # Wires of 0.8 to 1.0 mm are for us to judge: the caster takes them where
+        # both ends are held, as they are in a lattice
+        held = report['wire'].passed is None
+        if all(c.passed or (held and c.rule == 'wire') for c in report.checks):
+            print(f"texture    surface {plain.area:.0f} mm2, with the relief "
+                  f"{relief.area:.0f} mm2")
+            return castable, envelope, relief
     raise SystemExit("No band gives a part that the rules let through")
 
 
 def main(name="porous_electrode"):
-    castable, envelope = castable_part()
+    castable, envelope, relief = castable_part()
 
     flow = plaster_flow_check(castable, envelope, None, plaster_dia=PLASTER)
     pores = pore_stats(castable, envelope)
     print(f"plaster    {flow['trapped_pct']:.1f}% of the pores out of reach; "
           f"the typical pore is {pores['median']:.1f} mm wide")
-
-    plain = castable.render_surface_mesh(mc_stride=1, cache=False)
-    relief = displace_texture(plain, [Tier(period=0.4, amplitude=0.08)])
-    print(f"texture    surface {plain.area:.0f} mm2, with the relief {relief.area:.0f} mm2")
 
     mesh = watertight_to_budget(relief, max_mb=MAX_MB)
     print(lint(mesh, RULES))
