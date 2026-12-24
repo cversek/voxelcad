@@ -1,12 +1,10 @@
 """Find triangles of a mesh that pass through each other."""
 import numpy as np
 
+from voxelcad._vectors import dot
+
 #: Lengths below this share of the cell size count as touching, not crossing
 TOUCH = 1e-6
-
-
-def _dot(a, b):
-    return np.einsum('...i,...i->...', a, b)
 
 
 def _neighbors(low, high, cell, group, changed):
@@ -61,14 +59,14 @@ def _pierces(start, end, a, b, c, least):
     """Whether segments pass through the inside of triangles a, b, c."""
     normal = np.cross(b - a, c - a)
     off = np.linalg.norm(normal, axis=1) * least
-    one, two = _dot(start - a, normal), _dot(end - a, normal)
+    one, two = dot(start - a, normal), dot(end - a, normal)
     through = ((one > off) & (two < -off)) | ((one < -off) & (two > off))
     k = np.flatnonzero(through)
     start, along, a, b, c = start[k], (end - start)[k], a[k], b[k], c[k]
     turns = []
     for p, q in ((a, b), (b, c), (c, a)):
         size = np.linalg.norm(along, axis=1) * np.linalg.norm(q - p, axis=1)
-        turn = _dot(along, np.cross(p - start, q - start))
+        turn = dot(along, np.cross(p - start, q - start))
         turns.append(np.where(np.abs(turn) > least * size, np.sign(turn), 0))
     through[k] = np.abs(np.sum(turns, axis=0)) == 3
     return through
@@ -115,10 +113,10 @@ def crossings(points, faces, cell, group=None, changed=None):
     # Most lie to one side of each other's plane
     normal = np.cross(corners[:, 1] - corners[:, 0],
                       corners[:, 2] - corners[:, 0])
-    off = TOUCH * cell * np.sqrt(_dot(normal, normal))
+    off = TOUCH * cell * np.sqrt(dot(normal, normal))
     for one, other in ((0, 1), (1, 0)):
         a, b = pairs[:, one], pairs[:, other]
-        side = np.stack([_dot(corners[b, k] - corners[a, 0], normal[a])
+        side = np.stack([dot(corners[b, k] - corners[a, 0], normal[a])
                          for k in range(3)])
         pairs = pairs[(side.min(axis=0) < -off[a]) & (side.max(axis=0) > off[a])]
     crossed = np.zeros(len(pairs), dtype=bool)
@@ -141,7 +139,7 @@ def crossing_places(points, faces, pairs):
     for one, other in ((0, 1), (1, 0)):
         line, plane = corners[pairs[:, one]], corners[pairs[:, other]]
         normal = np.cross(plane[:, 1] - plane[:, 0], plane[:, 2] - plane[:, 0])
-        off = np.stack([_dot(line[:, k] - plane[:, 0], normal)
+        off = np.stack([dot(line[:, k] - plane[:, 0], normal)
                         for k in range(3)], axis=1)
         for i in range(3):
             j = (i + 1) % 3

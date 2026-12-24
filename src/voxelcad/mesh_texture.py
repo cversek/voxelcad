@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from voxelcad._vectors import face_normals
 from voxelcad.mesh_cross import crossings
 from voxelcad.mesh_repair import _welded
 
@@ -98,15 +99,9 @@ PRIMITIVES = {'cube_corner': _cube_corner, 'pyramid': _pyramid,
 _WHOLE_SHIFT = {'cube_corner': (0.75 ** 0.5, 1.5)}
 
 
-def _across(points, faces):
-    """Normals of the triangles, twice as long as their area."""
-    a, b, c = (points[faces[:, k]] for k in range(3))
-    return np.cross(b - a, c - a)
-
-
 def _point_normals(points, faces):
     """Unit normals of the points, each triangle counting by its area."""
-    across = _across(points, faces)
+    across = face_normals(points, faces)
     normals = np.zeros_like(points)
     for k in range(3):
         np.add.at(normals, faces[:, k], across)
@@ -211,7 +206,7 @@ def _eased(points, faces, normals, move, neighbours):
     """
     if not len(faces) or not move.any():
         return move
-    before = _across(points, faces)
+    before = face_normals(points, faces)
     size = np.linalg.norm(before, axis=1)
     wide = size > 1e-3 * np.median(size)
     cell = 1.5 * np.sqrt(size.mean())
@@ -221,7 +216,8 @@ def _eased(points, faces, normals, move, neighbours):
     move = move.copy()
     for _ in range(MOST_EASING):
         moved = points + move[:, None] * normals
-        bad = wide & (np.einsum('ij,ij->i', before, _across(moved, faces)) < 0)
+        bad = wide & (np.einsum(
+            'ij,ij->i', before, face_normals(moved, faces)) < 0)
         if not bad.any():
             pairs = crossings(moved, faces, cell, changed=changed)
             changed[:] = False

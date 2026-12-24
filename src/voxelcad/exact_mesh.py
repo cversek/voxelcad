@@ -30,6 +30,7 @@ import copy
 
 import numpy as np
 
+from voxelcad._vectors import dot, face_normals, unit
 from voxelcad.mesh_cross import crossings
 from voxelcad.shape_tree import Shape
 
@@ -69,20 +70,6 @@ AGAIN = 6
 LEFT = 3
 #: Points nearer than this to each other, in samples, are in one place
 APART = 1e-4
-
-
-def _dot(a, b):
-    return np.einsum('...i,...i->...', a, b)
-
-
-def _unit(vectors):
-    size = np.sqrt(_dot(vectors, vectors))[..., None]
-    return vectors / np.maximum(size, 1e-300)
-
-
-def _face_normals(points, faces):
-    a, b, c = (points[faces[:, k]] for k in range(3))
-    return np.cross(b - a, c - a)
 
 
 def _sum_at(where, vectors, n):
@@ -211,7 +198,7 @@ class _Surfaces:
                       + 1e-9 * np.eye(surfaces.shape[1]))
             pull = np.linalg.solve(square, off[..., None])[..., 0]
             move = np.einsum('nmi,nm->ni', slope, pull)
-            size = np.sqrt(_dot(move, move))
+            size = np.sqrt(dot(move, move))
             points[todo] -= move * np.minimum(
                 1, self.step / np.maximum(size, 1e-300))[:, None]
         arrived = np.ones(len(points), dtype=bool)
@@ -227,7 +214,7 @@ class _Surfaces:
         smooth = (side != 0).all(axis=1)
 
         def facing(slopes, t):
-            return _dot(slopes[:, 0], slopes[:, 1]) * side[t].prod(axis=1)
+            return dot(slopes[:, 0], slopes[:, 1]) * side[t].prod(axis=1)
 
         # First a quick look: near the place they face nearly one way
         t = np.flatnonzero(smooth)
@@ -251,7 +238,7 @@ class _Surfaces:
         ends = np.abs(self.value(points)) < self.exactly
         t = np.flatnonzero(ends)
         signs = 2.0 * np.array(list(np.ndindex(*(2,) * slopes.shape[1]))) - 1
-        ways = _unit(np.einsum('sm,nmi->sni', signs, slopes[t]))
+        ways = unit(np.einsum('sm,nmi->sni', signs, slopes[t]))
         filled = self.value((points[t] + self.beside * ways).reshape(-1, 3)
                             ).reshape(len(signs), -1) < 0
         # Each surface must matter: past a corner an edge runs on, and there one
@@ -275,11 +262,11 @@ class _Surfaces:
             self.reach * min(surfaces.shape[1], 2))
         # Two that lie in one place make no edge, nor a corner with a third
         for i, j in np.argwhere(np.triu(np.ones(2 * (slopes.shape[1],)), 1)):
-            good &= np.abs(_dot(slopes[:, i], slopes[:, j])) < SMOOTH
+            good &= np.abs(dot(slopes[:, i], slopes[:, j])) < SMOOTH
         t = np.flatnonzero(good)
         ends, out = self._ends_part(moved[t], slopes[t])
         if normal is not None and surfaces.shape[1] == 1:
-            ends &= _dot(slopes[t, 0], normal[t]) * out > FOLDED
+            ends &= dot(slopes[t, 0], normal[t]) * out > FOLDED
         good[t] = ends
         return moved, good
 
@@ -339,7 +326,7 @@ class _Net:
         #: Points that must stay, for others hold on to them
         self.held = np.zeros(len(self.base), dtype=bool)
         #: Normal each triangle had, or the one it is a piece of
-        self.was = _face_normals(self.base, self.faces)
+        self.was = face_normals(self.base, self.faces)
         self.origin = np.arange(len(self.faces))
         #: Triangles with nothing to cut or to slide around them
         self.calm = np.ones(len(self.faces), dtype=bool)
@@ -347,7 +334,7 @@ class _Net:
         self.joined = np.zeros(len(self.faces), dtype=bool)
         #: Places where triangles are cut, but not joined
         self.keep, self.joining = np.empty((0, 3)), True
-        self.normal = _unit(sum(_sum_at(self.faces[:, k], self.was,
+        self.normal = unit(sum(_sum_at(self.faces[:, k], self.was,
                                         len(self.base)) for k in range(3)))
         self.place, self.labels = surfaces.nearest(self.base, self.normal,
                                                    self.base)
@@ -392,7 +379,7 @@ class _Net:
         """New points amid the points `ends` (n, m), where the surfaces of these
         meet, else on the nearest one.  Returns their numbers."""
         start, base = self.place[ends].mean(axis=1), self.base[ends].mean(axis=1)
-        normal = _unit(self.normal[ends].sum(axis=1))
+        normal = unit(self.normal[ends].sum(axis=1))
         choices = np.stack([np.stack(
             [self.labels[ends[:, k], i] for k, i in enumerate(which)], axis=1)
             for which in sets], axis=1)
@@ -471,8 +458,8 @@ class _Net:
         side = shape.sides[surface].astype(float)
         # Inside an exclusive or a surface faces either way
         either = side == 0
-        side[either] = np.sign(_dot(slope[either], self.was[t[either]]))
-        return _dot(normal, slope) * side <= FOLDED
+        side[either] = np.sign(dot(slope[either], self.was[t[either]]))
+        return dot(normal, slope) * side <= FOLDED
 
     def folded(self, t):
         """Which of the triangles t lie folded: turned against the surface they
@@ -480,17 +467,17 @@ class _Net:
         points = self.place.astype(np.float32).astype(float)
         back = self.back[self.faces[t]]
         t, back = t[~back.all(axis=1)], back[~back.all(axis=1)]
-        normal = _unit(_face_normals(points, self.faces[t]))
+        normal = unit(face_normals(points, self.faces[t]))
         on_one = (self.surface[t] >= 0) & ~back.any(axis=1)
         bad = (normal == 0).all(axis=1)
         bad[on_one] |= self._wrong_way(t[on_one], normal[on_one])
         # Inside an exclusive or the surface does not tell which way is right
         k = np.flatnonzero(~on_one | (
             self.surfaces.shape.sides[self.surface[t]] == 0))
-        beside = _face_normals(points, self.faces[self._beside(t[k]).ravel()])
-        turn = _dot(_unit(beside).reshape(-1, 3, 3), normal[k, None])
+        beside = face_normals(points, self.faces[self._beside(t[k]).ravel()])
+        turn = dot(unit(beside).reshape(-1, 3, 3), normal[k, None])
         bad[k] |= (turn < BENT).any(axis=1) | (
-            _dot(normal[k], _unit(self.was[t[k]])) < -0.5)
+            dot(normal[k], unit(self.was[t[k]])) < -0.5)
         return t[bad]
 
     def _around(self, points):
@@ -1018,8 +1005,8 @@ class _Net:
             changed[near] = True
             bad = self.folded(near)
         t = np.flatnonzero(self.back[self.faces].all(axis=1))
-        normal = _unit(_face_normals(self.base, self.faces[t]))
-        t = np.append(t[_dot(normal, _unit(self.was[t])) < -0.5],
+        normal = unit(face_normals(self.base, self.faces[t]))
+        t = np.append(t[dot(normal, unit(self.was[t])) < -0.5],
                       self.crossed(~self.calm))
         return self.base[self.faces[t]].mean(axis=1)
 

@@ -26,6 +26,8 @@ along to get closer.  Such a point is one of two things.
 """
 import numpy as np
 
+from voxelcad._vectors import dot, unit
+
 #: Faces that differ from opposite by less than this many degrees enclose a
 #: thickness; by more, an edge.  So a wedge of this angle is where edges begin.
 OPPOSED = 30.0
@@ -50,15 +52,6 @@ WIRE_WIDTH = 2.5
 ACROSS = 32
 #: A place up to this many times as thick belongs to the same sheet.
 SAME = 1.25
-
-
-def _dot(a, b):
-    return np.einsum('ij,ij->i', a, b)
-
-
-def _unit(a):
-    length = np.linalg.norm(a, axis=1, keepdims=True)
-    return np.divide(a, length, out=np.zeros_like(a), where=length > 0)
 
 
 def _cut(corners, longest, most):
@@ -95,7 +88,7 @@ def _halves(corners, edges):
 def _between(p, q, r, s):
     """The closest points of the segments p-q and r-s, all (n, 3)."""
     u, v, w = q - p, s - r, p - r
-    a, b, c, d, e = _dot(u, u), _dot(u, v), _dot(v, v), _dot(u, w), _dot(v, w)
+    a, b, c, d, e = dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w)
     with np.errstate(divide='ignore', invalid='ignore'):
         slant = a * c - b * b
         x = np.where(slant > 1e-9 * a * c, (b * e - c * d) / slant, 0.5)
@@ -141,7 +134,7 @@ class Surface:
         double = np.linalg.norm(across, axis=1)
         edges = np.linalg.norm(self.corners - np.roll(self.corners, -1, axis=1),
                                axis=2)
-        self._true_normals = _unit(across)
+        self._true_normals = unit(across)
         self.longest = edges.max(axis=1)
         #: So narrow that rounding decides which way they face
         self.sliver = double <= self.skin * self.longest
@@ -164,12 +157,12 @@ class Surface:
             directions = double[:, None] * self.normals
             around = self._add_up(directions, a, b)
             total = np.linalg.norm(around, axis=1)
-            on_its_back = (_dot(around, self.normals) < -0.5 * total) & (
+            on_its_back = (dot(around, self.normals) < -0.5 * total) & (
                 double < 0.5 * total)
             self.normals = np.where((low | on_its_back)[:, None],
-                                    _unit(directions + around), self.normals)
+                                    unit(directions + around), self.normals)
         #: Triangles that face elsewhere than the surface they are in
-        self.fold = self.sliver | (_dot(self.normals, self._true_normals) < 0.9)
+        self.fold = self.sliver | (dot(self.normals, self._true_normals) < 0.9)
 
     def _low_patches(self, double, a, b, detail):
         """Triangles in patches lower than `detail`.  A patch is what bends by
@@ -177,7 +170,7 @@ class Surface:
         narrow facets of a fine round part are one, and not low."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
-        flat = _dot(self._true_normals[a], self._true_normals[b]) > np.cos(
+        flat = dot(self._true_normals[a], self._true_normals[b]) > np.cos(
             np.radians(PATCH))
         n, patch = connected_components(coo_matrix(
             (np.ones(flat.sum(), bool), (a[flat], b[flat])), (len(double),) * 2),
@@ -204,16 +197,16 @@ class Surface:
         """The mean direction of the triangles around, two steps far."""
         for _ in range(2):
             directions = directions + self._add_up(directions, a, b)
-        return _unit(directions)
+        return unit(directions)
 
     def _creases(self):
         start, end = self.edges.T
         a, b = self._sides
         p, q = self.points[start], self.points[end]
-        along = _unit(q - p)
+        along = unit(q - p)
         into_a = np.cross(self.normals[a], along)
         into_b = np.cross(along, self.normals[b])
-        cosine = np.clip(_dot(self.normals[a], self.normals[b]), -1, 1)
+        cosine = np.clip(dot(self.normals[a], self.normals[b]), -1, 1)
         angle = np.arccos(cosine)
         sure = ~(self.sliver[a] | self.sliver[b])
         length = np.linalg.norm(q - p, axis=1)
@@ -232,7 +225,7 @@ class Surface:
         self._crease = {}
         sharp = sure & (angle > np.radians(CREASE)) & (length > self.skin) & ~(
             self.low[a] | self.low[b])
-        hollow = _dot(self.normals[a], into_b) > 0
+        hollow = dot(self.normals[a], into_b) > 0
         middle = self.normals[a] + self.normals[b]
         tips = self._tips()
         for sign, mine in ((-1, sharp & hollow), (1, sharp & ~hollow)):
@@ -241,7 +234,7 @@ class Surface:
                 two=self.normals[b[mine]], angle=angle[mine],
                 into=np.stack([into_a[mine], into_b[mine], along[mine],
                                -along[mine]], 1),
-                middle=_unit(middle[mine]), tips=tips[sign])
+                middle=unit(middle[mine]), tips=tips[sign])
 
     def _tips(self):
         """Corners where the faces around differ from their mean by more than
@@ -253,11 +246,11 @@ class Surface:
             for axis in range(3):
                 mean[:, axis] += np.bincount(
                     self.faces[good, k], self.normals[good, axis], n)
-        mean = _unit(mean)
+        mean = unit(mean)
         off = np.zeros(n)
         for k in range(3):
             v = self.faces[good, k]
-            np.maximum.at(off, v, 1 - _dot(mean[v], self.normals[good]))
+            np.maximum.at(off, v, 1 - dot(mean[v], self.normals[good]))
         pointed = off > 1 - np.cos(np.radians(CREASE))
         # The ways along the surface: the edges, and the middle of each face
         at, rays = [], []
@@ -265,9 +258,9 @@ class Surface:
             mine = np.flatnonzero(pointed[self.faces[:, k]])
             corner = self.corners[mine]
             here = corner[:, k]
-            after, before = (_unit(corner[:, (k + i) % 3] - here) for i in (1, 2))
+            after, before = (unit(corner[:, (k + i) % 3] - here) for i in (1, 2))
             at.append(np.repeat(self.faces[mine, k], 2))
-            rays.append(np.stack([after, _unit(np.cross(
+            rays.append(np.stack([after, unit(np.cross(
                 self.normals[mine], after - before))], 1).reshape(-1, 3))
         at, rays = np.concatenate(at), np.concatenate(rays)
         order = np.argsort(at, kind='stable')
@@ -275,7 +268,7 @@ class Surface:
         number = np.cumsum(pointed) - 1
         owner, mean = number[at], mean[pointed]
         rise = np.zeros(pointed.sum())
-        np.add.at(rise, owner, _dot(rays, mean[owner]))
+        np.add.at(rise, owner, dot(rays, mean[owner]))
         tips = {}
         for sign, mine in ((-1, rise > 0), (1, rise < 0)):
             renumber = np.cumsum(mine) - 1
@@ -318,7 +311,7 @@ class Surface:
         # A ray may run along an edge and count it twice, so ask three times
         for _ in range(3):
             left = np.flatnonzero(wrong)
-            way = _unit(normals[left] + 0.7 * _unit(
+            way = unit(normals[left] + 0.7 * unit(
                 rng.normal(size=(len(left), 3))))
             b = a[left] + 2 * self.size * way
             for i, p, q, d in zip(left, a[left].tolist(), b.tolist(), way):
@@ -391,7 +384,7 @@ def _off(surface, ways, hit):
     ok = hit >= 0
     ok[ok] = ~surface.sliver[hit[ok]]
     off[ok] = np.degrees(np.arccos(np.clip(np.abs(
-        _dot(ways[ok], surface.normals[hit[ok]])), 0, 1)))
+        dot(ways[ok], surface.normals[hit[ok]])), 0, 1)))
     return off
 
 
@@ -411,11 +404,11 @@ def _from_faces(surface, sign, limits, reach):
         # Both the ray and the surface around must say so.  On a rough wire a ray
         # can start askew and cut off a part of it only.
         ok = (off < OPPOSED) & (
-            _dot(surface.facing[parent], surface.facing[hit])
+            dot(surface.facing[parent], surface.facing[hit])
             < -np.cos(np.radians(OPPOSED)))
         # Going in, the first face is met from behind; going out, from in front
         wrong = (hit >= 0) & (off < 80)
-        wrong[wrong] = sign * _dot(way[wrong], surface.normals[hit[wrong]]) > 0
+        wrong[wrong] = sign * dot(way[wrong], surface.normals[hit[wrong]]) > 0
         odd.append(np.column_stack([start, normal])[
             wrong & ~surface.fold[parent]])
         ok &= ~wrong
@@ -463,7 +456,7 @@ def _steepness(crease, lines, tips, ways):
         rows = np.repeat(np.arange(len(tips)), many)
         at = np.repeat(first - np.cumsum(many) + many, many) + np.arange(len(rows))
         lean = np.zeros(len(tips))
-        np.maximum.at(lean, rows, _dot(around[at], ways[rows]))
+        np.maximum.at(lean, rows, dot(around[at], ways[rows]))
     return np.degrees(np.arcsin(np.clip(lean, 0, 1)))
 
 
@@ -480,7 +473,7 @@ def _from_creases(surface, sign, limits, reach):
                                          - fan * pieces, fan * pieces)
     along = (k // fan[each] + 0.5) / pieces[each]
     turn = (k % fan[each] + 1) / (fan[each] + 1) * crease['angle'][each]
-    side = _unit(crease['two'] - _dot(crease['one'], crease['two'])[:, None]
+    side = unit(crease['two'] - dot(crease['one'], crease['two'])[:, None]
                  * crease['one'])
     way = sign * (np.cos(turn)[:, None] * crease['one'][each]
                   + np.sin(turn)[:, None] * side[each])
@@ -491,7 +484,7 @@ def _from_creases(surface, sign, limits, reach):
     height = (np.arange(FAN) + 0.5) / FAN
     turn = np.arange(FAN) * np.pi * (3 - np.sqrt(5))
     axis = sign * tips['mean']
-    x = _unit(np.cross(axis, np.eye(3)[np.abs(axis).argmin(axis=1)]))
+    x = unit(np.cross(axis, np.eye(3)[np.abs(axis).argmin(axis=1)]))
     y = np.cross(axis, x)
     ways = (height[:, None, None] * axis + np.sqrt(1 - height ** 2)[:, None, None]
             * (np.cos(turn)[:, None, None] * x + np.sin(turn)[:, None, None] * y))
@@ -510,7 +503,7 @@ def _from_creases(surface, sign, limits, reach):
         far += 2 * surface.skin
         off = _off(surface, way, hit)
         ok = off < (5 if square else 15)
-        ok[ok] = sign * _dot(way[ok], surface.normals[hit[ok]]) < 0
+        ok[ok] = sign * dot(way[ok], surface.normals[hit[ok]]) < 0
         # A ray askew through a round part is a little short
         askew = far[ok] * (1 - np.cos(np.radians(off[ok])))
         found.append(Chords(start[ok], way[ok], far[ok],
@@ -571,10 +564,10 @@ def _crease_to_crease(surface, sign, limits, reach):
             i, j = others[some[:, 0]], others[some[:, 1]]
             x, y = _between(a[i], b[i], a[j], b[j])
             length = np.linalg.norm(y - x, axis=1)
-            way = _unit(y - x)
+            way = unit(y - x)
             ok = (length > 8 * surface.skin) & (length < reach)
-            ok &= (sign * _dot(way, middle[i]) > 0) & (
-                sign * _dot(way, middle[j]) < 0)
+            ok &= (sign * dot(way, middle[i]) > 0) & (
+                sign * dot(way, middle[j]) < 0)
             i, j, x, way, length = (v[ok] for v in (i, j, x, way, length))
             steep = steepness(i, way) + steepness(j, -way)
             ok = steep < 10
@@ -636,7 +629,7 @@ def thin_places(surface, limits, outside=False):
 
 def _around(way):
     """ACROSS directions at right angles to each way, (ACROSS, n, 3)."""
-    x = _unit(np.cross(way, np.eye(3)[np.abs(way).argmin(axis=1)]))
+    x = unit(np.cross(way, np.eye(3)[np.abs(way).argmin(axis=1)]))
     y = np.cross(way, x)
     turn = (np.arange(ACROSS) * 2 * np.pi / ACROSS)[:, None, None]
     return np.cos(turn) * x + np.sin(turn) * y
@@ -661,7 +654,7 @@ def _walk(surface, at, way, ahead, t):
     that ends, the way across there, and where the faces stayed as close."""
     alike = np.ones(len(t), bool)
     for _ in range(4):
-        ahead = _unit(ahead - _dot(ahead, way)[:, None] * way)
+        ahead = unit(ahead - dot(ahead, way)[:, None] * way)
         free, _ = surface.cast(at, ahead, 1.5 * t)
         at = at + np.minimum(0.75 * t, free / 2)[:, None] * ahead
         up, one = surface.cast(at, way, 2 * t)
@@ -669,8 +662,8 @@ def _walk(surface, at, way, ahead, t):
         alike &= up + down < SAME * t
         up, down = (np.where(alike, x, 0) for x in (up, down))
         at = at + ((up - down) / 2)[:, None] * way
-        square = _unit(surface.normals[one] - surface.normals[two])
-        turn = alike & (_dot(square, way) > np.cos(np.radians(45)))
+        square = unit(surface.normals[one] - surface.normals[two])
+        turn = alike & (dot(square, way) > np.cos(np.radians(45)))
         way = np.where(turn[:, None], square, way)
     return at, way, alike
 
@@ -692,8 +685,8 @@ def are_wires(surface, chords, size):
     wires = np.zeros(len(chords), bool)
     wires[first] = _across_wires(surface, chords[first])
     asked = first[cube]
-    alike = ~wires[asked] & (np.abs(_dot(chords.way, chords.way[asked])) > 0.97)
-    alike &= np.abs(_dot(middle - middle[asked], chords.way[asked])
+    alike = ~wires[asked] & (np.abs(dot(chords.way, chords.way[asked])) > 0.97)
+    alike &= np.abs(dot(middle - middle[asked], chords.way[asked])
                     ) < 0.25 * chords.length[asked]
     alike &= np.abs(chords.length - chords.length[asked]
                     ) < 0.05 * chords.length[asked]
@@ -741,7 +734,7 @@ def widths_of_wires(surface, chords):
     for sign in (1, -1):
         hit = surface.cast(middle, sign * way, t)[1]
         lean = np.maximum(lean, np.where(hit >= 0, 1 - np.abs(
-            _dot(way, surface.facing[hit])), 0))
+            dot(way, surface.facing[hit])), 0))
     at = np.flatnonzero(~chords.crease & (lean > 1 - np.cos(np.radians(8))))
     middle, way, t = middle[at], way[at], t[at]
     # Along the wire it goes on the longest

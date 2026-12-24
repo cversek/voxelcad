@@ -6,6 +6,7 @@ import pytest
 
 import voxelcad.mesh_texture as mt
 from voxelcad import Cube, Cylinder, GyroidCube, Sphere
+from voxelcad._vectors import face_normals
 from voxelcad.mesh_repair import closure_report, watertight_to_budget
 from voxelcad.mesh_texture import Tier, displace_texture
 
@@ -146,7 +147,7 @@ def test_no_triangle_turns_over_in_an_inner_corner(part, sign, pattern):
     full = part().render_surface_mesh()
     tier = Tier(period=0.4, amplitude=0.16, sign=sign)
     f = triangles(full)
-    before, after = (mt._across(np.asarray(m.points, dtype=float), f)
+    before, after = (face_normals(np.asarray(m.points, dtype=float), f)
                      for m in (full, displace_texture(full, tier, pattern)))
     size = np.linalg.norm(before, axis=1)
     # A sliver of the rounding is none
