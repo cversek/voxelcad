@@ -248,8 +248,9 @@ def test_common_holes_have_no_chips(name):
         np.abs(hole(x, y)) < 1e-4]
     assert len(wall) > 1000
     true = np.vstack([top, wall])
-    for degrees, shift in ((0, .1), (1, .3), (17, .6), (45, .2)):
-        axis = [0, 0, 1] if degrees < 20 else AXIS
+    up = [0, 0, 1]
+    for degrees, axis, shift in ((0, up, .1), (1, up, .3), (3, AXIS, .2),
+                                 (17, up, .6), (52, up, .2), (80, up, .2)):
         turn, _ = part.rotate(axis, degrees, return_matrices=True)
         mesh = exact(part.rotate(axis, degrees).translate([shift, 0, shift]))
         assert_sound(mesh, 1)
@@ -266,6 +267,31 @@ def test_a_flat_cone_keeps_its_rim(stride):
         part.render_surface_mesh(mc_stride=stride), exact(part, mc_stride=stride))]
     assert rim[0] < 7.2
     assert rim[1] == pytest.approx(8, abs=1e-4)
+
+
+@pytest.mark.parametrize('sides, filled', [
+    ([[1, 0, 4], [2, 1, 4], [3, 2, 4], [0, 3, 4]], True),
+    # Here the edge that would mend it is in use on the other side
+    ([[1, 0, 3], [2, 1, 3]], False)])
+def test_a_folded_patch_is_filled_anew(sides, filled):
+    """Four points of a box's top, with an inner corner at the last one, joined
+    across that corner: one of the two triangles lies upside down."""
+    points = np.array([[0, 0, 4], [2, 1, 4], [0, 2, 4], [1, 1, 4], [1, 1, 2.]])
+    faces = np.array([[0, 1, 2], [0, 2, 3]] + sides)
+    surfaces, (top,) = surfaces_at(box(8, 8, 8), [1, 1, 4])
+    net = exact_mesh._Net(surfaces, points, faces)
+    net.surface = np.array([top, top] + len(sides) * [-1])
+    net.place, net.back = points.copy(), np.zeros(5, dtype=bool)
+    left = net._refill(np.array([1]))
+    ends = np.sort(net.faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    assert (np.unique(ends, axis=0, return_counts=True)[1] == 2).all()
+    assert len(left) == (0 if filled else 1)
+    assert ([1, 3] in ends[:].tolist()) and len(net.faces) == len(faces)
+    if filled:
+        flat = net.faces[net.surface == top]
+        corner = points[flat]
+        up = np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])
+        assert (up[:, 2] > 0).all() and len(flat) == 2
 
 
 def test_ears():
