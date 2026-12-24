@@ -470,7 +470,8 @@ def test_an_unknown_format_names_the_known_ones(tmp_path, name):
 # --- An empty part ------------------------------------------------------------
 
 BALL = Sphere(2, voxel_size=0.4)
-ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)      # between the voxels
+ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)
+ROD.grid = VoxelGrid((-0.4, 0.4), (-0.4, 0.4), (-0.4, 5.6), 0.4)     # between voxels
 FAR = BALL.translate([90, 0, 0])
 
 

@@ -166,7 +166,8 @@ def turns(points, faces, p):
     a, b, c = (points[faces[:, i]].astype(float) for i in range(3))
     count = np.zeros(p.shape[:2])
     for i, line in enumerate(p):
-        x, y = line[0, :2]
+        # A hair beside it: on an edge it would meet neither triangle
+        x, y = line[0, :2] + (1.3e-5, 2.9e-5)
         def side(u, v):
             return (u[:, 0] - x)*(v[:, 1] - y) - (u[:, 1] - y)*(v[:, 0] - x)
         ab, bc, ca = side(a, b), side(b, c), side(c, a)

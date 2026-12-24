@@ -412,17 +412,16 @@ class VoxelModel:
         part._rendered = part.voxel_data
         return part
 
-    def _set_box(self, low, high, voxel_size, room=0.0):
+    def _set_box(self, low, high, voxel_size):
         """Give a shape its box, and a grid around it.
 
         The grid has a voxel more on each side, so that the zero-crossing of
-        the distance field never touches its border, and `room` besides.
+        the distance field never touches its border.
         """
         size = inputs.voxel_size(
             ENV.voxel_size if voxel_size is None else voxel_size)
         self._box = np.array((low, high), dtype=float)
-        pad = size + room
-        self.grid = VoxelGrid(*zip(self._box[0] - pad, self._box[1] + pad),
+        self.grid = VoxelGrid(*zip(self._box[0] - size, self._box[1] + size),
                               voxel_size=size)
 
     @property
@@ -1642,7 +1641,23 @@ class VoxelModel:
 
     def _transform(self, M4, M4inv):
         """The part moved by a 4x4 matrix, given with its inverse."""
-        return TransformedModel(self, M4, M4inv, self.grid.transformed(M4))
+        return TransformedModel(self, M4, M4inv, self._grid_after(M4))
+
+    def _grid_after(self, M4):
+        """The grid for this part moved by a 4x4 matrix.
+
+        A shape that changes its size gets one as if it had been made so, with
+        a voxel of room.  The room of its own grid would change with it, and
+        its faces lie on the middles of voxels.
+        """
+        turn = np.asarray(M4)[:3, :3]
+        if (self._data_stretch() or np.allclose(
+                turn.T @ turn, np.eye(3), rtol=0, atol=1e-9)):
+            return self.grid.transformed(M4)
+        low, high = box_after(self._own_box(), M4)
+        pad = np.asarray(self.grid.voxel_size, dtype=float)
+        return VoxelGrid(*zip(low - pad, high + pad),
+                         voxel_size=self.grid.voxel_size)
 
     def _combine(self, op, sign, other):
         """self op other, evaluated when it is needed."""
@@ -1907,7 +1922,7 @@ class TransformedModel(VoxelModel):
             return super()._transform(M4, M4inv)
         M4, M4inv = M4 @ self.M4, self.M4inv @ M4inv
         return TransformedModel(self.source, M4, M4inv,
-                                self.source.grid.transformed(M4))
+                                self.source._grid_after(M4))
 
 
 def union_all(models):
