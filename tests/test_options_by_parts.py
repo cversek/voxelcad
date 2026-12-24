@@ -18,6 +18,7 @@ from scipy.ndimage import distance_transform_edt
 import voxelcad
 from voxelcad import Cube, Cylinder, GyroidCube, Sphere, VoxelModel, union_all
 from voxelcad.gyroid_cube import HyperWigglyGyroidCube, WigglyGyroidCube
+from voxelcad.mesh_check import ThinWallWarning
 from voxelcad.voxel_grid import VoxelGrid
 
 VS = 0.2
@@ -311,3 +312,26 @@ def test_the_export_before_changes_nothing(tmp_path, name, always):
             assert (tmp_path / 'used.stl').read_bytes() == new[way], (
                 before, 'and then', ways[way])
             before = ways[way]
+
+
+@pytest.mark.parametrize('distance', [0.2, -0.2, -0.6, -1.0])
+@pytest.mark.parametrize('size', [(0.1, 0.1, 0.8), (0.05, 0.05, 1.0)], ids=str)
+def test_an_offset_goes_the_right_way_along_long_voxels(size, distance):
+    """Both samples at a face were cut off at the ends of int8: the top went
+    0.12 mm out, whatever was asked."""
+    part = Cube([4, 4, 12], voxel_size=size, center=True)
+    before = part.render_surface_mesh(mc_stride=2, cache=False).bounds
+    after = part.render_surface_mesh(mc_stride=2, cache=False,
+                                     isovalue=distance).bounds
+    assert after[1] - before[1] == pytest.approx(-distance, abs=0.02)
+    assert after[5] - before[5] == pytest.approx(-distance, abs=2*size[2]/8)
+
+
+def test_the_largest_piece_of_an_offset_part_warns_too():
+    """A quarter of the part went without a word."""
+    part = (Cube(4, voxel_size=VS) | Cube(3, voxel_size=VS).translate([7, 0, 0])
+            | Cube([4, VS, VS], voxel_size=VS).translate([4, 2, 2]))
+    for more in ({}, {'isovalue': -0.05}, {'isovalue': 0.05}):
+        with pytest.warns(ThinWallWarning, match='left out 27'):
+            part.render_surface_mesh(mc_stride=3, cache=False,
+                                     only_largest_component=True, **more)

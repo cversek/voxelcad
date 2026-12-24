@@ -1016,6 +1016,13 @@ class VoxelModel:
             own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
             own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
                                    if len(own_faces) else 0.0)
+            if only_largest_component and len(own_faces):
+                placed = own_surf.translate(
+                    np.add(self._world_origin(),
+                           self.grid.voxel_size_vector / 2), inplace=False)
+                own_stats.update(left_out_stats(
+                    placed, largest_piece(placed), self.voxel_data,
+                    self._voxel_shape, self.grid, mc_stride))
             check_mesh(own_stats, self.grid, mc_stride, filter_first)
             scalar_field, room = offset_field(
                 own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,

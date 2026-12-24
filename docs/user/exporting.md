@@ -133,6 +133,7 @@ part.export("larger.stl", isovalue=-0.2, mc_stride=1)     # each face 0.2 mm fur
 - **Inward**, a wall thinner than twice the distance goes. Small pieces of it can be left; `only_largest_component=True` drops them.
 - **Outward**, sharp edges come out round. Use `mc_stride=1` before a large step: the offset starts from the mesh, and a corner or thin edge that a coarse mesh lost does not grow back.
 - **Cost.** A lattice of 300 voxels a side takes about 30 s and 3.4 GB at `mc_stride=1`, 4 s and 0.9 GB at 2.
+- **Precision.** With voxels that are cubes each face moves by the distance. Along an axis where they are much longer it can be off by an eighth of a sample.
 - The [warnings](#warnings) look at the part before the offset, not at the moved surface.
 
 ## Warnings
