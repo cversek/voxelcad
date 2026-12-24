@@ -51,7 +51,7 @@ class Cube(VoxelModel):
         sx, sy, sz = self.size
         hsx, hsy, hsz = sx/2, sy/2, sz/2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

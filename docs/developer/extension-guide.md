@@ -27,7 +27,7 @@ class Torus(VoxelModel):
 
     def _render_numpy(self, grid, M4inv=None):
         cx, cy, cz = self.grid.compute_center_vector()
-        V = np.zeros(grid.res_vector.astype(int), dtype=bool)
+        V = np.zeros(grid.res_vector.astype(int), dtype=bool, order='F')
         for X, Y, z, k in grid.iter_slices():
             x, y = X, Y
             if M4inv is not None:
@@ -45,7 +45,7 @@ What it has to keep to:
 - **`_set_box(low, high, voxel_size)`** takes the box of the shape and makes `self.grid`, one voxel larger on each side. No voxel outside the box may be filled: a boolean does not look there.
 - **`grid` is not `self.grid`.** The voxels to evaluate come as an argument: a part of the grid of a boolean, or a grid around the turned shape. `self.grid` gives only the middle of the shape.
 - **`M4inv`** takes a voxel's place back to where the shape was before it was transformed; None means no transform. See [Transforms](../architecture/optimization-system.md#transforms).
-- **The result** is a packed array of `uint8`, x fastest, the first voxel in the highest bit: see [Storage Format](../architecture/storage-format.md).
+- **The result** is a packed array of `uint8`, x fastest, the first voxel in the highest bit: see [Storage Format](../architecture/storage-format.md). Make the boolean array with `order='F'`, or `ravel` copies it and takes twice the memory.
 - **Override both methods.** `_render_cython` is called unless the kernel is missing or `ENV.use_cython` is off, and the one inherited looks up voxels that a new shape does not have.
 - **Refuse what makes no sense** with the functions of `voxelcad.inputs`, which say what is expected.
 

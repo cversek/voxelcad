@@ -77,7 +77,7 @@ Both are put off until the result is needed, and then each shape is evaluated on
 <a id="openmp-parallelism"></a>
 ## The Compiled Kernel
 
-VoxelCAD renders and exports with compiled Cython code, which `pip install` builds. Without it rendering goes through NumPy: 4 to 40 times slower, the more the finer the voxels, and with two bytes for each voxel in place of a bit. The default export does not work without it. To see whether it is in use:
+VoxelCAD renders and exports with compiled Cython code, which `pip install` builds. Without it rendering goes through NumPy: 4 to 40 times slower, the more the finer the voxels, and with a little over one byte for each voxel in place of a bit. The default export does not work without it. To see whether it is in use:
 
 ```python
 import voxelcad

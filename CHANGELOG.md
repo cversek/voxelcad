@@ -85,6 +85,7 @@ Other:
 ### Faster and smaller
 
 - Cutting a part with a block of 500 mm took 2 GB for each operand, and now less than 1 MB.
+- Rendering without the compiled kernel takes half the memory, 1.2 bytes for each voxel, not 2.2, as the check for free memory had assumed. A ball on 302^3 voxels takes 0.07 s, not 0.24.
 - `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT` limit the threads of the kernel and of the search for an offset surface. The kernel took one for each CPU, whatever they said, and the export some more.
 - A single shape renders on all threads. It took one where a slice of its grid was not a multiple of eight voxels, which is most of the time: a gyroid on 502^3 voxels takes 0.03 s on 32 CPUs, not 0.2.
 - A boolean keeps three volumes in memory while it is rendered, where it kept one for each part, and evaluates each part only where it is: a plate with 300 holes takes 0.5 s in place of 7 s. Patterns made by doubling (`p = p | p.translate(d)`) and then rendered take longer, 0.5 s for 1024 cylinders in place of 0.2 s.

@@ -10,7 +10,7 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
-from voxelcad import inputs
+from voxelcad import _kernels, inputs
 from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
                                  mesh_volume, voxel_size_text)
 from voxelcad.mesh_fill import fill
@@ -80,12 +80,20 @@ def _without(a, b):
     return np.bitwise_and(a, result, out=result)
 
 
+def _bytes_needed(grid, volumes=1):
+    """What rendering takes, with so many volumes of packed voxels at once."""
+    count = np.prod(grid.res_vector.astype(float))
+    # Eight voxels are a byte; the NumPy path makes them as one byte each. It
+    # is taken whenever there is no kernel, whatever use_cython says.
+    kernel = ENV.use_cython and _kernels.CYTHON_AVAILABLE
+    return count*volumes/8 + (0 if kernel else count)
+
+
 def _check_fits(grid, volumes=1):
     """Refuse, before anything is allocated, voxels that memory can't hold."""
     res = [int(n) for n in grid.res_vector]
     count = res[0]*res[1]*res[2]
-    # Eight voxels are a byte; the NumPy path makes them as one byte each
-    need = count*volumes/8 + (0 if ENV.use_cython else count)
+    need = _bytes_needed(grid, volumes)
     free = psutil.virtual_memory().available
     # Half of it: the export wants some, and others use the machine too
     if need <= free/2:
@@ -521,7 +529,7 @@ class VoxelModel:
         src_dz = float(src_zcc[1] - src_zcc[0]) if src_rz > 1 else 1.0
 
         dst_rx, dst_ry, dst_rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((dst_rx, dst_ry, dst_rz), dtype='bool')
+        V = np.zeros((dst_rx, dst_ry, dst_rz), dtype='bool', order='F')
 
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:

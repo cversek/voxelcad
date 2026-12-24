@@ -9,7 +9,7 @@ What rendering takes in memory, and why the loops look as they do.
 | The packed voxels of a part | 1/8 | 128 MB |
 | Rendering a shape with the kernel | 1/8, the result alone | 128 MB |
 | Rendering a boolean | 3/8: two operands and their result. 1/8 more for each level of booleans on the right | 384 MB |
-| Rendering through NumPy | 2: a boolean array and its copy in packed order | 2 GB |
+| Rendering through NumPy | 9/8: a boolean array and the packed bits; for a boolean 11/8 | 1.2 GB |
 | `plot()`, `render_volume_mesh()` | 2 for the grid, and far more for the mesh of cubes | over 2 GB |
 
 `_check_fits` refuses a part before anything is allocated if this would take more than half of the free memory. What an export takes: see [Time and Memory](../user/exporting.md#time-and-memory).
@@ -26,7 +26,7 @@ for k in prange(rz, nogil=True, num_threads=n_threads, schedule='static', chunks
                 set_bit(out, i + j * rx + k * slice_bits)
 ```
 
-The NumPy path goes slice by slice in z (`VoxelGrid.iter_slices()`), so only two-dimensional arrays of coordinates are needed.
+The NumPy path goes slice by slice in z (`VoxelGrid.iter_slices()`), so only two-dimensional arrays of coordinates are needed: about 10 for a ball and 20 for a wiggly gyroid, of 8 bytes for each voxel of a slice. The check leaves them out. The boolean array is made in packed order (`order='F'`); in the other order `ravel` would copy it.
 
 ## Threads
 

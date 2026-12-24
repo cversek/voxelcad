@@ -43,7 +43,7 @@ class Sphere(VoxelModel):
         cx, cy, cz = self.grid.compute_center_vector()
         r_sq = self.r ** 2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)
