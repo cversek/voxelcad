@@ -27,17 +27,15 @@ def path(request, monkeypatch):
 
 
 def test_an_array_that_does_not_fit_its_grid_is_refused():
-    """The grid of a combined part changes when it is rendered."""
-    def part():
-        cube = Cube(6, voxel_size=0.2, center=True)
-        return cube & cube.translate([2, 0, 0])
-    a = part()
-    with pytest.raises(ValueError, match=r'does not fit .*render_volume\(\)'):
-        VoxelModel(grid=a.grid, voxel_data=(a.render_volume(),
-                                            a._unpack_volume())[1])
-    b = part()
-    b.render_volume()
-    same = VoxelModel(grid=b.grid, voxel_data=b._unpack_volume())
+    cube = Cube(6, voxel_size=0.2, center=True)
+    part = cube & cube.translate([20, 0, 0]).translate([-18, 0, 0])
+    grid = part.grid
+    part.render_volume()
+    V = part._unpack_volume()
+    with pytest.raises(ValueError, match='does not fit a grid of'):
+        VoxelModel(grid=cube.grid, voxel_data=V[1:])
+    # The grid of a combined part is known before it is rendered
+    same = VoxelModel(grid=grid, voxel_data=V)
     assert same.render_surface_mesh().volume == pytest.approx(4 * 36, rel=0.02)
 
 

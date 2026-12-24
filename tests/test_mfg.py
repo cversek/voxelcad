@@ -564,6 +564,27 @@ def test_envelope_as_a_model():
         pore_stats(solid, Cube(9, center=True, voxel_size=0.2))
 
 
+def test_an_envelope_larger_than_what_is_left_of_the_solid():
+    """A boolean leaves out empty space, but its operands reach into it."""
+    lattice = GyroidCube(6.0, center=True, thresh1=-0.4, thresh2=0.4,
+                         voxel_size=0.1)
+    solid, envelope = lattice & Sphere(1.5, voxel_size=0.1), Cube(
+        6, center=True, voxel_size=0.1)
+    lattice.render_volume()
+    ball = np.unpackbits(Sphere(1.5, voxel_size=0.1).render_on_grid(
+        lattice.grid))[:lattice._unpack_volume().size].reshape(
+            lattice._voxel_shape, order='F').astype(bool)
+    arrays = (lattice._unpack_volume() & ball, np.pad(
+        np.ones((60, 60, 60), bool), 1), lattice.grid.voxel_size_vector)
+    r = plaster_flow_check(solid, envelope, None, 1.0, return_map=True)
+    want = plaster_flow_check(*arrays, 1.0, return_map=True)
+    assert solid.grid.res_vector.max() < 62
+    assert r['trapped_pct'] == want['trapped_pct'] > 0
+    assert r['trapped'].shape == solid._voxel_shape
+    assert r['trapped'].sum() == want['trapped'].sum()
+    assert pore_stats(solid, envelope) == pore_stats(*arrays)
+
+
 def test_model_with_a_size_that_is_not_whole_voxels():
     """The real voxel size counts, not the one asked for."""
     plate = Cube([4.0, 4.0, 1.0], voxel_size=0.3)

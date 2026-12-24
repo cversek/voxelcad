@@ -52,14 +52,14 @@ def _discover_voxelcad():
                 and obj is not VoxelModel):
             model_classes.add(name)
 
-    # Find transform methods on VoxelModel that return TransformedModel
+    # Find the transform methods of VoxelModel
     transform_methods = set()
     for name, method in inspect.getmembers(VoxelModel, predicate=inspect.isfunction):
         if name.startswith('_'):
             continue
         # Check if the method is a transform by looking for known patterns
         src_lines = inspect.getsource(method)
-        if 'TransformedModel' in src_lines or 'apply_transformation' in src_lines:
+        if 'self._transform(' in src_lines or 'apply_transformation' in src_lines:
             transform_methods.add(name)
 
     return model_classes, transform_methods
