@@ -8,17 +8,20 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import pyvista as pv
 
 import voxelcad
 import voxelcad._kernels as kernels
 import voxelcad.environment as ENV
+from voxelcad import Sphere
+from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_model import VoxelModel
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ['README.md'] + [f'docs/user/{name}.md' for name in (
     'boolean-operations', 'exporting', 'finishing', 'geometry-catalog',
     'getting-started', 'importing', 'manufacturing-checks',
-    'performance-guide', 'transforms', 'troubleshooting')]
+    'performance-guide', 'transforms', 'troubleshooting', 'wall-bracket')]
 
 
 def _snippets():
@@ -65,6 +68,48 @@ def test_mold_keeps_the_block_around_the_cavity(tmp_path, monkeypatch):
     mold = _run(code, tmp_path, monkeypatch)['mold']
     half_ball = 2 / 3 * np.pi * 3 ** 3
     assert _volume(mold) == pytest.approx(8 ** 3 - half_ball, rel=0.01)
+
+
+@pytest.mark.skipif(not kernels.CYTHON_AVAILABLE, reason="needs the kernel")
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_the_bracket_has_the_right_size(tmp_path, monkeypatch):
+    """Against its volume by hand: rib, countersinks and slot are where the
+    page says."""
+    code, = [p.values[0] for p in _snippets() if 'bracket = ' in p.values[0]]
+    _run(code, tmp_path, monkeypatch)
+    mesh = pv.read(tmp_path / 'bracket.stl')
+    np.testing.assert_allclose(mesh.bounds, (0, 40, 0, 25, 0, 30), atol=1e-3)
+    hole = np.pi*(2.25**2*1.75 + (4.5**3 - 2.25**3)/3)
+    slot = (np.pi*2.5**2 + 5*10)*4
+    by_hand = 40*4*30 + 40*21*4 + 3*14**2/2 - 2*hole - slot
+    assert mesh.volume == pytest.approx(by_hand, rel=0.002)
+    assert closure_report(mesh)['watertight']
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_extrusions_have_the_right_size(tmp_path, monkeypatch):
+    code, = [p.values[0] for p in _snippets() if 'def extrude' in p.values[0]]
+    names = _run(code, tmp_path, monkeypatch)
+    assert _volume(names['rib']) == pytest.approx(14*14/2*3, rel=0.02)
+    square = np.array([[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]])
+    for inner in square/2 + 1, square[::-1]/2 + 1:
+        assert names['extrude']([square, inner], 2).volume == pytest.approx(24)
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_the_table_of_turns():
+    text = (ROOT / 'docs/user/transforms.md').read_text('utf-8')
+    rows = re.findall(r'`rotate_(\w)\(90\)` \| \+(\w) to \+(\w) \| '
+                      r'\+(\w) to -(\w)', text)
+    assert len(rows) == 3
+    for axis, *turns in rows:
+        for start, end, sign in (*[(*turns[:2], 1)], *[(*turns[2:], -1)]):
+            where = 5*np.eye(3)['xyz'.index(start)]
+            ball = Sphere(1, voxel_size=0.5).translate(where)
+            ball = getattr(ball, f'rotate_{axis}')(90)
+            np.testing.assert_allclose(
+                ball._own_box().mean(axis=0),
+                sign*5*np.eye(3)['xyz'.index(end)], atol=1e-6)
 
 
 @pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")

@@ -10,6 +10,7 @@ The shapes that VoxelCAD can make. Lengths are in mm. All of them can be combine
 | [GyroidCube](#gyroidcube) | A lattice of curved walls |
 | [WigglyGyroidCube](#wigglygyroidcube), [HyperWigglyGyroidCube](#hyperwigglygyroidcube) | Gyroids with an uneven wall |
 | [Text](#text-and-other-outlines) | By way of a mesh |
+| Wedge, prism, slot, countersink, extrusion | See [Wedges, Slots and Screw Holes](wall-bracket.md) |
 | Any closed mesh | See [Importing](importing.md) |
 
 All take [`voxel_size`](#common-parameters).
@@ -165,23 +166,35 @@ hyperwiggly = HyperWigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5, voxel_size=0.
 
 ## Text and Other Outlines
 
-There is no text primitive. PyVista makes letters as a closed mesh, and `from_mesh` turns them into a part:
+There is no text primitive. Matplotlib, which is installed along with VoxelCAD, has the outlines of letters, and PyVista makes a closed mesh of them:
 
 ```python
+import numpy as np
 import pyvista as pv
+from matplotlib.textpath import TextPath
 from voxelcad import Cube, VoxelModel
 
-# 8 mm high, 2 mm deep, with the middle at the origin
-text = pv.Text3D("VoxelCAD", height=8, depth=2)
+# Capitals 8 mm high, 2 mm deep, starting at the origin
+outlines = TextPath((0, 0), "VoxelCAD", size=1100).to_polygons()    # for round curves
+lines = pv.merge([pv.MultipleLines(np.insert(o / 100, 2, 0, axis=1)) for o in outlines])
+text = lines.triangulate_contours().extrude([0, 0, 2], capping=True)
 letters = VoxelModel.from_mesh(text, voxel_size=0.1)
 
 plate = Cube([60, 14, 3], voxel_size=0.1)
-raised = plate | letters.translate([30, 7, 3])      # 1 mm above the plate
-engraved = plate - letters.translate([30, 7, 3])    # 1 mm deep
+raised = plate | letters.translate([3, 3, 2])       # 1 mm above the plate
+engraved = plate - letters.translate([3, 3, 2])     # 1 mm deep
 raised.export("sign.stl", mc_stride=1)
 ```
 
-Give the letters their final height in `Text3D`: they are [voxels afterwards](importing.md#scale-and-turn-it-first). Strokes need at least 2 voxels, and `mc_stride=1`: at the default stride low letters can vanish [without a warning](exporting.md#what-the-checks-dont-see).
+![Letters with 6, 12 and 20 voxels across a stroke](../pr_images/letters.png)
+
+- **To look good**, a stroke needs about 20 voxels across; straight ones are clean from about 10. Here they are 1.2 mm wide, so 12. With `voxel_size=0.06` curves are smooth too, and the file is three times as large; `target_reduction=0.9` brings it down to a tenth, and [takes longer](finishing.md#fewer-triangles).
+- **To be there at all**, it needs 2 voxels, and `mc_stride=1`: at the default stride low letters can vanish [without a warning](exporting.md#what-the-checks-dont-see).
+- **Size.** Capitals are about 0.73 of `size` high. The outlines are made a hundred times as large and divided by 100, since curves get more corners that way. Give the letters their final size here: they are [voxels afterwards](importing.md#scale-and-turn-it-first).
+- **Another font**: `TextPath(..., prop=FontProperties(family="DejaVu Serif", weight="bold"))`, from `matplotlib.font_manager`.
+- `pv.Text3D` is shorter, but its strokes are slightly crooked, and voxels turn that into steps.
+
+The same lines make a solid of [any flat outline](wall-bracket.md#any-flat-outline).
 
 ## Common Parameters
 

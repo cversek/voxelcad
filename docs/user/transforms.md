@@ -57,8 +57,23 @@ a = arm.rotate_x(45).translate([0, 5, 0])   # tilt it where it is, then move it
 b = arm.translate([0, 5, 0]).rotate_x(45)   # move it, then swing it around the origin
 ```
 
+## Which Way It Turns
+
+By the right hand: with the thumb along the axis, the fingers show the turn.
+
+| | Takes | and |
+|---|---|---|
+| `rotate_x(90)` | +y to +z | +z to -y |
+| `rotate_y(90)` | +z to +x | +x to -z |
+| `rotate_z(90)` | +x to +y | +y to -x |
+
+So `rotate_x(-90)` lays an upright cylinder along +y.
+
 <a id="lazy-evaluation"></a>
-Nothing is computed until you call `plot()`, `export()` or `render_volume()`. A chain becomes one matrix, so its length costs nothing and nothing gets coarser on the way.
+## Nothing Is Computed Yet
+
+
+Transforms wait until you call `plot()`, `export()` or `render_volume()`. A chain becomes one matrix, so its length costs nothing and nothing gets coarser on the way.
 
 ## Transforms + Booleans
 
