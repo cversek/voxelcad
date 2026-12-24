@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
   a gyroid of 332 mm^3 was written as 0.9 mm^3. The warning gives the numbers,
-  the place where most voxels are missing, and what to do. Meshes and defaults
-  are unchanged. Offset surfaces (`isovalue` not 0) are not checked.
+  the place where most voxels are missing, and what to do. It comes again when
+  a cached mesh is used again. Meshes and defaults are unchanged. Offset
+  surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
+  surface can still vanish unseen; the performance guide lists the limits.
 
 ### Changed
 

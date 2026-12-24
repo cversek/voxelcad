@@ -55,7 +55,7 @@ Bare "Killed" message (no Python traceback) means the OS terminated the process 
 
 ### ThinWallWarning on export
 
-Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` samples every second voxel. Export with `mc_stride=1`, or use a smaller `voxel_size`. See [Export Parameters](performance-guide.md#export-parameters).
+Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` samples every second voxel. Export with `mc_stride=1`. If that still warns, the walls are about one voxel thick or less; the message then names a `voxel_size` that is small enough. Without a warning, low ribs and letters can still be missing. See [Export Parameters](performance-guide.md#export-parameters).
 
 ### `plot()` shows nothing or crashes
 

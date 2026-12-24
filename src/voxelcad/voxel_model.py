@@ -414,6 +414,9 @@ class VoxelModel:
                 supplied or (self._surf_cache['options'] == options
                              and self._surf_cache['voxels'] is self.voxel_data
                              and self._surf_cache['grid'] is self.grid)):
+            # The mesh is no better the second time
+            if not supplied and self._surf_cache['stats'] is not None:
+                warn_if_lost(self._surf_cache['stats'], self.grid, mc_stride)
             if target_reduction > 0 and self.pv_surf.n_cells > 0:
                 _t0 = time.time()
                 n_before = self.pv_surf.n_cells
@@ -667,7 +670,8 @@ class VoxelModel:
         if cache:
             self.pv_surf = pv_surf
             self._surf_cache = {'mesh': pv_surf, 'options': options,
-                                'voxels': self.voxel_data, 'grid': self.grid}
+                                'voxels': self.voxel_data, 'grid': self.grid,
+                                'stats': stats}
         # Decimate after caching so cached mesh stays full-res
         if target_reduction > 0 and pv_surf.n_cells > 0:
             _t0 = time.time()

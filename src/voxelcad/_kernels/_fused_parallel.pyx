@@ -2209,8 +2209,7 @@ cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
         # Looks ahead only, so it can run in place
         for j in range(py - 3):
             row[j] = row[j] | row[j + 1] | row[j + 2] | row[j + 3]
-        if py >= 3:
-            row[py - 3] = row[py - 3] | row[py - 2] | row[py - 1]
+        row[py - 3] = row[py - 3] | row[py - 2] | row[py - 1]
 
     n_bytes = (a.rx * a.ry * a.rz + 7) >> 3
     for j in range(py - 2):

@@ -173,7 +173,16 @@ model.export("output.stl",
 
 In one piece is not yet the right thickness: at the default stride a plate of 3 voxels keeps 27 % to 126 % of its volume, depending on where it falls on the samples, and one of 4 voxels 94 % to 122 %. Plan for walls of `2 * mc_stride` voxels, or use `mc_stride=1`.
 
-A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. It does not see a wall that turns to lace on a big solid, or a single lost post one voxel thick. Silence it with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)`.
+A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. Silence it with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)`.
+
+No warning does not mean that every detail is there. On a big solid the check does not see:
+
+- **low ribs, letters and logos**: at the default stride, strokes one or two voxels wide and up to four voxels high can vanish completely, and strokes up to three wide and six high can go missing in part. Export parts with fine raised or engraved detail at `mc_stride=1`, with strokes of at least 2 voxels;
+- a thin wall that turns to lace or comes out much too thin;
+- a single lost post one voxel thick;
+- narrow slots and engraved lines that fill up: only missing solid is counted.
+
+Offset surfaces (`isovalue` not 0) are not checked at all.
 
 ### CDT Distance Field
 

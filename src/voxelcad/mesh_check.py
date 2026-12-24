@@ -12,8 +12,17 @@ collect both while they mesh:
   length and a wall many in one place, so the fullest block of 8 x 8 x 8 cells
   decides, not the total.
 
-What neither sees, on a big solid: a thin wall that turns to lace (there is
-mesh near every voxel), and a single lost post one voxel thick.
+What neither sees, on a big solid:
+
+- low raised features.  At the default stride, ribs and letters one or two
+  voxels wide and up to four high can vanish in silence, and those up to three
+  wide and six high can lose strokes: a surface with mesh is always near.  A stricter count does not help, because a
+  low rib is the same in voxels as the tip of a sharp edge, and would warn
+  about pointed gears, stars and blades;
+- a thin wall that turns to lace or comes out much too thin: there is mesh near
+  every voxel;
+- a single lost post one voxel thick;
+- a narrow slot that fills up: only missing solid is counted.
 """
 import os
 import sys
@@ -31,8 +40,10 @@ VOLUME_HIGH = 1.5
 VOLUME_GONE = 0.05
 #: Lost voxels allowed in one block of 8 x 8 x 8 cells, in cells of stride^3
 #: voxels.  At the default stride whole lattices measured up to 6.3 (where a
-#: wall is cut to a feather edge) and sharp edges of 15 degrees up to 6.  A
-#: lost wall one voxel thick has 12 to 32, a lost post of 2 x 2 voxels 8.
+#: wall is cut to a feather edge) and sharp edges of 15 degrees up to 6.7.
+#: Sharper edges, and spikes where such an edge is cut off at a slant, can pass
+#: the limit.  A lost wall one voxel thick has 12 to 32, a lost post of 2 x 2
+#: voxels 8.
 LOST_CELLS_IN_BLOCK = 7.0
 
 
@@ -98,6 +109,34 @@ def _caller_stacklevel():
     return level
 
 
+def _place(grid, block, stride):
+    """Middle of a block of 8^3 cells in the part's coordinates, as text.
+
+    Written to the decimal place of the voxel size, however far the part is
+    from the origin.
+    """
+    words = []
+    for lim, n, d, i in zip((grid.xlim, grid.ylim, grid.zlim),
+                            grid.res_vector, grid.voxel_size_vector, block):
+        first = i * 8 * stride
+        middle = (first + min(first + 8 * stride, int(n))) / 2.0
+        decimals = max(0, int(np.ceil(-np.log10(float(d)))))
+        # + 0.0 turns -0.0 into 0.0
+        at = round(float(lim[0]) + middle * float(d), decimals) + 0.0
+        words.append(f"{at:.{decimals}f}")
+    return f"({', '.join(words)})"
+
+
+def _quarter(voxel_size):
+    """A quarter of the voxel size, as one would pass it.
+
+    Walls and rods from half a voxel up come out with it at mc_stride=1; half
+    the size is enough for walls, but not for rods.
+    """
+    size = [f"{float(v) / 4:.3g}" for v in voxel_size]
+    return size[0] if len(set(size)) == 1 else f"({', '.join(size)})"
+
+
 def warn_if_lost(stats, grid, stride):
     """Emit a ThinWallWarning if the mesh misses part of the solid."""
     filled, lost = stats['filled_voxels'], stats['lost_voxels']
@@ -116,26 +155,21 @@ def warn_if_lost(stats, grid, stride):
     elif ratio < VOLUME_LOW:
         what = f"The mesh holds less than half of this part: {numbers}"
     elif stats['lost_in_block'] > lost_allowed(stride):
-        # Middle of the block, in the coordinates of the part
-        x, y, z = (
-            min(lim[0] + (i + 0.5) * 8 * stride * d, lim[1]) for lim, i, d in
-            zip((grid.xlim, grid.ylim, grid.zlim), stats['block'], voxel))
         what = (f"Part of the solid is missing from the mesh: {lost} of "
                 f"{filled} filled voxels have no mesh near them, most of all "
-                f"around ({x:.4g}, {y:.4g}, {z:.4g})")
+                f"around {_place(grid, stats['block'], stride)}")
     elif ratio > VOLUME_HIGH:
         what = f"Walls come out thicker than drawn: {numbers}"
     else:
         return
 
-    size = f"{float(np.max(grid.voxel_size)):.3g}"
     if stride > 1:
         advice = (f"The mesh samples every {stride} voxels (mc_stride="
                   f"{stride}), and a wall needs about {2 * stride} voxels to "
-                  f"come out whole. Use mc_stride=1, or a voxel_size smaller "
-                  f"than {size}.")
+                  f"come out whole. Use mc_stride=1.")
     else:
-        advice = (f"A wall needs about 2 voxels to come out whole. Use a "
-                  f"voxel_size smaller than {size}.")
+        advice = (f"A wall needs about 2 voxels to come out whole. For walls "
+                  f"as thin as one voxel, keep mc_stride=1 and use voxel_size="
+                  f"{_quarter(grid.voxel_size)}.")
     warnings.warn(f"{what}. {advice}", ThinWallWarning,
                   stacklevel=_caller_stacklevel())
