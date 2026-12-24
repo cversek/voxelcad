@@ -87,14 +87,29 @@ def expected_faces(model, stride):
 def test_faces_midway_between_samples(kw, missing, stride, tmp_path,
                                       monkeypatch):
     """Tighter than the sampling limit: the sampling itself is accounted for,
-    so a constant shift of a fraction of a strided voxel fails."""
+    so a constant shift of a fraction of a strided voxel fails.  Only where the
+    samples are taken first: the default lies closer to the box than this."""
     m = _box()
     vmin, vmax = _export_bbox(m, tmp_path, monkeypatch, missing,
-                              mc_stride=stride, **kw)
+                              mc_stride=stride, filter_first=False, **kw)
     lo, hi = expected_faces(m, stride)
     tol = 0.16 * stride * VS
     assert np.all(np.abs(vmin - lo) <= tol), (vmin - lo, tol)
     assert np.all(np.abs(vmax - hi) <= tol), (vmax - hi, tol)
+
+
+@strides
+@pytest.mark.parametrize("kw,missing", [p[1:] for p in PATHS[:3]],
+                         ids=[p[0] for p in PATHS[:3]])
+def test_faces_when_every_voxel_is_smoothed(kw, missing, stride, tmp_path,
+                                            monkeypatch):
+    """Closer than half a stride, wherever the box falls on the samples."""
+    for shift in (0, 0.25, 0.5, 0.75):
+        by = shift * stride * VS
+        vmin, vmax = _export_bbox(_box().translate([by, 0, 0]), tmp_path,
+                                  monkeypatch, missing, mc_stride=stride, **kw)
+        off = np.concatenate([vmin - LO, vmax - HI]) - [by, 0, 0, by, 0, 0]
+        assert np.abs(off).max() <= {1: 0.2, 2: 0.4, 3: 0.9, 4: 1.3}[stride] * VS
 
 
 def test_default_export_of_a_centered_cube(tmp_path, monkeypatch):

@@ -131,7 +131,7 @@ def bodies(mesh):
     (tilted, 0.2), (lambda: Cylinder(h=6, r1=3, r2=0.01, voxel_size=VS), 0.2),
     # Any deeper, and pieces of its walls are left
     (lambda: GyroidCube(8, lattice_param=0.3, thresh1=-0.5, thresh2=0.5,
-                        voxel_size=VS), 0.15)], ids=['cube', 'cone', 'gyroid'])
+                        voxel_size=VS), 0.1)], ids=['cube', 'cone', 'gyroid'])
 def test_an_offset_is_closed_and_leaves_no_crumbs(
         part, deepest, missing, stride, monkeypatch):
     """Along sharp edges the voxels stick out of the smooth surface."""

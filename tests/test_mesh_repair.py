@@ -391,9 +391,10 @@ def test_an_export_that_decimates_writes_what_it_made(tmp_path, way, request):
             & GyroidCube([10, 10, 8], lattice_param=[0.25, 0.25, 0.4],
                          thresh1=-0.45, thresh2=0.45, center=True,
                          voxel_size=h))
-    mesh = part.render_surface_mesh(mc_stride=2, target_reduction=0.75)
+    options = dict(mc_stride=2, target_reduction=0.75, filter_first=False)
+    mesh = part.render_surface_mesh(**options)
     part.export(str(tmp_path / 'part.stl'), only_largest_component=True,
-                mc_stride=2, target_reduction=0.75)
+                **options)
     back = pv.read(tmp_path / 'part.stl')
     assert back.volume == pytest.approx(mesh.volume, rel=1e-3)
     assert mr.closure_report(back)['watertight'] == (way == 'kernel')
