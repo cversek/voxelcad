@@ -250,7 +250,8 @@ def test_common_holes_have_no_chips(name):
     true = np.vstack([top, wall])
     up = [0, 0, 1]
     for degrees, axis, shift in ((0, up, .1), (1, up, .3), (3, AXIS, .2),
-                                 (17, up, .6), (52, up, .2), (80, up, .2)):
+                                 (17, up, .6), (25, AXIS, 0), (52, up, .2),
+                                 (80, up, .2)):
         turn, _ = part.rotate(axis, degrees, return_matrices=True)
         mesh = exact(part.rotate(axis, degrees).translate([shift, 0, shift]))
         assert_sound(mesh, 1)

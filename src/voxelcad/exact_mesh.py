@@ -557,14 +557,17 @@ class _Net:
             if len(bad):
                 bad = self._refill(bad)
             for _ in range(MERGES):
-                if len(bad) == 0:
-                    return bad
+                if len(bad) == 0:       # but look at the whole once more
+                    break
                 bad, any_better = self._merge(bad, tried)
                 if not any_better:
                     break
-            if (len(self.faces), len(bad)) == before:
+            if (len(self.faces), len(bad)) == before and (
+                    not self._other_side(bad)):
                 break
             bad = self._unfold()
+            if len(bad) == 0:
+                break
             waited = 0 if len(bad) < fewest else waited + 1
             fewest = min(fewest, len(bad))
             if waited == 2:
@@ -766,6 +769,20 @@ class _Net:
             fewest = min(fewest, len(bad))
         return bad
 
+    def _other_side(self, bad):
+        """Count folded triangles without width, whose corners lie on one edge of
+        the part, to the other one of its two surfaces: it may be mended from
+        there.  False if there is none."""
+        found = False
+        self.surface = self.surface.copy()
+        for t in bad:
+            labels = self.labels[self.faces[t]]
+            both = set(labels[0]) & set(labels[1]) & set(labels[2]) - {-1}
+            if self.surface[t] in both and len(both) == 2:
+                self.surface[t] = (both - {self.surface[t]}).pop()
+                found = True
+        return found
+
     def _refill(self, bad):
         """Take the triangles of one plane around a folded one out, and fill the
         hole with others between the points on its rim.  Where the rim does not
@@ -782,8 +799,8 @@ class _Net:
 
         for b in bad.tolist():
             k = int(surface[b])
-            if (b in used or b in seen or k < 0 or not shape.flat[k] or not shape.sides[k]
-                    or self._kept(self.faces[b]).any()):
+            if (b in used or b in seen or k < 0 or not shape.flat[k]
+                    or not shape.sides[k] or self._kept(self.faces[b]).any()):
                 continue
             _, way = shape.on(self.place[faces[b]][:1], np.array([k]))
             across = np.linalg.svd(way)[2][1:]
