@@ -55,20 +55,21 @@ An option that does not exist is refused, and so is a value that makes no sense.
 
 ## Thin Walls and Narrow Gaps
 
-A wall can fall between two samples and a gap can close. The thinnest that came out in one piece, or open from end to end, in every position and tilt tried (100 for walls, 30 for gaps), in voxels:
+A wall can fall between two samples and a gap can close. The thinnest that came out in one piece, or open from end to end, in every position and tilt tried (100 for walls, 60 for slots, 30 for holes), in voxels:
 
 | `mc_stride` | Plate | Square rod | Round rod | Slot | Round hole |
 |-------------|-------|------------|-----------|------|------------|
 | 1 | 2 | 2 | 3 | 2 | 2.5 |
-| 2 (default) | 2 | 3 | 4 | 2 | 4 |
-| 3 | 3 | 5 | 5 | 4 | 5 |
-| 4 | 4 | 6 | 6 | 5 | 7 |
+| 2 (default) | 2 | 3 | 4 | 3 | 4 |
+| 3 | 3 | 5 | 5 | 5 | 5 |
+| 4 | 4 | 6 | 6 | 6 | 7 |
 
 In one piece is not yet the right thickness. Plan for more:
 
 | | Voxels to plan for | At the default |
 |---|---|---|
-| Wall or slot | `mc_stride + 1` | 3 |
+| Wall | `mc_stride + 1` | 3 |
+| Slot | `1.5 * mc_stride`, rounded up, at least 2 | 3 |
 | Rod or round hole | `2 * mc_stride`, at least 3 | 4 |
 
 At the default, a wall of 3 voxels keeps 91 % to 112 % of its volume, and a gap of 3 voxels 99 % to 121 %. Rods come out thinner: upright ones of 3 voxels keep 18 % to 94 %, of 4 voxels 56 % to 94 %.
@@ -171,6 +172,7 @@ On a big solid, where the mesh of the solid counts as near:
 
 Anywhere:
 
+- **A slot or hole that is bridged** but stays open for the most part. A slot of two voxels that lies askew has bridges in nearly every tilt at the default stride, and none with `mc_stride=1`.
 - A thin wall that turns to lace or comes out much too thin.
 - Engraved lines and letters, and single round holes of one or two voxels, that fill up.
 - **At `mc_stride=3` and above, most narrow slots and holes that fill up.** Those tried reach 0.7 to 1.0 times the limit of the check. At `mc_stride=4` a single hole of six voxels can fill up.

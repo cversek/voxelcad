@@ -452,6 +452,11 @@ def warn_if_lost(stats, grid, stride, filter_first=False):
                   stacklevel=_caller_stacklevel())
 
 
+def _open_slot(stride):
+    """The narrowest slot that stayed open at 60 tilts, in voxels."""
+    return (3 * stride + 1) // 2
+
+
 def warn_if_closed(stats, grid, stride, filter_first=False):
     """Emit a ClosedGapWarning if the mesh fills or seals gaps of the solid."""
     voxel = float(np.prod(grid.voxel_size_vector.astype('float64')))
@@ -476,14 +481,15 @@ def warn_if_closed(stats, grid, stride, filter_first=False):
     if stride > 1:
         needs = f"a gap needs about {2 * stride + 1} voxels"
         if filter_first:
-            needs = (f"a slot needs about {stride + 1} voxels, and a round "
-                     f"hole {2 * stride},")
+            needs = (f"a slot needs about {_open_slot(stride)} voxels, and a "
+                     f"round hole {2 * stride},")
         what.append(f"The mesh samples every {stride} voxels (mc_stride="
                     f"{stride}), and {needs} to stay open. Use mc_stride=1.")
         if not filter_first:
             what.append(f"The default, without method='cdt', "
                         f"filter_first=False or lowpass_cutoff=0, is enough, "
-                        f"and makes a smaller file, for slots of {stride + 1} voxels or more and "
+                        f"and makes a smaller file, for slots of "
+                        f"{_open_slot(stride)} voxels or more and "
                         f"round holes of {2 * stride} or more.")
     else:
         what.append(f"A slot needs about 2 voxels to stay open, a round hole "

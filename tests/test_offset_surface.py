@@ -220,7 +220,10 @@ def test_fast_smooth_with_an_offset_is_the_default():
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         mesh = ball.render_surface_mesh(isovalue=1.0, method='fast_smooth')
-    assert ball.render_surface_mesh(isovalue=1.0) is mesh
+    kept = ball.pv_surf
+    assert np.array_equal(ball.render_surface_mesh(isovalue=1.0).points,
+                          mesh.points)
+    assert ball.pv_surf is kept
     assert radii(mesh).mean() == pytest.approx(2, abs=0.15 * VS)
 
 

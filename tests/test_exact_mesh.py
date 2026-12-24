@@ -594,7 +594,7 @@ def test_goes_with_the_other_options(tmp_path):
     rough = part.render_surface_mesh(mc_stride=2)
     mesh = exact(part)
     assert mesh.volume == pytest.approx(both, rel=1e-4)
-    assert exact(part) is mesh                      # from the cache
+    assert np.array_equal(exact(part).points, mesh.points)  # from the cache
     assert part.render_surface_mesh(mc_stride=2).volume == rough.volume
     assert exact(part, only_largest_component=True).volume == pytest.approx(
         both - 8, rel=1e-4)

@@ -263,6 +263,12 @@ def _check_shape(voxel_data, shape, grid):
             f"part._unpack_volume().")
 
 
+def _check_stride(mc_stride):
+    if not mc_stride >= 1 or mc_stride != int(mc_stride):
+        raise ValueError(f"mc_stride is a whole number from 1 on, got "
+                         f"{mc_stride}")
+
+
 def _check_options(isovalue, lowpass_cutoff, lowpass_order, target_reduction,
                    mc_stride):
     """Refuse what would give a wrong part, or none, without a word."""
@@ -278,9 +284,7 @@ def _check_options(isovalue, lowpass_cutoff, lowpass_order, target_reduction,
         raise ValueError(f"target_reduction is the share of triangles to "
                          f"remove, from 0 to less than 1, got "
                          f"{target_reduction}")
-    if mc_stride < 1 or mc_stride != int(mc_stride):
-        raise ValueError(f"mc_stride is a whole number from 1 on, got "
-                         f"{mc_stride}")
+    _check_stride(mc_stride)
 
 
 def _show(mesh, args, kwargs):
@@ -718,6 +722,7 @@ class VoxelModel:
         Returns:
             pv.ImageData with point_data['cdt_distance'] (float32, mm).
         """
+        _check_stride(mc_stride)
         if self.voxel_data is None:
             self.render_volume()
         from voxelcad._kernels import compute_cdt_field
@@ -803,9 +808,9 @@ class VoxelModel:
                 and method 'cdt'. Lower is smoother. 0 disables filtering.
             lowpass_order: Butterworth filter order (default 4).
                 Higher = sharper cutoff, more ringing near thin features.
-            cache: If True, keep the mesh in self.pv_surf and return it again
-                when the same options are asked for. Other options make a
-                new mesh, which takes its place. So does a new array in
+            cache: If True, keep the mesh in self.pv_surf and return a copy
+                again when the same options are asked for. Other options make
+                a new mesh, which takes its place. So does a new array in
                 voxel_data; changing the array in place is not noticed, and
                 returns the old mesh.
             only_largest_component: If True, keep only the piece that encloses
@@ -836,6 +841,18 @@ class VoxelModel:
         Returns:
             PyVista PolyData surface mesh.
         """
+        mesh = self._surface_mesh(
+            isovalue, lowpass_cutoff, lowpass_order, cache,
+            only_largest_component, target_reduction, mc_stride, method,
+            filter_first, exact)
+        # The part keeps its own for the next call, whatever is done to this
+        kept = mesh is self.pv_surf and not self._surf_supplied()
+        return mesh.copy() if kept else mesh
+
+    def _surface_mesh(self, isovalue, lowpass_cutoff, lowpass_order, cache,
+                      only_largest_component, target_reduction, mc_stride,
+                      method, filter_first, exact):
+        """As render_surface_mesh(), but it can be the mesh the part keeps."""
         TIMING_START("render_surface_mesh")
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> render_surface_mesh")
@@ -1455,7 +1472,7 @@ class VoxelModel:
                 if n_tris == 0:
                     _warn_empty(filename, self)
             else:
-                surf_mesh = self.render_surface_mesh(
+                surf_mesh = self._surface_mesh(
                     isovalue=isovalue,
                     lowpass_cutoff=lowpass_cutoff,
                     lowpass_order=lowpass_order,

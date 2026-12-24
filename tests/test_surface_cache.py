@@ -41,14 +41,33 @@ def test_other_options_make_another_mesh(change):
     assert _same(m.render_surface_mesh(**BASE), first)      # and back
 
 
-def test_same_options_return_the_same_mesh():
+def test_same_options_make_no_new_mesh():
     m = _part()
     first = m.render_surface_mesh(**BASE)
-    assert m.render_surface_mesh(**BASE) is first
-    assert m.pv_surf is first
+    kept = m.pv_surf
+    assert _same(m.render_surface_mesh(**BASE), first)
+    assert m.pv_surf is kept
     # 'auto' is 'fast_smooth'
-    auto = m.render_surface_mesh(method='auto')
-    assert m.render_surface_mesh(method='fast_smooth') is auto
+    m.render_surface_mesh(method='auto')
+    kept = m.pv_surf
+    m.render_surface_mesh(method='fast_smooth')
+    assert m.pv_surf is kept
+
+
+@pytest.mark.parametrize('name, options', [
+    ('part.3mf', {}), ('part.stl', {'target_reduction': 0.5}),
+    ('part.stl', {'exact': True})], ids=str)
+def test_the_mesh_that_was_handed_out_can_be_changed(tmp_path, name, options):
+    """The next file held the changed one, moved or twice as large."""
+    m, name = Cube(10, voxel_size=0.5), str(tmp_path / name)
+    for _ in range(3):      # without a mesh, with a new one, and a kept one
+        m.export(name, **options)
+        back = VoxelModel.from_mesh(name, voxel_size=0.5)
+        assert back.grid.xlim == pytest.approx((-0.5, 10.5), abs=0.3)
+        mesh = m.render_surface_mesh(mc_stride=2,
+                                     exact=options.get('exact', False))
+        mesh.points *= 2
+        mesh.translate([50, 0, 0], inplace=True)
 
 
 def test_decimation_uses_the_cached_mesh():
@@ -56,7 +75,7 @@ def test_decimation_uses_the_cached_mesh():
     full = m.render_surface_mesh()
     small = m.render_surface_mesh(target_reduction=0.5)
     assert small.n_cells < full.n_cells
-    assert m.render_surface_mesh() is full
+    assert _same(m.pv_surf, full)
 
 
 def test_new_voxels_make_a_new_mesh():
