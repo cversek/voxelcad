@@ -50,6 +50,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A missing or broken kernel is reported with the reason and the build command.
   The import error was dropped, and the command named did not work for a copy
   installed by pip.
+- A kernel compiled from another version of the source is no longer used. After
+  a `git pull`, or a reinstall that could not compile, the old one stayed in
+  place, `kernel_status()` called it fine, and an export could end in a
+  TypeError. The build now puts a hash of the source into each kernel, and the
+  import compares it. The import warning, `kernel_status()` and the export
+  error name the kernel and the command that rebuilds it. Kernels built before
+  this change count as outdated: build once more.
+- In an environment without pip (`uv venv`) the advised build command uses uv.
+- Docs: the mold example used `block & ~part`, which keeps only the box around
+  the part; the README examples raised a TypeError and a thin-wall warning; and
+  snippets lacked imports or used an undefined `model`.
 - `render_surface_mesh()` returned the mesh of the first call whatever the
   options of the next one, and `export()` did the same where it goes through
   that mesh (`only_largest_component=True`, or no fused kernels). A second call

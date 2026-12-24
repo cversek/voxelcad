@@ -161,7 +161,8 @@ def _is_voxelcad_code(code_text):
 def parse_markdown(filepath):
     examples = []
     doc_stem = filepath.stem
-    lines = filepath.read_text().splitlines()
+    page = filepath.read_text()
+    lines = page.splitlines()
 
     current_heading = 'top'
     current_slug = 'top'
@@ -191,9 +192,11 @@ def parse_markdown(filepath):
             code_text = '\n'.join(code_lines)
 
             if _is_voxelcad_code(code_text):
-                mvars = find_model_variables(code_text)
+                idx = block_counts.get(current_slug, 0)
+                # Only what the page shows
+                mvars = [v for v in find_model_variables(code_text)
+                         if f'/{current_slug}_{idx}_{v}.png' in page]
                 if mvars:
-                    idx = block_counts.get(current_slug, 0)
                     block_counts[current_slug] = idx + 1
                     examples.append(Example(
                         doc_stem=doc_stem,

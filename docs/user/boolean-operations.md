@@ -10,7 +10,7 @@ Combine models using Python operators. Both operands must be `VoxelModel` instan
 | `a & b` | Intersection | Only where both overlap |
 | `a - b` | Difference | `a` with `b` carved out |
 | `a ^ b` | XOR | Where exactly one shape exists |
-| `~a` | Invert | Flip all voxels in the bounding box |
+| `~a` | Invert | Everything in the bounding box of `a` that is not in `a` |
 
 ## Basic Usage
 
@@ -52,6 +52,8 @@ Chained operations build a lazy CSG tree. Nothing renders until you call `plot()
 For best performance, use the same `voxel_size` on all operands:
 
 ```python
+from voxelcad import Sphere, Cube
+
 # Fast: same voxel_size, byte-level bitwise ops
 a = Sphere(r=5, voxel_size=0.1)
 b = Cube(size=8, voxel_size=0.1, center=True)
@@ -74,6 +76,8 @@ Difference (`-`) is asymmetric: `a - b` removes `b` from `a`, keeping only parts
 XOR (`^`) is symmetric: `a ^ b` keeps everything that's in exactly one of the two shapes.
 
 ```python
+from voxelcad import Sphere, Cube
+
 s = Sphere(r=4, voxel_size=0.2)
 c = Cube(size=6, voxel_size=0.2, center=True)
 
@@ -87,11 +91,16 @@ xor = s ^ c    # shell-like shape where they don't overlap
 
 ## Inversion
 
-`~model` flips every voxel in the model's bounding box. Useful for creating negative molds:
+`~model` flips every voxel in the model's own bounding box. Outside that box it is empty: for a sphere it gives the box around the sphere with a ball-shaped hole, not all of space without the sphere.
+
+So `block & ~part` loses whatever of the block lies outside the part's box. To make a negative mold, subtract:
 
 ```python
-s = Sphere(r=3, voxel_size=0.2)
-mold = Cube(size=8, voxel_size=0.2, center=True) & ~s  # cube with sphere-shaped cavity
+from voxelcad import Sphere, Cube
+
+block = Cube(size=8, voxel_size=0.2, center=True)
+part = Sphere(r=3, voxel_size=0.2).translate([0, 0, 4])
+mold = block - part  # block with half a ball cut out of its top
 ```
 
 ![Negative mold](_images/boolean-operations/inversion_0_mold.png)
