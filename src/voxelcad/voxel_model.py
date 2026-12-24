@@ -469,8 +469,8 @@ class VoxelModel:
             cache: If True, keep the mesh in self.pv_surf and return it again
                 when the same options are asked for. Other options make a
                 new mesh, which takes its place.
-            only_largest_component: If True, keep only the largest piece, by
-                volume, with its cavities.
+            only_largest_component: If True, keep only the piece that encloses
+                the most volume, with its cavities.
             target_reduction: Fraction of triangles to remove (0.0-0.95).
                 0.0 = no decimation (default), 0.9 = reduce to 10%.
                 Uses quadric error metric decimation (single pass).
