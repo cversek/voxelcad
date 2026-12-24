@@ -95,8 +95,8 @@ def _check_fits(grid, volumes=1):
     step = 10.0**(np.floor(np.log10(larger)) - 1)
     raise MemoryError(
         f"This part takes {' x '.join(map(str, res))} = {count:,} voxels, "
-        f"and with them {need/1e9:.3g} GB of memory. That is more than half "
-        f"of the {free/1e9:.3g} GB that are free. Use a larger voxel_size for "
+        f"and with them {need/1e9:.4g} GB of memory. That is more than half "
+        f"of the {free/1e9:.4g} GB that are free. Use a larger voxel_size for "
         f"all that it is made of: {voxel_size_text(np.ceil(larger/step)*step)} "
         f"would fit, now it is {voxel_size_text(grid.voxel_size)}.")
 

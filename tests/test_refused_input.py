@@ -208,7 +208,8 @@ def test_voxels_of_half_the_part_draw_a_warning():
 
 # --- Voxel sizes in a boolean, and memory -------------------------------------
 
-def test_a_forgotten_voxel_size_is_told():
+def test_a_forgotten_voxel_size_is_told(monkeypatch):
+    monkeypatch.setattr(ENV, 'voxel_size', 0.01)
     plate = Cube(4, voxel_size=0.2)
     hole = Cylinder(h=9, r=1).translate([2, 2, -1])
     with pytest.warns(UserWarning) as seen:
@@ -269,7 +270,7 @@ def test_a_grid_that_memory_cannot_hold_is_refused(one_megabyte_free,
                     .replace(',', ''))
         arrays = [1, 1, 3, 1][number]
         need = count * arrays / 8 + (0 if ENV.use_cython else count)
-        assert f'{need / 1e9:.3g} GB' in text and '0.001 GB' in text
+        assert f'{need / 1e9:.4g} GB' in text and '0.001 GB' in text
         assert 'now it is 0.02' in text
         advised = float(re.search(r': ([\d.]+) would fit', text).group(1))
         assert render(advised) == arrays
