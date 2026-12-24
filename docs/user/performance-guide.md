@@ -162,6 +162,19 @@ model.export("output.stl",
 
 `mc_stride=2` is the default and recommended for most use cases. It halves the MC grid resolution (8x fewer cells) while preserving surface quality thanks to the Butterworth low-pass filter whose cutoff (0.25 cycles/voxel) matches the stride-2 Nyquist frequency.
 
+**Thin walls.** Only every `mc_stride`-th voxel is sampled, so a thin wall can vanish. Thinnest wall, in voxels, that came out in one piece at every position and tilt tried (`lowpass_cutoff=0.25`):
+
+| `mc_stride` | Plate | Rod | Gyroid wall |
+|-------------|-------|-----|-------------|
+| 1 | 2 | 2 | 2 |
+| 2 (default) | 3 | 4 | 3 |
+| 3 | 4 | 6 | 4 |
+| 4 | 5 | 8 | more than 8 |
+
+In one piece is not yet the right thickness: at the default stride a plate of 3 voxels keeps 27 % to 126 % of its volume, depending on where it falls on the samples, and one of 4 voxels 94 % to 122 %. Plan for walls of `2 * mc_stride` voxels, or use `mc_stride=1`.
+
+A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. It does not see a wall that turns to lace on a big solid, or a single lost post one voxel thick. Silence it with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)`.
+
 ### CDT Distance Field
 
 For advanced workflows, access the distance field directly:
