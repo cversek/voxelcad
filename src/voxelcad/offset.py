@@ -40,7 +40,7 @@ def offset_field(V, voxel_size, stride, distance, verts, faces):
     except ImportError:
         raise ImportError(
             "An offset surface (isovalue other than 0) needs scipy. "
-            "Install it: pip install 'voxelcad[viz]'") from None
+            "Install it: pip install scipy") from None
     voxel = np.asarray(voxel_size, dtype=np.float64)
     # Whole samples, so that the same voxels are sampled as without an offset
     room = stride * np.ceil(
