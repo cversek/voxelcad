@@ -491,8 +491,19 @@ def test_only_void_inside_the_envelope_counts():
     assert 0 < everything['trapped_pct'] < 100
     # No void at all
     full = np.ones((5, 5, 5), dtype=bool)
-    assert plaster_flow_check(full, full, 1.0, 2.0) == {
-        'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.warns(UserWarning, match='no void in the envelope'):
+        assert plaster_flow_check(full, full, 1.0, 2.0) == {
+            'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.raises(ValueError, match='envelope is empty'):
+        plaster_flow_check(full, ~full, 1.0, 2.0)
+
+
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_an_array_with_holes_is_not_taken_for_solid(bad):
+    field = np.zeros((6, 6, 6))
+    field[2, 2, 2] = bad
+    with pytest.raises(ValueError, match='neither solid nor empty'):
+        measure_wall_thickness(field, 1.0)
 
 
 # --- pores -------------------------------------------------------------------
@@ -621,3 +632,65 @@ for check in (lambda: mfg.open_thin_walls(V, 1.0, 2.0),
         raise SystemExit('no error')
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# --- the compiled sweep ---
+
+def both_sweeps(monkeypatch, f, axis, a, shift, edge):
+    """The same sweep by the kernel and by NumPy."""
+    import voxelcad._kernels as kernels
+    fast, slow = f.copy(), f.copy()
+    mfg._sweep(fast, axis, a, shift, edge)
+    with monkeypatch.context() as m:
+        m.setattr(kernels, 'lowest_along_axis', None)
+        mfg._sweep(slow, axis, a, shift, edge)
+    return fast, slow
+
+
+@pytest.mark.parametrize('shift', [-1, 0, 1])
+def test_the_kernel_gets_the_same_distances_as_numpy(monkeypatch, shift):
+    kernels = pytest.importorskip('voxelcad._kernels._fused_parallel')
+    assert mfg_kernel() is kernels.lowest_along_axis
+    rng = np.random.default_rng(7)
+    for _ in range(250):
+        shape = rng.integers(1, 40, 3) if rng.random() < 0.2 else rng.integers(1, 10, 3)
+        a = int(rng.choice([1, 4, 9, 100, 2**30 // 3]))
+        dtype = rng.choice([np.int16, np.int32]) if a <= 9 else np.int64
+        most = int(min((n + 1)**2 for n in shape) * a + 3 * a)
+        if shift < 0:
+            # Balls: minus the squared radius, and 0 where there is none
+            f = -rng.integers(0, most + 1, shape) * (rng.random(shape) < 0.3)
+            edge = 0
+        else:
+            f = np.where(rng.random(shape) < rng.random(), most, 0)
+            edge = int(rng.choice([0, a, most]))
+        fast, slow = both_sweeps(monkeypatch, f.astype(dtype),
+                                 int(rng.integers(3)), a, shift, edge)
+        if shift < 0:
+            fast, slow = np.minimum(fast, 0), np.minimum(slow, 0)
+        np.testing.assert_array_equal(fast, slow)
+
+
+def mfg_kernel():
+    import voxelcad._kernels as kernels
+    return kernels.lowest_along_axis
+
+
+def test_without_the_kernel_the_checks_say_the_same(monkeypatch):
+    import voxelcad._kernels as kernels
+    rng = np.random.default_rng(3)
+    V = np.zeros((24, 20, 22), bool)
+    for _ in range(9):
+        at = rng.integers(0, 14, 3)
+        V[tuple(slice(p, p + n) for p, n in zip(at, rng.integers(1, 9, 3)))] = True
+    E = np.ones_like(V)
+
+    def answers():
+        return (measure_wall_thickness(V, (0.1, 0.12, 0.1)),
+                open_thin_walls(V, 0.1, 0.4)[0],
+                plaster_flow_check(V, E, 0.1, 0.4, return_map=True)['trapped'],
+                np.array(list(pore_stats(V, E, 0.1).values())))
+    fast = answers()
+    monkeypatch.setattr(kernels, 'lowest_along_axis', None)
+    for a, b in zip(fast, answers()):
+        np.testing.assert_array_equal(a, b)

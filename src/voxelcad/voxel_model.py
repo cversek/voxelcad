@@ -110,13 +110,17 @@ def _check_shape(voxel_data, shape, grid):
             f"rendered: call part.render_volume() before you take part.grid.")
 
 
-def _check_options(isovalue, lowpass_cutoff, target_reduction, mc_stride):
+def _check_options(isovalue, lowpass_cutoff, lowpass_order, target_reduction,
+                   mc_stride):
     """Refuse what would give a wrong part, or none, without a word."""
-    if np.isnan(isovalue):
-        raise ValueError("isovalue is a distance, not nan")
+    if not np.isfinite(isovalue):
+        raise ValueError(f"isovalue is a distance, not {isovalue}")
     if not 0 <= lowpass_cutoff <= 0.5:
         raise ValueError(f"lowpass_cutoff is from 0 (no filter) to 0.5, got "
                          f"{lowpass_cutoff}")
+    if not 1 <= lowpass_order < np.inf:
+        raise ValueError(f"lowpass_order is a number from 1 on, got "
+                         f"{lowpass_order}")
     if not 0 <= target_reduction < 1:
         raise ValueError(f"target_reduction is the share of triangles to "
                          f"remove, from 0 to less than 1, got "
@@ -550,7 +554,8 @@ class VoxelModel:
             raise ValueError(
                 f"Unknown method {method!r}. "
                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
-        _check_options(isovalue, lowpass_cutoff, target_reduction, mc_stride)
+        _check_options(isovalue, lowpass_cutoff, lowpass_order,
+                       target_reduction, mc_stride)
         filter_first = _filters_first(filter_first, method, isovalue,
                                       mc_stride, lowpass_cutoff)
         if method == 'auto':
@@ -1056,8 +1061,8 @@ class VoxelModel:
             if method not in ('auto', 'cdt', 'fast_smooth'):
                 raise ValueError(f"Unknown method {method!r}. "
                                  f"Use 'auto', 'cdt', or 'fast_smooth'.")
-            _check_options(isovalue, lowpass_cutoff, target_reduction,
-                           mc_stride)
+            _check_options(isovalue, lowpass_cutoff, lowpass_order,
+                           target_reduction, mc_stride)
             filter_first = _filters_first(filter_first, method, isovalue,
                                           mc_stride, lowpass_cutoff)
             # Lazy render guard — fused path needs packed voxel_data
