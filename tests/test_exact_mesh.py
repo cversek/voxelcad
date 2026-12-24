@@ -338,7 +338,8 @@ def test_ears():
         filled = exact_mesh._ears(rim, set())
         assert len(filled) == 3
         a, b, c = np.moveaxis(rim[np.array(filled)], 1, 0)
-        area = np.cross(b - a, c - a) / 2
+        (ux, uy), (vx, vy) = (b - a).T, (c - a).T
+        area = (ux * vy - uy * vx) / 2
         x, y = rim.T
         assert area.min() > 0
         assert area.sum() == pytest.approx(

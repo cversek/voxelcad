@@ -180,20 +180,24 @@ def box_and_rod():
 
 
 @pytest.mark.parametrize('part, options', [
-    (crossed_boxes, dict(exact=True, target_reduction=0.9)),
-    (box_and_rod, dict(target_reduction=0.95))])
+    (crossed_boxes, dict(exact=True)), (box_and_rod, {})])
 def test_a_reduced_mesh_does_not_cross_itself(kernel, monkeypatch, part,
                                               options):
-    part = part()
-    small = part.render_surface_mesh(mc_stride=2, **options)
-    assert n_crossing(small) == 0
-    topology(small)
-    # Without looking for crossings there are some, or this shows nothing
+    part, shares = part(), (0.9, 0.94, 0.95)
+    for share in shares:
+        small = part.render_surface_mesh(
+            mc_stride=2, target_reduction=share, **options)
+        assert n_crossing(small) == 0
+        topology(small)
+    # Without looking for crossings there are some, or this shows nothing. At
+    # which reduction depends on the last digits, and so on the machine
     monkeypatch.setattr(mr, 'AGAIN', 1)
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter('always')
-        assert n_crossing(part.render_surface_mesh(
-            mc_stride=2, cache=False, **options)) > 0
+        crossed = [n_crossing(part.render_surface_mesh(
+            mc_stride=2, target_reduction=share, **options))
+            for share in shares]
+    assert max(crossed) > 0
     assert any('pass through each other' in str(w.message) for w in said)
 
 
