@@ -28,7 +28,6 @@ dependencies = [
 
 [project.optional-dependencies]
 viz = ["pyvista", "vtk", "scipy"]
-repair = ["pyvista", "pymeshfix"]
 dev = [
     "pytest",
     "pytest-benchmark",
