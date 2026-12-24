@@ -707,12 +707,10 @@ class VoxelModel:
         return ugrid
 
     def render_cdt_grid(self, mc_stride=1):
-        """Return ImageData with float32 CDT distance field in real units (mm).
+        """The distance from the surface at each sample, in mm, as ImageData.
 
-        Positive inside, negative outside. Distances count steps along the
-        axes and diagonals (chessboard metric), so oblique ones come out too
-        short: 2.8 in place of 4 to a face turned by 45 degrees. For a surface
-        at an exact distance use isovalue of render_surface_mesh().
+        Positive inside, negative outside, to about half a sample. For a
+        smooth surface at a distance use isovalue of render_surface_mesh().
 
         Useful for multi-isovalue visualization::
 
@@ -949,7 +947,6 @@ class VoxelModel:
                 LOGGER.info(f"\t...fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
-                import pyvista as pv
                 if faces.shape[0] > 0:
                     pv_faces = np.column_stack([
                         np.full(faces.shape[0], 3, dtype=np.int32),
@@ -1046,7 +1043,6 @@ class VoxelModel:
                 LOGGER.info(f"\t...CDT + fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
                             f"({faces.shape[0]} tris)")
-                import pyvista as pv
                 if faces.shape[0] > 0:
                     pv_faces = np.column_stack([
                         np.full(faces.shape[0], 3, dtype=np.int32),

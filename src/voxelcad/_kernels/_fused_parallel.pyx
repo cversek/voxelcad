@@ -17,7 +17,8 @@ import os
 import numpy as np
 cimport numpy as np
 from libc.math cimport cos, sin, fabs, floor, sqrt, pow as cpow
-from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
+from libc.errno cimport errno
+from libc.stdio cimport fopen, fwrite, fseek, fclose, ferror, FILE, SEEK_SET, fprintf, stderr
 from libc.string cimport memset, memcpy
 from libc.stdlib cimport malloc, realloc, free
 from cython.parallel cimport parallel, prange, threadid
@@ -4139,7 +4140,13 @@ def fused_stl_export(
     cdef unsigned int tri_count_u = <unsigned int>mc_args.tri_count
     fseek(fp, 80, SEEK_SET)
     fwrite(&tri_count_u, 4, 1, fp)
-    fclose(fp)
+    # ferror remembers a failure of any write above; the last ones, which
+    # were still in the buffer, show when the file is closed
+    cdef int failed = ferror(fp), why = errno
+    if fclose(fp) != 0:
+        failed, why = 1, errno
+    if failed:
+        raise OSError(why, os.strerror(why), filename)
 
     if loss is not None:
         loss.report(stats, mc_args.volume6, n_threads)

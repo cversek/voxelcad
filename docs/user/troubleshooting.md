@@ -31,7 +31,7 @@ In the output of the build command:
 | `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
 | `no working OpenMP, building a single-threaded kernel` | Works, but on one thread; `kernel_status()['openmp']` is then `False`. macOS: `brew install libomp`, then build again |
 
-Until then rendering goes through NumPy and is [much slower](performance-guide.md#the-compiled-kernel), smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
+Until then rendering goes through NumPy and is [much slower](performance-guide.md#the-compiled-kernel), and smoothing works with `method='cdt'` only.
 
 ### "Cython kernel unavailable, falling back to NumPy"
 

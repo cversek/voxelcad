@@ -164,3 +164,29 @@ def test_cdt_grid_refuses_a_stride_that_makes_no_sense(stride):
     """0 ended Python itself, and 1.5 gave a part of twice the size."""
     with pytest.raises(ValueError, match="mc_stride"):
         Cube(4, voxel_size=0.5).render_cdt_grid(mc_stride=stride)
+
+
+@pytest.mark.parametrize("stride", [1, 2])
+def test_cdt_grid_gives_true_distances(stride):
+    """It counted steps: too few for flat voxels, too short on a slant, and
+    never more than 127."""
+    def off(part, true):
+        grid = part.render_cdt_grid(mc_stride=stride)
+        near = np.abs(true(grid.points)) < 12
+        return np.abs(grid["cdt_distance"] - true(grid.points))[near].max()
+
+    step = 0.2 * stride
+    ball = Sphere(r=8, voxel_size=0.2)
+    assert off(ball, lambda p: 8 - np.linalg.norm(p, axis=1)) < step
+    flat = Cube([20, 20, 10], center=True, voxel_size=[0.4, 0.4, 0.8])
+
+    def box(p):
+        out = np.abs(p) - [10, 10, 5]
+        return -np.linalg.norm(out.clip(0), axis=1) - out.max(axis=1).clip(
+            max=0)
+    assert off(flat, box) < 0.8 * stride
+    long = Cube([60, 4, 60], center=True, voxel_size=0.2) | Cube(
+        40, center=True, voxel_size=0.2)
+    grid = long.render_cdt_grid(mc_stride=stride)
+    middle = grid.find_closest_point([0, 0, 0])
+    assert grid["cdt_distance"][middle] == pytest.approx(20, abs=step)

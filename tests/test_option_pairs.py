@@ -1,4 +1,6 @@
 """Features that are right alone, used together."""
+import os
+
 import numpy as np
 import pytest
 
@@ -147,6 +149,29 @@ def test_an_empty_part_has_no_gaps_without_the_kernel(tmp_path, monkeypatch):
     with pytest.warns(UserWarning) as seen:
         (box & box.translate([9, 0, 0])).export(tmp_path / 'x.stl', method='cdt')
     assert [str(w.message)[:17] for w in seen] == ['The part is empty']
+
+
+def test_exact_faces_without_the_kernel(monkeypatch):
+    import voxelcad._kernels as kernels
+    for name in kernels.__all__:
+        if name not in ('compute_cdt_field', 'kernel_error', 'build_advice',
+                        'CYTHON_AVAILABLE', 'KERNEL_IMPORT_ERROR'):
+            monkeypatch.setattr(kernels, name, None)
+    mesh = Cube(5, voxel_size=0.25).render_surface_mesh(
+        method='cdt', mc_stride=2, exact=True)
+    assert mesh.volume == pytest.approx(125, rel=1e-4)
+
+
+@pytest.mark.skipif(not os.path.exists('/dev/full'), reason='needs /dev/full')
+@pytest.mark.parametrize('options', [
+    {}, {'method': 'cdt'}, {'target_reduction': 0.5}], ids=str)
+@pytest.mark.parametrize('voxel_size', [0.5, 0.05])
+def test_a_full_disk_is_an_error(tmp_path, options, voxel_size):
+    """The default export left half a file, and said nothing."""
+    os.symlink('/dev/full', tmp_path / 'part.stl')
+    with pytest.raises(OSError, match='No space left'):
+        Sphere(4, voxel_size=voxel_size).export(tmp_path / 'part.stl',
+                                                **options)
 
 
 @pytest.mark.parametrize('ending', ['stl', '3mf'])

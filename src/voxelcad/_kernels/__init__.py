@@ -87,40 +87,36 @@ def kernel_error(what, instead=None):
 
 
 def compute_cdt_field(packed, rx, ry, rz, stride=1, voxel_size=None):
-    """Compute CDT distance field as float32 in real units (mm).
+    """Distance of each sample from the surface: positive inside, negative
+    outside.  Needs scipy, and not the compiled kernel.
 
-    Returns a float32 3D array of signed distances from the surface,
-    scaled from chessboard voxel units to real-world metric units.
-    Positive = inside, negative = outside.  Oblique distances come out too
-    short: a step along a diagonal counts as one.
+    The name is from a time when it counted steps, and gave slanted distances
+    too short and none above 127.
 
     Args:
         packed: F-order packed binary volume (uint8).
         rx, ry, rz: Full-resolution grid dimensions.
         stride: Subsample factor (default 1).
-        voxel_size: Scalar or array-like [vsx, vsy, vsz] for unit scaling.
-            If None, returns distances in voxel units (no scaling).
-            For isotropic grids, pass the scalar voxel_size.
-            For anisotropic grids, distances are scaled by min(vsx, vsy, vsz)
-            since chessboard metric uses unit cost per step.
+        voxel_size: One size or three, in mm. If None, distances are in voxels.
 
     Returns:
-        np.ndarray[float32]: Signed distance field, shape
+        np.ndarray[float32]: the distances, shape
         (ceil(rx/stride)+2, ceil(ry/stride)+2, ceil(rz/stride)+2).
     """
     import numpy as np
-    if compute_sdf_cdt is None:
-        raise kernel_error("The CDT distance field")
-    sdf_int8 = compute_sdf_cdt(packed, rx, ry, rz, stride)
-    sdf_f32 = sdf_int8.astype(np.float32)
-    if voxel_size is not None:
-        vs = np.asarray(voxel_size, dtype=np.float64).ravel()
-        if vs.size == 1:
-            scale = float(vs[0]) * stride
-        else:
-            scale = float(np.min(vs)) * stride
-        sdf_f32 *= scale
-    return sdf_f32
+    from scipy.ndimage import distance_transform_edt
+    V = np.unpackbits(packed, count=rx * ry * rz).view(bool).reshape(
+        (rx, ry, rz), order='F')[::stride, ::stride, ::stride]
+    V = np.pad(V, 1)
+    if not V.any():
+        return np.full(V.shape, -np.inf, dtype=np.float32)
+    step = np.broadcast_to(1.0 if voxel_size is None else voxel_size,
+                           3).astype(float) * stride
+    field = distance_transform_edt(V, step).astype(np.float32)
+    field -= distance_transform_edt(~V, step).astype(np.float32)
+    # Up to the nearest sample on the other side; the surface is halfway
+    field -= np.where(V, 0.5, -0.5).astype(np.float32) * np.float32(step.min())
+    return field
 
 
 __all__ = [

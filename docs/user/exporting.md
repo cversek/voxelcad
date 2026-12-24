@@ -222,9 +222,11 @@ Both let walls and gaps fall between the samples. The volume that flat walls and
 
 In both, `lowpass_cutoff` counts in cycles per sample, not per voxel. At `mc_stride=1` and with `lowpass_cutoff=0` the order makes no difference. `method='fast_smooth'` is another name for the default; an offset surface always goes the way it needs.
 
-## CDT Distance Field
+<a id="cdt-distance-field"></a>
 
-`render_cdt_grid()` gives the distance to the surface, in mm, as a PyVista volume: positive inside, negative outside. It counts steps along the axes and diagonals (chessboard distance), so oblique distances come out too short. For a surface at an exact distance use [`isovalue`](#offset-surfaces). It needs the compiled kernel.
+## Distance Field
+
+`render_cdt_grid()` gives the distance to the surface, in mm, as a PyVista volume: positive inside, negative outside. It is right to about half a sample. For a smooth surface at a distance use [`isovalue`](#offset-surfaces).
 
 ```python
 from voxelcad import Sphere
