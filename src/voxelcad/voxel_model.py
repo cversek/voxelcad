@@ -9,9 +9,10 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
-from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
+                                 mesh_volume, voxel_size_text)
 from voxelcad.mesh_repair import decimate, save_stl
-from voxelcad.offset import offset_field, smooth_samples
+from voxelcad.offset import need_scipy, offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -38,10 +39,17 @@ class ExecutionPlan:
                 f"common_grid={'set' if self.common_grid else 'None'})")
 
 
-def _warn_empty(filename):
+def _warn_empty(filename, model):
     import warnings
-    warnings.warn(f"The part is empty: {filename} holds no triangles",
-                  stacklevel=3)
+    text = f"The part is empty: {filename} holds no triangles"
+    if model.voxel_data is not None and not model._unpack_volume().any():
+        size = model.grid.voxel_size
+        text += (f". None of its voxels is filled: either there is nothing, "
+                 f"or it is all too thin to reach the middle of a voxel "
+                 f"(voxel_size={voxel_size_text(size)}). A wall or rod needs "
+                 f"voxels of half its thickness or less; try voxel_size="
+                 f"{voxel_size_text(size, 4)}")
+    warnings.warn(text, stacklevel=3)
 
 
 #: A filter that changes nothing, for a field that is smooth already
@@ -423,7 +431,8 @@ class VoxelModel:
                 computes distance transform at half resolution (8x fewer
                 voxels). A wall needs about 2 * mc_stride voxels to come out
                 whole; a ThinWallWarning tells when part of the solid is
-                missing from the mesh.
+                missing from the mesh, a ClosedGapWarning when slots, holes or
+                channels are closed in it.
             method: 'auto', 'cdt', or 'fast_smooth'.
             filter_first: With mc_stride above 1, smooth all voxels and then
                 keep every mc_stride-th, in place of smoothing only those
@@ -471,7 +480,8 @@ class VoxelModel:
                              and self._surf_cache['grid'] is self.grid)):
             # The mesh is no better the second time
             if not supplied and self._surf_cache['stats'] is not None:
-                warn_if_lost(self._surf_cache['stats'], self.grid, mc_stride)
+                check_mesh(self._surf_cache['stats'], self.grid, mc_stride,
+                           filter_first)
             if target_reduction > 0 and self.pv_surf.n_cells > 0:
                 _t0 = time.time()
                 n_before = self.pv_surf.n_cells
@@ -558,6 +568,7 @@ class VoxelModel:
                             f"dtype={scalar_field.dtype}")
         elif isovalue != 0.0:
             # Offset surface: a field of true distances that is zero on it
+            need_scipy()
             _t0 = time.time()
             from voxelcad._kernels import fused_scale_convolve as _fused_sc
             from voxelcad.utils.spectral import compute_butterworth_kernel
@@ -580,7 +591,7 @@ class VoxelModel:
             own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
             own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
                                    if len(own_faces) else 0.0)
-            warn_if_lost(own_stats, self.grid, mc_stride)
+            check_mesh(own_stats, self.grid, mc_stride, filter_first)
             scalar_field, room = offset_field(
                 own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,
                 own_surf.points, own_faces)
@@ -725,15 +736,21 @@ class VoxelModel:
             if stats is not None:
                 stats['volume'] = 0.0 if pv_surf.n_cells == 0 else mesh_volume(
                     pv_surf.points, pv_surf.faces.reshape(-1, 4)[:, 1:])
-        if stats is not None:
-            warn_if_lost(stats, self.grid, mc_stride)
         if only_largest_component and pv_surf.n_points > 0:
             _t0 = time.time()
             LOGGER.info(f"\textracting largest component "
                         f"({pv_surf.n_cells} tris)...")
-            pv_surf = pv_surf.extract_largest()
+            before = pv_surf
+            pv_surf = before.extract_largest()
+            if stats is not None:
+                stats.update(left_out_stats(
+                    before, pv_surf, self.voxel_data, self._voxel_shape,
+                    self.grid, mc_stride))
+            del before
             LOGGER.info(f"\t...extracted ({pv_surf.n_cells} tris) "
                         f"in {time.time()-_t0:.2f} s")
+        if stats is not None:
+            check_mesh(stats, self.grid, mc_stride, filter_first)
         # Cache the full-resolution mesh before decimation
         if cache:
             self.pv_surf = pv_surf
@@ -987,9 +1004,9 @@ class VoxelModel:
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
                 if stats is not None:
-                    warn_if_lost(stats, self.grid, mc_stride)
+                    check_mesh(stats, self.grid, mc_stride, filter_first)
                 if n_tris == 0:
-                    _warn_empty(filename)
+                    _warn_empty(filename, self)
             else:
                 if _fused_stl is None:
                     LOGGER.warning(
@@ -1010,7 +1027,7 @@ class VoxelModel:
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
                 save_stl(surf_mesh, filename)
                 if surf_mesh.n_cells == 0:
-                    _warn_empty(filename)
+                    _warn_empty(filename, self)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")

@@ -19,7 +19,7 @@ cimport numpy as np
 from libc.math cimport cos, sin, fabs, sqrt, pow as cpow
 from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
 from libc.string cimport memset, memcpy
-from libc.stdlib cimport malloc, free
+from libc.stdlib cimport malloc, realloc, free
 from cython.parallel cimport prange, threadid
 
 # pthread declarations for pipeline overlap (OPT 10)
@@ -41,6 +41,20 @@ cdef extern from "pthread.h" nogil:
     ctypedef unsigned long pthread_t
     int pthread_create(pthread_t *, void *, void *(*)(void *), void *)
     int pthread_join(pthread_t, void **)
+
+# Stretches of equal voxels or samples in the rows of one slice
+ctypedef struct runs_t:
+    int *lo                 # first and last, both in the stretch
+    int *hi
+    int *label
+    long long *row          # where each row begins, and the end of the last
+
+# Regions that grow together (union-find): the smallest number is the root
+ctypedef struct forest_t:
+    int *parent
+    double *volume6         # six times the volume, kept at the root
+    long long n
+    long long cap
 
 # State of the loss check, see _loss_push()
 ctypedef struct loss_t:
@@ -64,6 +78,24 @@ ctypedef struct loss_t:
     long long *block
     long long worst         # the fullest block so far, and where it is
     int worst_at[3]
+    # The same turned round: empty voxels, and samples outside the mesh
+    unsigned char *masks_out
+    unsigned char *reach_out
+    unsigned char *row_out
+    long long closed
+    long long *block_out
+    long long worst_out
+    int worst_out_at[3]
+    # Regions of outside samples that the solid closes in, see _hollow_push()
+    runs_t runs[2]          # of the slice before and of this one
+    forest_t regions
+    const signed char *ft
+    int ft_ncols
+    int *stamp              # last layer in which a cell was looked at
+    int *seeds              # k, i, first j, last j, region
+    long long n_seeds
+    long long seeds_cap
+    int failed              # out of memory
 
 # MC layer-processing arguments struct (OPT 10: enables pthread extraction)
 ctypedef struct mc_args_t:
@@ -118,6 +150,7 @@ ctypedef struct mc_args_t:
 
 cdef extern from *:
     unsigned long long __builtin_bswap64(unsigned long long) nogil
+    int __builtin_clzll(unsigned long long) nogil
 
 np.import_array()
 
@@ -2236,10 +2269,12 @@ cdef inline double _tet6(const float *a, const float *b, const float *c,
 # filled voxel is LOST when no sample from p - 1 to p + 2, on all three axes,
 # is inside the mesh: its own cell holds no mesh, and neither does any cell
 # next to it.  The one sample of slack is what smoothing takes off a corner.
-
 #
 # A solid loses a few such voxels all along a sharp edge, a wall loses many in
 # one place.  So they are also counted in blocks of 8 x 8 x 8 cells.
+#
+# An empty voxel is CLOSED by the same rule turned round: no sample there is
+# outside the mesh.  That is a narrow slot or hole that filled up.
 #
 # The masks are bit rows along x, first voxel in the high bit like the packed
 # volume, so a whole word of voxels is checked at once.
@@ -2275,6 +2310,47 @@ cdef inline unsigned long long _bits64(const unsigned char *src,
     return word
 
 
+cdef void _reach_of(const unsigned char *masks, unsigned char *reach,
+                    int nb, int py) noexcept nogil:
+    """Join the four slices of a ring, and each row with the next three."""
+    cdef int m, j
+    cdef unsigned char *row
+    for m in range(nb):
+        row = reach + <long long>m * py
+        for j in range(py):
+            row[j] = (masks[<long long>m * py + j]
+                      | masks[<long long>(nb + m) * py + j]
+                      | masks[<long long>(2 * nb + m) * py + j]
+                      | masks[<long long>(3 * nb + m) * py + j])
+        # Looks ahead only, so it can run in place
+        for j in range(py - 3):
+            row[j] = row[j] | row[j + 1] | row[j + 2] | row[j + 3]
+        row[py - 3] = row[py - 3] | row[py - 2] | row[py - 1]
+
+
+cdef inline int _count_in_blocks(unsigned long long word, int m, int nb,
+                                 int stride, long long *block) noexcept nogil:
+    """Add the bits of a word, bytes m .. m + 7 of a row, to their blocks."""
+    cdef int b
+    # 8 cells are 8 * stride voxels: stride bytes
+    for b in range(min(8, nb - m)):
+        block[(m + b) // stride] += _popcount64((word >> (56 - 8 * b)) & 0xFF)
+    return _popcount64(word)
+
+
+cdef void _fullest_block(long long *block, int bx, int by, int height,
+                         long long *worst, int *worst_at) noexcept nogil:
+    """Compare a finished layer of blocks with the fullest, and empty it."""
+    cdef int m
+    for m in range(bx * by):
+        if block[m] > worst[0]:
+            worst[0] = block[m]
+            worst_at[0] = m % bx
+            worst_at[1] = m // bx
+            worst_at[2] = height
+        block[m] = 0
+
+
 cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
     """Take the next padded slice (NULL = empty) and count one cell layer.
 
@@ -2285,15 +2361,19 @@ cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
     cdef long long *block
     cdef unsigned char bits
     cdef unsigned char *mask
+    cdef unsigned char *mask_out
     cdef unsigned char *row
+    cdef unsigned char *row_out
     cdef const signed char *f
-    cdef unsigned long long word
+    cdef unsigned long long word, word_out, filled
     cdef int py = a.py, nb = a.nb
     cdef float iso = a.isovalue
 
     a.q += 1
     mask = a.masks + <long long>(a.q & 3) * nb * py
+    mask_out = a.masks_out + <long long>(a.q & 3) * nb * py
     memset(mask, 0, <size_t>nb * py)
+    memset(mask_out, 0 if field != NULL else 0xFF, <size_t>nb * py)
     if field != NULL:
         # mask[m, j] = byte m of the bit row of sample row j.  Padded sample i
         # reaches cells i - 3 .. i, that is voxels (i - 3) * s .. (i + 1) * s.
@@ -2312,61 +2392,57 @@ cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
                 if m == last:
                     bits = bits & <unsigned char>(0xFF << (7 - ((x1 - 1) & 7)))
                 row = mask + <long long>m * py
+                row_out = mask_out + <long long>m * py
                 for j in range(py):
                     row[j] = row[j] | (bits if f[j] > iso else 0)
+                for j in range(py):
+                    row_out[j] = row_out[j] | (0 if f[j] > iso else bits)
 
     p = a.q - 3
     if p < 0:
         return
     # Cell layer p is reached by slices p .. p + 3, cell row j by j .. j + 3
-    for m in range(nb):
-        row = a.reach + <long long>m * py
-        for j in range(py):
-            row[j] = (a.masks[<long long>m * py + j]
-                      | a.masks[<long long>(nb + m) * py + j]
-                      | a.masks[<long long>(2 * nb + m) * py + j]
-                      | a.masks[<long long>(3 * nb + m) * py + j])
-        # Looks ahead only, so it can run in place
-        for j in range(py - 3):
-            row[j] = row[j] | row[j + 1] | row[j + 2] | row[j + 3]
-        row[py - 3] = row[py - 3] | row[py - 2] | row[py - 1]
+    _reach_of(a.masks, a.reach, nb, py)
+    _reach_of(a.masks_out, a.reach_out, nb, py)
 
     n_bytes = (a.rx * a.ry * a.rz + 7) >> 3
     for j in range(py - 2):
         # Bits past the end of the row (they are the next row) never count
         for m in range(nb):
             a.row[m] = a.reach[<long long>m * py + j]
+            a.row_out[m] = a.reach_out[<long long>m * py + j]
         if a.rx & 7:
-            a.row[nb - 1] = a.row[nb - 1] | <unsigned char>(0xFF >> (a.rx & 7))
-        block = a.block + <long long>(j >> 3) * a.bx
+            bits = <unsigned char>(0xFF >> (a.rx & 7))
+            a.row[nb - 1] = a.row[nb - 1] | bits
+            a.row_out[nb - 1] = a.row_out[nb - 1] | bits
         for z in range(<long long>p * a.stride,
                        min(<long long>(p + 1) * a.stride, a.rz)):
             for y in range(<long long>j * a.stride,
                            min(<long long>(j + 1) * a.stride, a.ry)):
                 for m in range(0, nb, 8):
                     memcpy(&word, a.row + m, 8)
+                    memcpy(&word_out, a.row_out + m, 8)
                     word = ~__builtin_bswap64(word)
-                    if word:
-                        word = word & _bits64(
+                    word_out = ~__builtin_bswap64(word_out)
+                    if word | word_out:
+                        filled = _bits64(
                             a.src, a.rx * (y + a.ry * z) + 8 * m, n_bytes)
+                        word = word & filled
+                        word_out = word_out & ~filled
                         if word:
-                            a.lost += _popcount64(word)
-                            # 8 cells are 8 * stride voxels: stride bytes
-                            for b in range(8):
-                                block[(m + b) // a.stride] += _popcount64(
-                                    (word >> (56 - 8 * b)) & 0xFF)
-                                if m + b + 1 == nb:
-                                    break
+                            a.lost += _count_in_blocks(
+                                word, m, nb, a.stride,
+                                a.block + <long long>(j >> 3) * a.bx)
+                        if word_out:
+                            a.closed += _count_in_blocks(
+                                word_out, m, nb, a.stride,
+                                a.block_out + <long long>(j >> 3) * a.bx)
 
     # The top of a layer of blocks, or of the grid
     if (p & 7) == 7 or <long long>(p + 1) * a.stride >= a.rz:
-        for m in range(a.bx * a.by):
-            if a.block[m] > a.worst:
-                a.worst = a.block[m]
-                a.worst_at[0] = m % a.bx
-                a.worst_at[1] = m // a.bx
-                a.worst_at[2] = p >> 3
-            a.block[m] = 0
+        _fullest_block(a.block, a.bx, a.by, p >> 3, &a.worst, a.worst_at)
+        _fullest_block(a.block_out, a.bx, a.by, p >> 3, &a.worst_out,
+                       a.worst_out_at)
 
 
 cdef long long _count_filled(const unsigned char *src, long long n_bits,
@@ -2381,15 +2457,461 @@ cdef long long _count_filled(const unsigned char *src, long long n_bits,
     return filled
 
 
+# ---------------------------------------------------------------------------
+# Loss check: hollows, and whether they are closed in the voxels too
+# ---------------------------------------------------------------------------
+# A hollow is a region of outside samples from which no way leads to the border
+# of the field.  The mesh joins solid corners across a diagonal and so parts
+# the empty ones: samples hang together by their 6 direct neighbours.  Slices
+# come one at a time, so the regions are kept as stretches of samples in this
+# slice and in the one before.  Region 0 is the outside.
+
+cdef int _runs_alloc(runs_t *r, long long n_rows, long long width) noexcept nogil:
+    """Room for the stretches of n_rows rows; False when out of memory."""
+    cdef size_t most = <size_t>(n_rows * (width // 2 + 1))
+    r.lo = <int*>malloc(most * sizeof(int))
+    r.hi = <int*>malloc(most * sizeof(int))
+    r.label = <int*>malloc(most * sizeof(int))
+    r.row = <long long*>malloc(<size_t>(n_rows + 1) * sizeof(long long))
+    if r.row != NULL:
+        memset(r.row, 0, <size_t>(n_rows + 1) * sizeof(long long))
+    return r.lo != NULL and r.hi != NULL and r.label != NULL and r.row != NULL
+
+
+cdef void _runs_free(runs_t *r) noexcept nogil:
+    free(r.lo)
+    free(r.hi)
+    free(r.label)
+    free(r.row)
+    memset(r, 0, sizeof(runs_t))
+
+
+cdef int _new_region(forest_t *t) noexcept nogil:
+    """Number of a new region, or -1 when out of memory."""
+    cdef void *more
+    cdef long long cap
+    if t.n == t.cap:
+        cap = max(2 * t.cap, 1024)
+        if cap > 0x7FFFFFFF:
+            return -1
+        more = realloc(t.parent, <size_t>cap * sizeof(int))
+        if more == NULL:
+            return -1
+        t.parent = <int*>more
+        more = realloc(t.volume6, <size_t>cap * sizeof(double))
+        if more == NULL:
+            return -1
+        t.volume6 = <double*>more
+        t.cap = cap
+    t.parent[t.n] = <int>t.n
+    t.volume6[t.n] = 0.0
+    t.n += 1
+    return <int>(t.n - 1)
+
+
+cdef inline int _root(forest_t *t, int a) noexcept nogil:
+    while t.parent[a] != a:
+        t.parent[a] = t.parent[t.parent[a]]
+        a = t.parent[a]
+    return a
+
+
+cdef int _join(forest_t *t, int a, int b) noexcept nogil:
+    """Make one region of two; returns its number."""
+    a = _root(t, a)
+    b = _root(t, b)
+    if a == b:
+        return a
+    if a > b:
+        a, b = b, a
+    t.parent[b] = a
+    t.volume6[a] += t.volume6[b]
+    return a
+
+
+cdef inline void _join_rows(forest_t *t, runs_t *old, long long row,
+                            runs_t *new, long long p0, long long p1,
+                            int slack) noexcept nogil:
+    """Join stretches p0 .. p1 - 1 of new with those they touch in a row of old.
+
+    slack 1 lets them touch by a corner as well.  A stretch without a region
+    (-1) takes the one it touches.
+    """
+    cdef long long p = p0, q = old.row[row], q1 = old.row[row + 1]
+    while p < p1 and q < q1:
+        if new.hi[p] + slack < old.lo[q]:
+            p += 1
+        elif old.hi[q] + slack < new.lo[p]:
+            q += 1
+        else:
+            if new.label[p] < 0:
+                new.label[p] = old.label[q]
+            elif new.label[p] != old.label[q]:
+                new.label[p] = _join(t, new.label[p], old.label[q])
+            if new.hi[p] < old.hi[q]:
+                p += 1
+            else:
+                q += 1
+
+
+cdef inline unsigned long long _repeated(signed char value) noexcept nogil:
+    """A word of eight equal samples."""
+    return <unsigned char>value * 0x0101010101010101ULL
+
+
+cdef inline int _region_at(forest_t *t, runs_t *r, long long row,
+                           int at) noexcept nogil:
+    """Region of position at of a row, -1 when it is in no stretch."""
+    cdef long long lo = r.row[row], hi = r.row[row + 1], mid
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if r.hi[mid] < at:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo == r.row[row + 1] or r.lo[lo] > at:
+        return -1
+    return _root(t, r.label[lo])
+
+
+cdef void _hollow_push(loss_t *a, const signed char *below,
+                       const signed char *field) noexcept nogil:
+    """Find the regions of the padded slice that _loss_push() has just taken."""
+    cdef runs_t kept
+    cdef runs_t *old = &a.runs[0]
+    cdef runs_t *new = &a.runs[1]
+    cdef forest_t *t = &a.regions
+    cdef const signed char *f
+    cdef unsigned long long word
+    cdef int i, j, py = a.py, k = a.q
+    cdef long long n = 0, p, first
+    cdef int layer, any_hollow = 0
+    cdef float iso = a.isovalue
+
+    if a.failed:
+        return
+    kept = a.runs[0]
+    a.runs[0] = a.runs[1]
+    a.runs[1] = kept
+    for i in range(a.px):
+        f = field + <long long>i * py
+        new.row[i] = first = n
+        j = 0
+        while j < py:
+            # Away from the surface all samples are equal: 8 at a time
+            while f[j] > iso:
+                j += 1
+                if j == py:
+                    break
+                if j + 8 <= py:
+                    memcpy(&word, f + j, 8)
+                    if word == _repeated(f[j - 1]):
+                        j += 7
+            if j == py:
+                break
+            new.lo[n] = j
+            while f[j] <= iso:
+                j += 1
+                if j == py:
+                    break
+                if j + 8 <= py:
+                    memcpy(&word, f + j, 8)
+                    if word == _repeated(f[j - 1]):
+                        j += 7
+            new.hi[n] = j - 1
+            # The border around the field is outside
+            new.label[n] = 0 if (k == 1 or i == 0 or i == a.px - 1
+                                 or new.lo[n] == 0 or j == py) else -1
+            n += 1
+        if i > 0:
+            _join_rows(t, new, i - 1, new, first, n, 0)
+        if k > 1:
+            _join_rows(t, old, i, new, first, n, 0)
+        for p in range(first, n):
+            if new.label[p] < 0:
+                new.label[p] = _new_region(t)
+                if new.label[p] < 0:
+                    a.failed = 1
+                    new.row[a.px] = n
+                    return
+            if new.label[p] > 0:
+                any_hollow = 1
+    new.row[a.px] = n
+
+    # Regions that may still turn out closed: keep where they are, and add up
+    # their volume
+    if not any_hollow:
+        for p in range(old.row[a.px] if k > 1 else 0):
+            if old.label[p] > 0:
+                any_hollow = 1
+                break
+        if not any_hollow:
+            return
+    for i in range(1, a.px - 1):
+        for p in range(new.row[i], new.row[i + 1]):
+            if _root(t, new.label[p]) != 0:
+                if not _keep_seed(a, k, i, new.lo[p], new.hi[p],
+                                  new.label[p]):
+                    a.failed = 1
+                    return
+                _hollow_cells(a, i, new.lo[p], new.hi[p], below, field)
+        if k > 1:
+            for p in range(old.row[i], old.row[i + 1]):
+                if _root(t, old.label[p]) != 0:
+                    _hollow_cells(a, i, old.lo[p], old.hi[p], below, field)
+
+
+cdef inline bint _filled_at(loss_t *a, int k, int i, int j) noexcept nogil:
+    """Whether the voxel of a padded sample is filled."""
+    cdef long long bit = a.stride * (
+        (i - 1) + a.rx * ((j - 1) + a.ry * <long long>(k - 1)))
+    return (a.src[bit >> 3] >> (7 - (bit & 7))) & 1
+
+
+cdef int _keep_seed(loss_t *a, int k, int i, int lo, int hi,
+                    int label) noexcept nogil:
+    """Note a stretch of a closed region; False when out of memory.
+
+    It is cut to the first and the last sample whose own voxel is empty.  A
+    stretch without one tells nothing about the voxels and is left out.
+    """
+    cdef long long n, m
+    cdef void *more
+    cdef int e
+    while lo <= hi and _filled_at(a, k, i, lo):
+        lo += 1
+    if lo > hi:
+        return True
+    while _filled_at(a, k, i, hi):
+        hi -= 1
+    if a.n_seeds == a.seeds_cap:
+        # Forget the regions that have opened meanwhile
+        n = 0
+        for m in range(a.n_seeds):
+            if _root(&a.regions, a.seeds[5 * m + 4]) != 0:
+                for e in range(5):
+                    a.seeds[5 * n + e] = a.seeds[5 * m + e]
+                n += 1
+        a.n_seeds = n
+        if 2 * n >= a.seeds_cap:
+            m = max(2 * a.seeds_cap, 1024)
+            more = realloc(a.seeds, <size_t>(5 * m) * sizeof(int))
+            if more == NULL:
+                return False
+            a.seeds = <int*>more
+            a.seeds_cap = m
+    n = 5 * a.n_seeds
+    a.seeds[n] = k
+    a.seeds[n + 1] = i
+    a.seeds[n + 2] = lo
+    a.seeds[n + 3] = hi
+    a.seeds[n + 4] = label
+    a.n_seeds += 1
+    return True
+
+
+cdef void _hollow_cells(loss_t *a, int row, int lo, int hi,
+                        const signed char *below,
+                        const signed char *field) noexcept nogil:
+    """Add the mesh in the cells around a stretch to the regions it closes in.
+
+    The cells lie between the slice before and this one.  Lengths are in
+    samples, and a mesh around a hollow counts as positive.
+    """
+    cdef int i, j, c, e, m, n_edges, cube_idx, out, region
+    cdef int py = a.py
+    cdef float iso = a.isovalue
+    cdef float val[8]
+    cdef double at[3][3]
+    cdef double t
+    cdef long long at_j
+    cdef unsigned long long words[4]
+    cdef const signed char *tiles
+    for i in range(row - 1, row + 1):
+        j = lo - 2
+        while j < hi:
+            j += 1
+            # No mesh among equal samples: skip 7 cells at a time
+            if j + 7 <= hi:
+                at_j = <long long>i * py + j
+                memcpy(&words[0], below + at_j, 8)
+                memcpy(&words[1], below + at_j + py, 8)
+                memcpy(&words[2], field + at_j, 8)
+                memcpy(&words[3], field + at_j + py, 8)
+                if (words[0] == words[1] and words[2] == words[3]
+                        and words[0] == words[2]
+                        and words[0] == _repeated(below[at_j])):
+                    j += 6
+                    continue
+            if a.stamp[<long long>i * py + j] == a.q:
+                continue
+            a.stamp[<long long>i * py + j] = a.q
+            cube_idx = 0
+            for c in range(8):
+                val[c] = (field if _VTX_DK[c] else below)[
+                    <long long>(i + _VTX_DI[c]) * py + j + _VTX_DJ[c]]
+                if val[c] > iso:
+                    cube_idx |= 1 << c
+            tiles = a.ft + <long long>cube_idx * a.ft_ncols
+            n_edges = tiles[0]
+            for m in range(0, n_edges, 3):
+                for c in range(3):
+                    e = tiles[1 + m + c]
+                    t = (<double>iso - val[_EDGE_V0[e]]) / (
+                        <double>val[_EDGE_V1[e]] - val[_EDGE_V0[e]])
+                    at[c][0] = i + _VTX_DI[_EDGE_V0[e]] + t * (
+                        _VTX_DI[_EDGE_V1[e]] - _VTX_DI[_EDGE_V0[e]])
+                    at[c][1] = j + _VTX_DJ[_EDGE_V0[e]] + t * (
+                        _VTX_DJ[_EDGE_V1[e]] - _VTX_DJ[_EDGE_V0[e]])
+                    at[c][2] = a.q - 1 + _VTX_DK[_EDGE_V0[e]] + t * (
+                        _VTX_DK[_EDGE_V1[e]] - _VTX_DK[_EDGE_V0[e]])
+                # The outside end of the last edge tells the region
+                out = _EDGE_V1[e] if val[_EDGE_V0[e]] > iso else _EDGE_V0[e]
+                region = _region_at(
+                    &a.regions, &a.runs[_VTX_DK[out]], i + _VTX_DI[out],
+                    j + _VTX_DJ[out])
+                a.regions.volume6[region] += (
+                    at[0][0] * (at[1][1] * at[2][2] - at[1][2] * at[2][1])
+                    + at[0][1] * (at[1][2] * at[2][0] - at[1][0] * at[2][2])
+                    + at[0][2] * (at[1][0] * at[2][1] - at[1][1] * at[2][0]))
+
+
+def connected_labels(const unsigned char[::1] packed, long long rx,
+                     long long ry, long long rz,
+                     where, bint empty=False):
+    """Which connected body of voxels holds each of some points.
+
+    Voxels hang together by faces, edges and corners.  Takes one pass over the
+    packed volume, and keeps two slices of it.
+
+    Args:
+        packed: F-order packed binary volume (big-endian bitorder)
+        rx, ry, rz: grid dimensions
+        where: int array (n, 3), voxel indices inside the grid
+        empty: False: bodies of filled voxels. True: regions of empty ones;
+            outside the grid all is empty.
+
+    Returns:
+        np.ndarray[int32]: a number for each point: the same one in the same
+            body, 0 for a region that reaches the outside, and -1 where the
+            voxel is not of the kind asked for.
+    """
+    cdef const long long[:, ::1] points = np.ascontiguousarray(
+        where, dtype=np.int64).reshape(-1, 3)
+    cdef long long n_points = points.shape[0], next_point = 0
+    result = np.full(n_points, -1, dtype=np.int32)
+    if n_points == 0:
+        return result
+    order_np = np.argsort(np.asarray(points)[:, 2], kind='stable').astype(
+        np.int64)
+    cdef const long long[::1] order = order_np
+    cdef int[::1] found = result
+    cdef runs_t slices[2]
+    cdef runs_t kept
+    cdef forest_t t
+    cdef long long y, z, x, n, p, first, bit, at
+    cdef long long n_bytes = (rx * ry * rz + 7) >> 3
+    cdef unsigned long long word, flip = 0xFFFFFFFFFFFFFFFFULL if empty else 0
+    cdef int ok, inside, j
+    cdef const unsigned char *src = &packed[0]
+    if packed.shape[0] < n_bytes:
+        raise ValueError(f"{rx} x {ry} x {rz} voxels take {n_bytes} bytes, "
+                         f"not {packed.shape[0]}")
+    memset(&t, 0, sizeof(forest_t))
+    memset(slices, 0, sizeof(slices))
+    with nogil:
+        ok = (_runs_alloc(&slices[0], ry, rx)
+              and _runs_alloc(&slices[1], ry, rx) and _new_region(&t) == 0)
+        for z in range(rz):
+            # To the end: regions can still meet above the last point
+            if not ok:
+                break
+            kept = slices[0]
+            slices[0] = slices[1]
+            slices[1] = kept
+            n = 0
+            for y in range(ry):
+                slices[1].row[y] = first = n
+                bit = rx * (y + ry * z)
+                x = 0
+                inside = 0
+                while x < rx:
+                    # The bits from x on, those that end this stretch as ones
+                    word = _bits64(src, bit + x, n_bytes) ^ flip
+                    if inside:
+                        word = ~word
+                    if word == 0:
+                        x += 64
+                        continue
+                    x += __builtin_clzll(word)
+                    if x >= rx:
+                        break
+                    if inside:
+                        slices[1].hi[n] = <int>(x - 1)
+                        n += 1
+                    else:
+                        slices[1].lo[n] = <int>x
+                        slices[1].label[n] = -1
+                    inside = not inside
+                if inside:
+                    slices[1].hi[n] = <int>(rx - 1)
+                    n += 1
+                if empty:
+                    for p in range(first, n):
+                        if (z == 0 or z == rz - 1 or y == 0 or y == ry - 1
+                                or slices[1].lo[p] == 0
+                                or slices[1].hi[p] == rx - 1):
+                            slices[1].label[p] = 0
+                if y > 0:
+                    _join_rows(&t, &slices[1], y - 1, &slices[1], first, n, 1)
+                if z > 0:
+                    for j in range(-1, 2):
+                        if 0 <= y + j < ry:
+                            _join_rows(&t, &slices[0], y + j, &slices[1],
+                                       first, n, 1)
+                for p in range(first, n):
+                    if slices[1].label[p] < 0:
+                        slices[1].label[p] = _new_region(&t)
+                        if slices[1].label[p] < 0:
+                            ok = False
+                            break
+                if not ok:
+                    break
+            slices[1].row[ry] = n
+            while ok and next_point < n_points:
+                at = order[next_point]
+                if points[at, 2] != z:
+                    break
+                found[at] = _region_at(&t, &slices[1], points[at, 1],
+                                       <int>points[at, 0])
+                next_point += 1
+        # Regions can have met further up
+        if ok:
+            for p in range(n_points):
+                if found[p] > 0:
+                    found[p] = _root(&t, found[p])
+    _runs_free(&slices[0])
+    _runs_free(&slices[1])
+    free(t.parent)
+    free(t.volume6)
+    if not ok:
+        raise MemoryError("connected_labels")
+    return result
+
+
 cdef class _LossCount:
     """Owns the buffers of one loss check and reports its result."""
     cdef loss_t c
     cdef unsigned char[::1] masks, reach, row
-    cdef long long[::1] block
+    cdef unsigned char[::1] masks_out, reach_out, row_out
+    cdef long long[::1] block, block_out
+    cdef int[::1] stamp
+    cdef const signed char[:, ::1] ft
     cdef const unsigned char[::1] packed
 
     def __init__(self, const unsigned char[::1] packed, long long rx,
-                 long long ry, long long rz, int stride, float isovalue):
+                 long long ry, long long rz, int stride, float isovalue,
+                 const signed char[:, ::1] ft):
         cdef int nb = <int>((rx + 7) >> 3)
         self.packed = packed
         self.c.src = &packed[0]
@@ -2414,6 +2936,55 @@ cdef class _LossCount:
         self.c.masks = &self.masks[0]
         self.c.reach = &self.reach[0]
         self.c.row = &self.row[0]
+        self.block_out = np.zeros(self.c.bx * self.c.by, dtype=np.int64)
+        self.c.block_out = &self.block_out[0]
+        self.c.closed = 0
+        self.c.worst_out = 0
+        self.c.worst_out_at = [0, 0, 0]
+        # The border in front of the first slice is outside
+        self.masks_out = np.zeros(4 * <size_t>nb * self.c.py, dtype=np.uint8)
+        self.masks_out[:nb * self.c.py] = 0xFF
+        self.reach_out = np.zeros(<size_t>nb * self.c.py, dtype=np.uint8)
+        self.row_out = np.full((nb + 7) // 8 * 8, 0xFF, dtype=np.uint8)
+        self.c.masks_out = &self.masks_out[0]
+        self.c.reach_out = &self.reach_out[0]
+        self.c.row_out = &self.row_out[0]
+        # The hollows; region 0 is the outside
+        self.ft = ft
+        self.c.ft = &ft[0, 0]
+        self.c.ft_ncols = ft.shape[1]
+        self.stamp = np.zeros(<size_t>self.c.px * self.c.py, dtype=np.int32)
+        self.c.stamp = &self.stamp[0]
+        if not (_runs_alloc(&self.c.runs[0], self.c.px, self.c.py)
+                and _runs_alloc(&self.c.runs[1], self.c.px, self.c.py)
+                and _new_region(&self.c.regions) == 0):
+            raise MemoryError("the loss check")
+
+    def __dealloc__(self):
+        _runs_free(&self.c.runs[0])
+        _runs_free(&self.c.runs[1])
+        free(self.c.regions.parent)
+        free(self.c.regions.volume6)
+        free(self.c.seeds)
+
+    def _hollows(self):
+        """The hollows, in the form sealed_stats() of mesh_check takes."""
+        cdef long long m
+        cdef int[:, ::1] rows
+        if self.c.failed:
+            raise MemoryError("the loss check")
+        rows_np = np.empty((self.c.n_seeds, 5), dtype=np.int32)
+        rows = rows_np
+        for m in range(self.c.n_seeds):
+            rows[m, 0] = self.c.seeds[5 * m + 1]
+            rows[m, 1] = self.c.seeds[5 * m + 2]
+            rows[m, 2] = self.c.seeds[5 * m + 3]
+            rows[m, 3] = self.c.seeds[5 * m]
+            rows[m, 4] = _root(&self.c.regions, self.c.seeds[5 * m + 4])
+        rows_np = rows_np[rows_np[:, 4] != 0]
+        roots, rows_np[:, 4] = np.unique(rows_np[:, 4], return_inverse=True)
+        return rows_np, np.array(
+            [self.c.regions.volume6[r] / 6.0 for r in roots], dtype=np.float64)
 
     def report(self, stats, double volume6, int n_threads):
         """Close the last cell layer and fill the caller's dict."""
@@ -2425,6 +2996,17 @@ cdef class _LossCount:
         stats['lost_in_block'] = self.c.worst
         stats['block'] = (self.c.worst_at[0], self.c.worst_at[1],
                           self.c.worst_at[2])
+        stats['closed_voxels'] = self.c.closed
+        stats['closed_in_block'] = self.c.worst_out
+        stats['closed_block'] = (self.c.worst_out_at[0],
+                                 self.c.worst_out_at[1],
+                                 self.c.worst_out_at[2])
+        from voxelcad.mesh_check import sealed_stats
+        shape = (self.c.rx, self.c.ry, self.c.rz)
+        stats.update(sealed_stats(
+            *self._hollows(), shape, self.c.stride,
+            lambda points: connected_labels(self.packed, *shape, points,
+                                            empty=True)))
 
 
 cdef void* _mc_thread_func(void *arg) noexcept nogil:
@@ -2441,6 +3023,7 @@ cdef void* _mc_thread_func(void *arg) noexcept nogil:
         _mc_process_layer(a)
         if a.loss != NULL:
             _loss_push(a.loss, a.slice_b)
+            _hollow_push(a.loss, a.slice_a, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -2829,7 +3412,10 @@ def fused_stl_export(
             the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
             inside sample in their own or a neighbouring cell), and
             'lost_in_block' and 'block', the most of those in one block of
-            8 x 8 x 8 cells and the index of that block.
+            8 x 8 x 8 cells and the index of that block; the same for empty
+            voxels with no outside sample near, 'closed_voxels',
+            'closed_in_block' and 'closed_block'; and what
+            mesh_check.sealed_stats() tells about the hollows.
 
     Returns:
         int: number of triangles written
@@ -3176,7 +3762,8 @@ def fused_stl_export(
     mc_args.volume6 = 0.0
     cdef _LossCount loss = None
     if stats is not None:
-        loss = _LossCount(packed, rx, ry, rz, stride, isovalue)
+        loss = _LossCount(packed, rx, ry, rz, stride, isovalue,
+                          _lew_mod.fast_tiling)
         mc_args.loss = &loss.c
 
     # --- OPT 10: Init pthread MC pipeline ---
@@ -3364,9 +3951,6 @@ def fused_stl_export(
         pthread_cond_destroy(&mc_args.slice_ready)
         pthread_cond_destroy(&mc_args.mc_done)
 
-    if loss is not None:
-        loss.report(stats, mc_args.volume6, n_threads)
-
     # Flush remaining buffer
     if mc_args.buf_count > 0:
         fwrite(stl_buf, 1, mc_args.buf_count * 50, fp)
@@ -3376,6 +3960,9 @@ def fused_stl_export(
     fseek(fp, 80, SEEK_SET)
     fwrite(&tri_count_u, 4, 1, fp)
     fclose(fp)
+
+    if loss is not None:
+        loss.report(stats, mc_args.volume6, n_threads)
 
     return mc_args.tri_count
 
@@ -3542,6 +4129,7 @@ cdef void* _mc_mesh_thread_func(void *arg) noexcept nogil:
         _mc_mesh_process_layer(a, a.k == 0)
         if a.loss != NULL:
             _loss_push(a.loss, a.slice_b)
+            _hollow_push(a.loss, a.slice_a, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -3580,7 +4168,10 @@ def fused_mesh_export(
             the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
             inside sample in their own or a neighbouring cell), and
             'lost_in_block' and 'block', the most of those in one block of
-            8 x 8 x 8 cells and the index of that block.
+            8 x 8 x 8 cells and the index of that block; the same for empty
+            voxels with no outside sample near, 'closed_voxels',
+            'closed_in_block' and 'closed_block'; and what
+            mesh_check.sealed_stats() tells about the hollows.
 
     Returns:
         tuple: (vertices float32[N,3], faces int32[M,3])
@@ -3866,7 +4457,8 @@ def fused_mesh_export(
     mc_args.volume6 = 0.0
     cdef _LossCount loss = None
     if stats is not None:
-        loss = _LossCount(packed, rx, ry, rz, stride, isovalue)
+        loss = _LossCount(packed, rx, ry, rz, stride, isovalue,
+                          _lew_mod.fast_tiling)
         mc_args.loss = &loss.c
 
     # --- Init pthread pipeline ---

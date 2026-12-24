@@ -35,6 +35,7 @@ def _run(code, tmp_path, monkeypatch):
     names = {}
     with warnings.catch_warnings():
         warnings.simplefilter('error', voxelcad.ThinWallWarning)
+        warnings.simplefilter('error', voxelcad.ClosedGapWarning)
         exec(code, names)
     return names
 

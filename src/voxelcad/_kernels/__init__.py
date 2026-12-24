@@ -31,6 +31,7 @@ try:
         sweep_mc_mesh,
         fused_stl_export,
         fused_mesh_export,
+        connected_labels,
         _detect_p_cores,
         _get_optimal_threads,
     )
@@ -57,6 +58,7 @@ except Exception as exc:
     sweep_mc_mesh = None
     fused_stl_export = None
     fused_mesh_export = None
+    connected_labels = None
     collapse_edges = None
 
 
@@ -137,5 +139,6 @@ __all__ = [
     'sweep_mc_mesh',
     'fused_stl_export',
     'fused_mesh_export',
+    'connected_labels',
     'collapse_edges',
 ]

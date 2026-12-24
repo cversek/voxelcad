@@ -57,6 +57,14 @@ Bare "Killed" message (no Python traceback) means the OS terminated the process 
 
 Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` samples every second voxel. Export with `mc_stride=1`. If that still warns, the walls are about one voxel thick or less; the message then names a `voxel_size` that is small enough. Without a warning, low ribs and letters can still be missing. See [Export Parameters](performance-guide.md#export-parameters).
 
+### ClosedGapWarning on export
+
+The mesh closed slots, holes or channels that are open in the voxels: they filled up, or lost their ends and stayed behind as hollows. A powder or resin could not get out of those. Export with `mc_stride=1`. `filter_first=True` makes a smaller file and is enough for gaps that are not too narrow; the message gives the widths. If the warning stays at `mc_stride=1`, use the smaller `voxel_size` it names. Channels with necks thinner than a voxel, as between touching balls, need voxels that put two or three across the neck.
+
+### "The part is empty ... None of its voxels is filled"
+
+A voxel is filled when its middle is inside the part. A wall or rod thinner than a voxel can miss all of them. Use a `voxel_size` of half the thickness or less.
+
 ### `plot()` shows nothing or crashes
 
 VoxelCAD uses PyVista for visualization. Common issues:

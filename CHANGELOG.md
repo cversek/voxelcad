@@ -26,6 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
 
+- `export()` and `render_surface_mesh()` emit a `voxelcad.ClosedGapWarning`
+  when the mesh closes gaps of the solid: slots and holes that fill up, and
+  channels that are sealed into hollows although they are open in the voxels.
+  At the default `mc_stride=2` nine holes of 0.8 mm through a block of 0.25 mm
+  voxels were all sealed without a word. Cavities made on purpose stay silent.
+  The warning gives the numbers, a place, and what to do. Meshes are unchanged.
+  The performance guide lists the narrowest gaps that stay open, and what the
+  check does not see.
+- `only_largest_component=True` emits a `ThinWallWarning` when it leaves out
+  more than 3 % of the solid that is connected to the largest piece in the
+  voxels. Where the mesh had lost a thin bridge, half a part could go missing.
+- An export of a part without a single filled voxel, such as a rod thinner than
+  a voxel, says why it is empty and which `voxel_size` to try.
+
 - `export()` and `render_surface_mesh()` take `filter_first=True`: smooth all
   voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
   At the default stride a flat wall of 3 voxels then keeps 91 % of its volume at
