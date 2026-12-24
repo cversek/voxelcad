@@ -115,6 +115,13 @@ def test_an_option_that_makes_no_sense_is_refused(tmp_path, options, error, said
         ball.render_surface_mesh(**options)
 
 
+@pytest.mark.parametrize('ending', ['stl', '3mf'])
+def test_the_error_names_the_call_that_was_made(tmp_path, ending):
+    with pytest.raises(TypeError, match=r"^export\(\) has no option 'a', 'b'$"):
+        Sphere(1, voxel_size=0.2).export(tmp_path / f'part.{ending}', b=1, a=2,
+                                         mc_stride=1)
+
+
 def test_a_difference_keeps_its_volume_through_an_array():
     part = Cube(6, voxel_size=0.2, center=True) - Cylinder(
         h=10, r=1, center=True, voxel_size=0.2)

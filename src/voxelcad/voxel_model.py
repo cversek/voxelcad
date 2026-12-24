@@ -1,4 +1,4 @@
-import os, time
+import inspect, os, time
 from dataclasses import dataclass, field
 from typing import OrderedDict, List, Dict, Any, Optional, Tuple
 import numpy as np
@@ -1239,6 +1239,12 @@ class VoxelModel:
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")
         filename = os.fsdecode(filename)
         ext = os.path.splitext(filename)[1].lower()
+        if ext in (".stl", ".3mf"):
+            known = inspect.signature(self.render_surface_mesh).parameters
+            unknown = sorted(set(kwargs) - set(known) - {'compute_normals'})
+            if unknown:
+                raise TypeError(f"export() has no option "
+                                f"{', '.join(map(repr, unknown))}")
         if ext == ".stl":
             isovalue = kwargs.pop('isovalue', 0.0)
             lowpass_cutoff = kwargs.pop('lowpass_cutoff', 0.25)
@@ -1250,9 +1256,6 @@ class VoxelModel:
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
             filter_first = kwargs.pop('filter_first', None)
-            if kwargs:
-                raise TypeError(f"export() has no option "
-                                f"{', '.join(map(repr, sorted(kwargs)))}")
             if method not in ('auto', 'cdt', 'fast_smooth'):
                 raise ValueError(f"Unknown method {method!r}. "
                                  f"Use 'auto', 'cdt', or 'fast_smooth'.")
