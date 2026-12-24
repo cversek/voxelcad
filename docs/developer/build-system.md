@@ -9,7 +9,7 @@ python setup.py build_ext --inplace      # again after each change to a .pyx fil
 |------|-------|
 | `pyproject.toml` | Name, dependencies, the version by way of `__version__` in `src/voxelcad/__init__.py` |
 | `setup.py` | How the kernels are compiled, nothing else |
-| `Makefile` | Shortcuts for the maintainers: `make help`. **`make install` and `make build` first switch to and pull the branch `BRANCH`**; use the commands above to stay on yours |
+| `Makefile` | Shortcuts: `make` installs and compiles what is checked out, `make help` lists the others |
 
 numpy, matplotlib, psutil, PyVista and SciPy are installed with VoxelCAD. The extra `dev` adds pytest, Cython and setuptools.
 

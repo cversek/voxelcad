@@ -35,4 +35,4 @@ The kernel and NumPy evaluate shapes with the same formulas, so their voxels sho
 
 ## Benchmarks
 
-`python -m benchmarks.run_benchmarks`, with `--size small` (64^3, the default), `medium` (256^3) or `large` (1024^3). They need the package `super_utils`, on whose `BenchmarkBase` they are built.
+`make benchmark`, or `python benchmarks/run_benchmarks.py` with `--size small` (64^3, the default), `medium` (256^3) or `large` (1024^3). `--output` writes a JSON file. A new one is a subclass of `BenchmarkBase` in `benchmarks/base.py`, named in the list of `run_benchmarks.py`.

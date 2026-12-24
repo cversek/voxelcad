@@ -108,6 +108,7 @@ Installation:
 - `pip install` compiles the kernel. It was left out, and the default smoothing export failed until `build_ext --inplace` was run by hand. Without a working compiler the install still succeeds, without the kernel; without OpenMP the kernel is single-threaded. The source distribution contains the `.pyx` file.
 - A missing or broken kernel is reported with the reason and the build command. The import error was dropped, and the command named did not work for a copy installed by pip.
 - A kernel compiled from another version of the source is no longer used. After a `git pull`, or a reinstall that could not compile, the old one stayed in place, `kernel_status()` called it fine, and an export could end in a TypeError. The build now puts a hash of the source into each kernel, and the import compares it. The import warning, `kernel_status()` and the export error name the kernel and the command that rebuilds it.
+- `make`, `make install` and `make build` use the branch that is checked out. They switched to another one and pulled it. `make benchmark` runs the benchmarks, without the package `super_utils`, which is not public; it found none.
 - In an environment without pip (`uv venv`) the advised build command uses uv.
 
 Other:
