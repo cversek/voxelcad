@@ -11,13 +11,15 @@
 ```python
 import voxelcad
 status = voxelcad.ENV.kernel_status()
-print(status['compiled'])       # True if the kernel is there and loads
-print(status['reason'])         # why not: not built, or the import error
+print(status['compiled'])       # True if the kernel is there, loads and is up to date
+print(status['reason'])         # why not: not built, out of date, or the import error
 print(status['missing'])        # what a build needs and does not find
 print(status['build_command'])  # the command for the way you installed it
 ```
 
 The warning and the error show the same. Run the build command, then start Python again.
+
+A kernel that was `built from another version of the source` is not used either. This happens after a `git pull`, an edit of a `.pyx` file, or a reinstall that could not compile. The same command replaces it.
 
 **Common causes** (in the output of the build command):
 
@@ -25,7 +27,7 @@ The warning and the error show the same. Run the build command, then start Pytho
 |-------|-----|
 | `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
 | `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
-| `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` |
+| `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
 | `no working OpenMP, building a single-threaded kernel` | Works, but slower. macOS: `brew install libomp`, then build again |
 
 Without the kernel VoxelCAD renders through NumPy, 10-60x slower. Smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
@@ -70,6 +72,8 @@ VoxelCAD uses PyVista for visualization. Common issues:
 Check that operands use the same `voxel_size`:
 
 ```python
+from voxelcad import Sphere, Cube
+
 a = Sphere(r=5, voxel_size=0.1)
 b = Cube(size=8, voxel_size=0.2)   # different!
 result = a & b                      # resampling may lose detail
@@ -84,6 +88,10 @@ When voxel sizes differ, the finer model is resampled to the coarser grid. Use m
 Transform order matters. Operations apply left-to-right:
 
 ```python
+from voxelcad import Cube
+
+model = Cube(size=[4, 2, 1], voxel_size=0.1, center=True)
+
 # Rotate THEN translate (rotate in place, then move):
 model.rotate_z(45).translate([5, 0, 0])
 
@@ -100,6 +108,8 @@ If the result isn't what you expected, reverse the operation order.
 Voxel models are inherently blocky at low resolution. Decrease `voxel_size` for smoother surfaces:
 
 ```python
+from voxelcad import Sphere
+
 # Blocky
 Sphere(r=5, voxel_size=0.5).export("rough.stl")
 
@@ -116,6 +126,10 @@ Mesh extraction uses marching cubes, which scales with grid volume. For a 1000^3
 The model's bounding box might not contain any filled voxels. Check with:
 
 ```python
-print(model.voxel_data.sum())  # should be > 0
+from voxelcad import Sphere, Cube
+
+model = Sphere(r=5, voxel_size=0.1) & Cube(size=4, voxel_size=0.1)
+model.render_volume()
+print(model.voxel_data.any())  # should be True
 model.plot()                   # visual check
 ```

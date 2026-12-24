@@ -86,11 +86,17 @@ Chaining multiple transforms has no extra cost. Ten chained transforms compose i
 **Iterate at low resolution, export at high resolution:**
 
 ```python
-model = complex_csg_tree(voxel_size=0.5)  # fast preview
+from voxelcad import Sphere, Cube
+
+def make_part(voxel_size):
+    ball = Sphere(r=4, voxel_size=voxel_size)
+    return ball - Cube(size=5, voxel_size=voxel_size, center=True)
+
+model = make_part(voxel_size=0.5)  # fast preview
 model.plot()
 
 # Happy with the shape? Re-create at export resolution:
-model = complex_csg_tree(voxel_size=0.05)
+model = make_part(voxel_size=0.05)
 model.export("output.stl")
 ```
 
@@ -147,6 +153,9 @@ At 128^3, the CDT path is essentially free. At larger scales, the overhead is pr
 ### Export Parameters
 
 ```python
+from voxelcad import Sphere
+
+model = Sphere(r=5, voxel_size=0.1)
 model.export("output.stl",
     method='auto',        # 'auto', 'fast_smooth', or 'cdt'
     mc_stride=2,          # subsample factor (2 = half resolution MC)
@@ -186,7 +195,11 @@ Offset surfaces (`isovalue` not 0) are not checked at all.
 For advanced workflows, access the distance field directly:
 
 ```python
+from voxelcad import Sphere
 from voxelcad._kernels import compute_cdt_field
+
+model = Sphere(r=5, voxel_size=0.1)
+model.render_volume()
 
 # Float32 distances in mm
 cdt = compute_cdt_field(model.voxel_data, *model.grid.res_vector,

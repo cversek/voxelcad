@@ -77,6 +77,8 @@ def render_boolean_operations__grid_matching__0():
     # Source: docs/user/boolean-operations.md
     # Section: Grid Matching (line 54)
     # Models: result
+    from voxelcad import Sphere, Cube
+
     # Fast: same voxel_size, byte-level bitwise ops
     a = Sphere(r=5, voxel_size=0.1)
     b = Cube(size=8, voxel_size=0.1, center=True)
@@ -92,8 +94,10 @@ def render_boolean_operations__grid_matching__0():
 
 def render_boolean_operations__difference_vs_xor__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Difference vs XOR (line 76)
+    # Section: Difference vs XOR (line 78)
     # Models: diff, xor
+    from voxelcad import Sphere, Cube
+
     s = Sphere(r=4, voxel_size=0.2)
     c = Cube(size=6, voxel_size=0.2, center=True)
 
@@ -106,10 +110,13 @@ def render_boolean_operations__difference_vs_xor__0():
 
 def render_boolean_operations__inversion__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Inversion (line 92)
+    # Section: Inversion (line 98)
     # Models: mold
-    s = Sphere(r=3, voxel_size=0.2)
-    mold = Cube(size=8, voxel_size=0.2, center=True) & ~s  # cube with sphere-shaped cavity
+    from voxelcad import Sphere, Cube
+
+    block = Cube(size=8, voxel_size=0.2, center=True)
+    part = Sphere(r=3, voxel_size=0.2).translate([0, 0, 4])
+    mold = block - part  # block with half a ball cut out of its top
 
     render_model(mold, IMAGES_DIR / 'boolean-operations' / 'inversion_0_mold.png')
 
@@ -186,7 +193,7 @@ def render_geometry_catalog__hyperwigglygyroidcube__0():
 
 def render_getting_started__your_first_model__0():
     # Source: docs/user/getting-started.md
-    # Section: Your First Model (line 17)
+    # Section: Your First Model (line 16)
     # Models: s
     from voxelcad import Sphere
 
@@ -198,7 +205,7 @@ def render_getting_started__your_first_model__0():
 
 def render_getting_started__boolean_operations__0():
     # Source: docs/user/getting-started.md
-    # Section: Boolean Operations (line 32)
+    # Section: Boolean Operations (line 31)
     # Models: union, intersection, difference, xor
     from voxelcad import Sphere, Cube
 
@@ -218,7 +225,7 @@ def render_getting_started__boolean_operations__0():
 
 def render_getting_started__transforms__0():
     # Source: docs/user/getting-started.md
-    # Section: Transforms (line 54)
+    # Section: Transforms (line 53)
     # Models: moved, rotated, scaled
     s = Sphere(r=3, voxel_size=0.2)
 
@@ -233,7 +240,7 @@ def render_getting_started__transforms__0():
 
 def render_getting_started__export_to_stl__0():
     # Source: docs/user/getting-started.md
-    # Section: Export to STL (line 70)
+    # Section: Export to STL (line 69)
     # Models: model
     model = Sphere(r=5, voxel_size=0.1) & Cube(size=8, voxel_size=0.1, center=True)
 
@@ -338,8 +345,10 @@ def render_transforms__scale_caveats__0():
 
 def render_troubleshooting__boolean_result_looks_wrong__0():
     # Source: docs/user/troubleshooting.md
-    # Section: Boolean result looks wrong (line 70)
+    # Section: Boolean result looks wrong (line 74)
     # Models: result
+    from voxelcad import Sphere, Cube
+
     a = Sphere(r=5, voxel_size=0.1)
     b = Cube(size=8, voxel_size=0.2)   # different!
     result = a & b                      # resampling may lose detail

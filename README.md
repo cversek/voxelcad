@@ -19,7 +19,9 @@ The `examples/ice_cream_cone_demo.ipynb` notebook demonstrates the full VoxelCAD
 <img src="images/ice_cream_transforms_256.png" alt="ice cream cone with CSG transforms" width="600"/>
 
 ```python
-from voxelcad import Sphere, Cylinder, GyroidCube
+from voxelcad import Sphere, Cylinder, GyroidCube, ENV
+
+ENV.voxel_size = 0.05  # for all parts below; the default is 0.01
 
 # Gyroid-textured scoop — the headline feature
 sphere = Sphere(r=3)
@@ -54,10 +56,12 @@ The following screen capture demo illustrates a basic design for mesh model expo
 
 Complex models can be created and exported for 3D printing with compact one-liners:
 ```python
-(GyroidCube(10, res=256, center=True, lattice_param=1.0, thresh1=-0.1, thresh2=0.1) & Cylinder(h=5, r=5, center=True)).export("model.stl")
+from voxelcad import GyroidCube, Cylinder
+
+(GyroidCube(10, voxel_size=0.05, center=True, lattice_param=0.5, thresh1=-0.3, thresh2=0.3) & Cylinder(h=5, r=5, voxel_size=0.05, center=True)).export("model.stl")
 ```
 
-The following image is of the part made with a Formlabs Form3 SLA 3D printer using Flexible 80A resin. The result is lightweight, compressible, and resilient.
+The following image is of such a part, made with a Formlabs Form3 SLA 3D printer using Flexible 80A resin. The result is lightweight, compressible, and resilient.
 
 <img src="images/gyroid_cylinder_3d_print_form3_flexible80A.jpg" alt="3d printed gyroid cylinder" width="512"/>
 
@@ -89,7 +93,7 @@ Check that the kernel is there:
 python -c "import voxelcad; print(voxelcad.ENV.kernel_status())"
 ```
 
-If it could not be compiled, the install still succeeds, and importing VoxelCAD warns with the reason and the command that builds it. Until then rendering is 10-60x slower and the default smoothing export (`model.export("part.stl")`) raises an error; `method='cdt'` works.
+If it could not be compiled, the install still succeeds, and importing VoxelCAD warns with the reason and the command that builds it. The same goes for a kernel left over from another version of the source. Until then rendering is 10-60x slower and the default smoothing export (`model.export("part.stl")`) raises an error; `method='cdt'` works.
 
 To work on VoxelCAD itself:
 
