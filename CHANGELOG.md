@@ -5,6 +5,34 @@ All notable changes to VoxelCAD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
+  It is smaller than the requested size when the extent is not a whole number
+  of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
+  resolution are unchanged.
+
+### Fixed
+
+- Exported meshes were displaced along +x, +y and +z by `mc_stride - 0.5`
+  voxels (-0.5 voxel at `mc_stride=1`), and a face next to the grid border was
+  up to half a strided cell too far out. Faces now lie within
+  `(mc_stride - 1) / 2` voxels of the solid, plus about 0.1 strided voxel of
+  smoothing.
+- Meshes from the fused kernels (the default export) had open edges where a
+  solid meets itself along the diagonal of a cell, as thin or ragged gyroid
+  walls do: up to 18,864 on one test part. They are closed now, and walls that
+  touch that way stay connected.
+- `method='cdt'` read its distance field two strided voxels off, and could emit
+  stray surface at the grid border.
+- A part whose size is not a whole number of voxels came out up to one voxel
+  too large on the far side of each axis. Its voxels are slightly smaller than
+  the requested `voxel_size`, and meshes are now drawn with that real size.
+- `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along
+  each axis.
+
 ## [0.1.0] - 2026-04-02
 
 First public release of VoxelCAD — a Python 3D CAD library for voxel-based

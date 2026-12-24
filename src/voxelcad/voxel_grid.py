@@ -18,6 +18,15 @@ class UniformGrid(_PVGridBase):
 
 
 class VoxelGrid:
+    """Box of voxels between xlim, ylim and zlim.
+
+    The limits are exact.  Each axis holds a whole number of voxels, rounded
+    up, so a voxel can be a little smaller than the size asked for:
+      voxel_size         the requested size (an upper bound)
+      voxel_size_vector  the real edge lengths, (limits) / res_vector
+    Coordinates come from voxel_size_vector.  A grid derived from another one
+    starts from voxel_size, or it would get finer at every step.
+    """
     def __init__(self,xlim,ylim,zlim,voxel_size):
         assert(xlim[0] < xlim[1]);assert(ylim[0] < ylim[1]);assert(zlim[0] < zlim[1])
         self.xlim = np.array(xlim)
@@ -27,11 +36,12 @@ class VoxelGrid:
         #format the voxel size
         if voxel_size is None:
             voxel_size = ENV.voxel_size
-        self.voxel_size_vector = vsv  = (np.array(voxel_size)*np.ones(3)).astype('float32')
+        self.voxel_size = vs = (np.array(voxel_size)*np.ones(3)).astype('float32')
         #derive the resolution vector to best approximate the voxel size
         sv = self.compute_size_vector()
         #DEBUG_TAG(currentframe());DEBUG_EMBED(local_ns=locals(),global_ns=globals(),exit=False)
-        self.res_vector  = np.ceil(sv/vsv).astype('uint')
+        self.res_vector  = np.ceil(sv/vs).astype('uint')
+        self.voxel_size_vector = (sv/self.res_vector).astype('float32')
 
     def same_grid(self, other):
         """Check if another VoxelGrid has identical geometry.
@@ -49,14 +59,14 @@ class VoxelGrid:
     def compatible_grid(self, other):
         """Check if another VoxelGrid has compatible voxel sizing.
 
-        Returns True when voxel_size_vectors match (within tolerance),
+        Returns True when the requested voxel sizes match (within tolerance),
         meaning both grids can be rendered onto a common union grid
         and combined with byte-level boolean operations.
 
         Note: same_grid() implies compatible_grid(), but compatible_grid()
         allows different bounding boxes.
         """
-        return np.allclose(self.voxel_size_vector, other.voxel_size_vector)
+        return np.allclose(self.voxel_size, other.voxel_size)
 
     def compute_size_vector(self):
         x0,x1 = self.xlim; y0,y1 = self.ylim; z0,z1 = self.zlim
@@ -88,7 +98,7 @@ class VoxelGrid:
         Returns (xcc, ycc, zcc) where each is a 1D array of cell centers.
         """
         rx,ry,rz    = self.res_vector
-        vsx,vsy,vsz = self.voxel_size_vector
+        vsx,vsy,vsz = self.compute_size_vector()/self.res_vector
         x0,x1 = self.xlim; y0,y1 = self.ylim; z0,z1 = self.zlim
         xcc = np.linspace(x0+vsx/2.0, x1-vsx/2.0, int(rx))
         ycc = np.linspace(y0+vsy/2.0, y1-vsy/2.0, int(ry))
@@ -137,12 +147,10 @@ class VoxelGrid:
         #compute new size vector
         sv = np.array((xlim[1]-xlim[0],ylim[1]-ylim[0],zlim[1]-zlim[0]))
         #preserve voxel size of the finest elements
-        vsv1 = grid1.voxel_size_vector
-        vsv2 = grid2.voxel_size_vector
-        new_vsv = np.vstack((vsv1,vsv2)).min(axis=0)
+        new_vs = np.minimum(grid1.voxel_size, grid2.voxel_size)
         #DEBUG_TAG(currentframe());DEBUG_EMBED(local_ns=locals(),global_ns=globals(),exit=False)
-        return cls(xlim,ylim,zlim,new_vsv)
+        return cls(xlim,ylim,zlim,new_vs)
 
     def __repr__(self):
         s = self
-        return f"VoxelGrid(xlim={s.xlim},ylim={s.ylim},zlim={s.zlim},voxel_size={s.voxel_size_vector})"
+        return f"VoxelGrid(xlim={s.xlim},ylim={s.ylim},zlim={s.zlim},voxel_size={s.voxel_size})"

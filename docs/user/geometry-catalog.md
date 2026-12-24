@@ -151,6 +151,8 @@ All primitives accept `**kwargs` passed through to `VoxelModel`:
 
 If `voxel_size` is omitted, the global default from `voxelcad.ENV.voxel_size` is used.
 
+When a part is not a whole number of voxels long, the count is rounded up and the voxels are made slightly smaller, so the part keeps its size. `model.grid.voxel_size_vector` holds the real size.
+
 ## Shared Methods
 
 All primitives inherit from `VoxelModel`:

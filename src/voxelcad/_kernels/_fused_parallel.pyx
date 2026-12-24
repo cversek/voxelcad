@@ -953,6 +953,12 @@ def resample_and_pack(
 # Chessboard CDT -> int8 SDF (reads packed bits, eliminates memory balloon)
 # ---------------------------------------------------------------------------
 
+# Value of the smoothed field in the empty border around the grid. It must be
+# as saturated as the solid side (+127): marching cubes interpolates between
+# the two, and a weak border value drags the surface out to the border.
+cdef int _FIELD_EMPTY = -128
+
+
 cdef inline int _read_packed_bit(
     const unsigned char *packed, long long lin_idx,
 ) noexcept nogil:
@@ -1227,7 +1233,7 @@ def fused_scale_convolve(
     Returns:
         np.ndarray[int8]: smoothed field, C-contiguous.
             Shape (sx+2, sy+2, sz+2) where s* = ceil(r*/stride).
-            1-voxel padding on each side (padding = -1, empty).
+            1-voxel padding on each side (padding = -128, saturated empty).
             Positive inside, negative outside. Zero-crossing at surface.
     """
     # Strided output dimensions (same as compute_sdf_cdt)
@@ -1246,8 +1252,8 @@ def fused_scale_convolve(
     cdef int kry = ky // 2
     cdef int krz = kz // 2
 
-    # Initialize to -1 (empty) so padding border is correct without fill loop
-    out_arr = np.full((px, py, pz), -1, dtype=np.int8)
+    # Initialize to empty so padding border is correct without fill loop
+    out_arr = np.full((px, py, pz), _FIELD_EMPTY, dtype=np.int8)
     cdef signed char[:, :, ::1] out = out_arr
 
     cdef int i, j, k, di, dj, dk
@@ -1268,7 +1274,7 @@ def fused_scale_convolve(
 
     with nogil:
         # Iterate over padded output grid. Data voxels at [1..sx, 1..sy, 1..sz].
-        # Padding voxels (i=0, i=sx+1, etc.) stay as 0 → filled below.
+        # Padding voxels (i=0, i=sx+1, etc.) keep the initial _FIELD_EMPTY.
         for i in prange(sx, num_threads=n_threads, schedule='static'):
             for j in range(sy):
                 for k in range(sz):
@@ -2380,23 +2386,27 @@ cdef void _precompute_layer_edges(mc_args_t *a, int compute_bottom) noexcept nog
 
 cdef inline signed char _conv_at_sdf(
     const signed char *sdf_p, int sdf_yz, int sdf_z,
-    int pi, int pj, int out_z, int kr,
+    int pi, int pj, int out_z,
     const signed char *kern_p, int kx, int ky, int kz_dim, int kern_jk,
 ) noexcept nogil:
-    """Convolve one output position from a padded SDF array (Phase 95a)."""
+    """Convolve one output position from a padded SDF array (Phase 95a).
+
+    pi, pj, out_z index the SDF itself (its 1-voxel border included); sdf_p is
+    that SDF padded by kr, so the kernel window starts at (pi, pj, out_z).
+    """
     cdef short acc = 0
     cdef int di, dj, dk, sdf_xi, sdf_yj
     cdef signed char kern_val
     for di in range(kx):
-        sdf_xi = (pi - 1 + di + kr) * sdf_yz
+        sdf_xi = (pi + di) * sdf_yz
         for dj in range(ky):
-            sdf_yj = (pj - 1 + dj + kr) * sdf_z
+            sdf_yj = (pj + dj) * sdf_z
             for dk in range(kz_dim):
                 kern_val = kern_p[di * kern_jk + dj * kz_dim + dk]
                 if kern_val == 0:
                     continue
                 acc = acc + <short>(
-                    <short>sdf_p[sdf_xi + sdf_yj + (out_z - 1 + dk + kr)] *
+                    <short>sdf_p[sdf_xi + sdf_yj + (out_z + dk)] *
                     <short>kern_val)
     cdef int conv_val = <int>acc
     if conv_val > 127:
@@ -2470,33 +2480,20 @@ def fused_stl_export(
     cdef int kry = ky // 2
     cdef int krz = kz_dim // 2
 
-    # MC voxel spacing and origin offset:
-    # stride=1: Phase 1+2 pipeline strips padding → offset by -1 voxel
-    # stride>1: Phase 1+2 pipeline keeps padding → origin at (0,0,0)
-    cdef float mc_vsx, mc_vsy, mc_vsz
-    cdef float mc_ox, mc_oy, mc_oz
-    if stride == 1:
-        mc_vsx = vsx
-        mc_vsy = vsy
-        mc_vsz = vsz
-        mc_ox = -vsx
-        mc_oy = -vsy
-        mc_oz = -vsz
-    else:
-        mc_vsx = vsx * <float>stride
-        mc_vsy = vsy * <float>stride
-        mc_vsz = vsz * <float>stride
-        mc_ox = 0.0
-        mc_oy = 0.0
-        mc_oz = 0.0
-    # World origin of the grid (default 0 = grid-local coordinates)
-    mc_ox += ox
-    mc_oy += oy
-    mc_oz += oz
+    # MC voxel spacing and position of padded sample 0. Padded sample p reads
+    # full-res voxel (p - 1) * stride, whose value belongs to the voxel CENTER,
+    # so p = 0 lies at (0.5 - stride) voxels from the grid origin.
+    # ox, oy, oz: world origin of the grid (default 0 = grid-local coordinates)
+    cdef float mc_vsx = vsx * <float>stride
+    cdef float mc_vsy = vsy * <float>stride
+    cdef float mc_vsz = vsz * <float>stride
+    cdef float mc_ox = ox + 0.5 * vsx - mc_vsx
+    cdef float mc_oy = oy + 0.5 * vsy - mc_vsy
+    cdef float mc_oz = oz + 0.5 * vsz - mc_vsz
 
     # Pre-merged flat tiling table: O(1) cube_idx → edge list lookup.
-    # Replaces full Lewiner 15-case dispatch. Uses simpler tiling variant
-    # for rare ambiguous cases (lossless for Butterworth-smoothed int8 SDF).
+    # Replaces full Lewiner 15-case dispatch. Ambiguous faces always join the
+    # solid corners, so neighbouring cubes agree and the surface is closed.
     # Full Lewiner dispatch with face/interior tests preserved in:
     #   - sweep_mc_mesh() in THIS FILE (precision path, always available)
     #   - Git commit 2ac923d (last commit with full dispatch in fused_stl_export)
@@ -2505,9 +2502,9 @@ def fused_stl_export(
     cdef const signed char[:, ::1] ft = _lew_mod.fast_tiling
 
     # Two Z-slices of convolved output (int8)
-    slice_a_np = np.full((px, py), -1, dtype=np.int8)
-    slice_b_np = np.full((px, py), -1, dtype=np.int8)
-    slice_c_np = np.full((px, py), -1, dtype=np.int8)
+    slice_a_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_b_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_c_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
     cdef signed char[:, ::1] slice_a = slice_a_np
     cdef signed char[:, ::1] slice_b = slice_b_np
     cdef signed char[:, ::1] slice_c = slice_c_np
@@ -2623,7 +2620,7 @@ def fused_stl_export(
         use_sdf = 1
         _sdf_pad_np = np.pad(
             np.asarray(sdf_input), krx,
-            mode='constant', constant_values=np.int8(-128))
+            mode='edge')
         _sdf_pad_np = np.ascontiguousarray(_sdf_pad_np, dtype=np.int8)
         _sdf_mv = _sdf_pad_np
         sdf_ptr = &_sdf_mv[0, 0, 0]
@@ -2653,12 +2650,12 @@ def fused_stl_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = -1
+                        slice_b[pi, pj] = _FIELD_EMPTY
                         band_b[pi, pj] = 0
                     else:
                         slice_b[pi, pj] = _conv_at_sdf(
                             sdf_ptr, sdf_yz, sdf_z,
-                            pi, pj, 1, krx,
+                            pi, pj, 1,
                             kern_ptr, kx, ky, kz_dim, kern_jk)
                         band_b[pi, pj] = 1
 
@@ -2698,7 +2695,7 @@ def fused_stl_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = -1
+                        slice_b[pi, pj] = _FIELD_EMPTY
                     else:
                         # OPT 13: 6-point axis probe — detect surface band
                         center_sx = ((pi - 1) + krx) * str_val
@@ -2825,7 +2822,7 @@ def fused_stl_export(
         # Conv next slice into slice_c while MC runs (overlap)
         if k + 2 < pz:
             if k + 2 >= pz - 1:
-                slice_c_np[:] = -1
+                slice_c_np[:] = _FIELD_EMPTY
                 slice_c = slice_c_np
                 band_c_np[:] = 0  # OPT 15: boundary slice has no surface
                 band_c = band_c_np
@@ -2837,12 +2834,12 @@ def fused_stl_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = -1
+                                slice_c[pi, pj] = _FIELD_EMPTY
                                 band_c[pi, pj] = 0
                             else:
                                 slice_c[pi, pj] = _conv_at_sdf(
                                     sdf_ptr, sdf_yz, sdf_z,
-                                    pi, pj, k + 2, krx,
+                                    pi, pj, k + 2,
                                     kern_ptr, kx, ky, kz_dim, kern_jk)
                                 band_c[pi, pj] = 1
             else:
@@ -2874,7 +2871,7 @@ def fused_stl_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = -1
+                                slice_c[pi, pj] = _FIELD_EMPTY
                             else:
                                 # OPT 13: 6-point axis probe
                                 center_sx = ((pi - 1) + krx) * str_val
@@ -3203,26 +3200,21 @@ def fused_mesh_export(
     cdef int kry = ky // 2
     cdef int krz = kz_dim // 2
 
-    # MC spacing and origin (stride-dependent, same logic as fused_stl_export)
-    cdef float mc_vsx, mc_vsy, mc_vsz
-    cdef float mc_ox, mc_oy, mc_oz
-    if stride == 1:
-        mc_vsx = vsx; mc_vsy = vsy; mc_vsz = vsz
-        mc_ox = -vsx; mc_oy = -vsy; mc_oz = -vsz
-    else:
-        mc_vsx = vsx * <float>stride
-        mc_vsy = vsy * <float>stride
-        mc_vsz = vsz * <float>stride
-        mc_ox = 0.0; mc_oy = 0.0; mc_oz = 0.0
-    mc_ox += ox; mc_oy += oy; mc_oz += oz
+    # MC spacing and position of padded sample 0 (see fused_stl_export)
+    cdef float mc_vsx = vsx * <float>stride
+    cdef float mc_vsy = vsy * <float>stride
+    cdef float mc_vsz = vsz * <float>stride
+    cdef float mc_ox = ox + 0.5 * vsx - mc_vsx
+    cdef float mc_oy = oy + 0.5 * vsy - mc_vsy
+    cdef float mc_oz = oz + 0.5 * vsz - mc_vsz
 
     # Fast tiling table
     cdef const signed char[:, ::1] ft = _lew_mod.fast_tiling
 
     # --- Conv slices + band masks ---
-    slice_a_np = np.full((px, py), -1, dtype=np.int8)
-    slice_b_np = np.full((px, py), -1, dtype=np.int8)
-    slice_c_np = np.full((px, py), -1, dtype=np.int8)
+    slice_a_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_b_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
+    slice_c_np = np.full((px, py), _FIELD_EMPTY, dtype=np.int8)
     cdef signed char[:, ::1] slice_a = slice_a_np
     cdef signed char[:, ::1] slice_b = slice_b_np
     cdef signed char[:, ::1] slice_c = slice_c_np
@@ -3324,7 +3316,7 @@ def fused_mesh_export(
         use_sdf = 1
         _sdf_pad_np_m = np.pad(
             np.asarray(sdf_input), krx,
-            mode='constant', constant_values=np.int8(-128))
+            mode='edge')
         _sdf_pad_np_m = np.ascontiguousarray(_sdf_pad_np_m, dtype=np.int8)
         _sdf_mv_m = _sdf_pad_np_m
         sdf_ptr = &_sdf_mv_m[0, 0, 0]
@@ -3338,12 +3330,12 @@ def fused_mesh_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = -1
+                        slice_b[pi, pj] = _FIELD_EMPTY
                         band_b[pi, pj] = 0
                     else:
                         slice_b[pi, pj] = _conv_at_sdf(
                             sdf_ptr, sdf_yz, sdf_z,
-                            pi, pj, 1, krx,
+                            pi, pj, 1,
                             kern_ptr, kx, ky, kz_dim, kern_jk)
                         band_b[pi, pj] = 1
 
@@ -3378,7 +3370,7 @@ def fused_mesh_export(
             for pi in prange(px, num_threads=n_threads, schedule='dynamic', chunksize=4):
                 for pj in range(py):
                     if pi == 0 or pi == px - 1 or pj == 0 or pj == py - 1:
-                        slice_b[pi, pj] = -1
+                        slice_b[pi, pj] = _FIELD_EMPTY
                     else:
                         # OPT 13: 6-point axis probe
                         center_sx = ((pi - 1) + krx) * str_val
@@ -3489,7 +3481,7 @@ def fused_mesh_export(
         # --- Advance: compute next conv slice into slice_c ---
         if k + 2 < pz:
             if k + 2 >= pz - 1:
-                slice_c_np[:] = -1
+                slice_c_np[:] = _FIELD_EMPTY
                 slice_c = slice_c_np
                 band_c_np[:] = 0
                 band_c = band_c_np
@@ -3501,12 +3493,12 @@ def fused_mesh_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = -1
+                                slice_c[pi, pj] = _FIELD_EMPTY
                                 band_c[pi, pj] = 0
                             else:
                                 slice_c[pi, pj] = _conv_at_sdf(
                                     sdf_ptr, sdf_yz, sdf_z,
-                                    pi, pj, k + 2, krx,
+                                    pi, pj, k + 2,
                                     kern_ptr, kx, ky, kz_dim, kern_jk)
                                 band_c[pi, pj] = 1
             else:
@@ -3538,7 +3530,7 @@ def fused_mesh_export(
                         for pj in range(py):
                             if (pi == 0 or pi == px - 1 or
                                     pj == 0 or pj == py - 1):
-                                slice_c[pi, pj] = -1
+                                slice_c[pi, pj] = _FIELD_EMPTY
                             else:
                                 center_sx = ((pi - 1) + krx) * str_val
                                 center_sy = ((pj - 1) + kry) * str_val

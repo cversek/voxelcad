@@ -290,8 +290,7 @@ class VoxelModel:
         ugrid = UniformGrid()
         ugrid.dimensions = np.array(cdt.shape)
         ugrid.spacing = vsv * mc_stride
-        ugrid.origin = np.array([
-            self.grid.xlim[0], self.grid.ylim[0], self.grid.zlim[0]])
+        ugrid.origin = self._sample_origin(mc_stride, pad=1)
         ugrid.point_data['cdt_distance'] = cdt.ravel(order='F')
         return ugrid
 
@@ -327,6 +326,16 @@ class VoxelModel:
         """
         return (float(self.grid.xlim[0]), float(self.grid.ylim[0]),
                 float(self.grid.zlim[0]))
+
+    def _sample_origin(self, stride, pad):
+        """World coordinates of element [0, 0, 0] of a sampled field.
+
+        A field sampled every `stride` voxels, with `pad` border samples in
+        front, holds voxel (i - pad) * stride at index i. A voxel's value
+        belongs to its center, half a voxel from its corner.
+        """
+        vsv = self.grid.voxel_size_vector.astype('float64')
+        return np.array(self._world_origin()) + (0.5 - pad * stride) * vsv
 
     def render_surface_mesh(self, isovalue=0.0, lowpass_cutoff=0.25,
                                 lowpass_order=4,
@@ -546,6 +555,11 @@ class VoxelModel:
                         order=4, cutoff=lowpass_cutoff, radius=3)
                     scalar_field = _cython_conv(
                         np.ascontiguousarray(scalar_field), kern['int8'])
+                    if mc_stride > 1:
+                        # Saturated empty border, as in the fused kernels
+                        for face in (np.s_[[0, -1]], np.s_[:, [0, -1]],
+                                     np.s_[:, :, [0, -1]]):
+                            scalar_field[face] = -128
                     LOGGER.info(f"\t...filtering completed in "
                                 f"{time.time()-_t0:.1f} s")
                 else:
@@ -575,6 +589,9 @@ class VoxelModel:
         # --- Marching cubes (when fused path didn't produce mesh) ---
         if not _fused_mesh_done:
             vsv = self.grid.voxel_size_vector * mc_stride
+            # Every branch above drops the border at stride 1, keeps it above
+            ox, oy, oz = self._sample_origin(
+                mc_stride, pad=0 if mc_stride == 1 else 1)
             _t0 = time.time()
             from voxelcad._kernels import sweep_mc_mesh as _cython_mc
             if _cython_mc is not None:
@@ -582,7 +599,6 @@ class VoxelModel:
                     f"\tCython sweep-plane MC (isovalue={isovalue})...")
                 sf_c = np.ascontiguousarray(scalar_field)
                 del scalar_field
-                ox, oy, oz = self._world_origin()
                 verts, faces = _cython_mc(
                     sf_c, vsv[0], vsv[1], vsv[2],
                     ox=ox, oy=oy, oz=oz,
@@ -603,7 +619,7 @@ class VoxelModel:
                 ugrid = UniformGrid()
                 ugrid.dimensions = rv
                 ugrid.spacing = vsv
-                ugrid.origin = np.array(self._world_origin())
+                ugrid.origin = (ox, oy, oz)
                 ugrid.point_data['scalar_field'] = (
                     scalar_field.ravel(order='F'))
                 del scalar_field
@@ -931,7 +947,7 @@ class VoxelModel:
         new_grid = VoxelGrid(xlim=self.grid.xlim + v[0],
                              ylim=self.grid.ylim + v[1],
                              zlim=self.grid.zlim + v[2],
-                             voxel_size=self.grid.voxel_size_vector)
+                             voxel_size=self.grid.voxel_size)
         return TransformedModel(self, M4, M4inv, new_grid)
 
     def rotate_x(self, degrees, **kwargs):
@@ -997,7 +1013,7 @@ class VoxelModel:
         ylim = (Ct[:,1].min(), Ct[:,1].max())
         zlim = (Ct[:,2].min(), Ct[:,2].max())
         new_grid = VoxelGrid(xlim, ylim, zlim,
-                             voxel_size=self.grid.voxel_size_vector)
+                             voxel_size=self.grid.voxel_size)
         return TransformedModel(self, M4, M4inv, new_grid)
 
     def _ensure_rendered(self):
@@ -1181,7 +1197,7 @@ class TransformedModel(VoxelModel):
         ylim = (Ct[:,1].min(), Ct[:,1].max())
         zlim = (Ct[:,2].min(), Ct[:,2].max())
         return VoxelGrid(xlim, ylim, zlim,
-                         voxel_size=source.grid.voxel_size_vector)
+                         voxel_size=source.grid.voxel_size)
 
     def apply_transformation(self, M, Minv):
         """Compose: convert 3x3 to 4x4, then compose with existing."""
