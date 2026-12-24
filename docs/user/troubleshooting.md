@@ -28,7 +28,7 @@ A kernel that was `built from another version of the source` is not used either.
 | `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
 | `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
 | `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
-| `no working OpenMP, building a single-threaded kernel` | Works, but slower. macOS: `brew install libomp`, then build again |
+| `no working OpenMP, building a single-threaded kernel` | Works, but on one thread. `voxelcad.ENV.kernel_status()["openmp"]` is then `False`. macOS: `brew install libomp`, then build again |
 
 Without the kernel VoxelCAD renders through NumPy, 10-60x slower. Smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
 

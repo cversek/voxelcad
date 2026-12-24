@@ -63,6 +63,8 @@ def kernel_status():
         'use_cython': True if rendering uses it: it is compiled, and
             ENV.use_cython was not set to False to force the NumPy path.
             Export and smoothing use the kernel whenever it is compiled.
+        'openmp': False if it was built without OpenMP, and so runs on one
+            thread; None if that is not known.
         'reason': why it is not available, None if it is.
         'missing': list of what a build needs and does not find.
         'build_command': shell command that builds it for this installation.
@@ -71,6 +73,8 @@ def kernel_status():
     return {
         'compiled': compiled,
         'use_cython': bool(use_cython and compiled),
+        'openmp': (getattr(_kernels._fused_parallel, 'OPENMP', None)
+                   if compiled else None),
         'reason': _kernels.KERNEL_IMPORT_ERROR,
         'missing': [] if compiled else _kernels._build_help.find_missing(),
         'build_command': _kernels._build_help.build_command(),
