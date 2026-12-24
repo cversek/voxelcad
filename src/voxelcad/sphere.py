@@ -9,6 +9,14 @@ from voxelcad._kernels import evaluate_and_pack_sphere
 from voxelcad.debug import TIMING_START, TIMING_END
 
 class Sphere(VoxelModel):
+    """A ball around the origin.
+
+    Args:
+        r: Radius in mm.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+    """
+
     def __init__(self, r, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
         inputs.positive("r", r)

@@ -14,6 +14,27 @@ from voxelcad import inputs
 from voxelcad.cube import Cube
 
 class GyroidCube(Cube):
+    """A box filled with a gyroid, a lattice of curved walls.
+
+    Filled is thresh1 < F < thresh2, for
+    F = cos(X)*sin(Y) + cos(Y)*sin(Z) + cos(Z)*sin(X) - structure_param
+    and X = pi*lattice_param[0]*x + phi[0], likewise Y and Z.  A wall between
+    -t and t is about 0.41*t/lattice_param mm thick.
+
+    Args:
+        size: Edge length of the box in mm, or its three sides [x, y, z].
+        lattice_param: Cells for each 2 mm, one number or three. A cell is
+            2/lattice_param mm long; the default of 1 makes cells of 2 mm.
+        structure_param: Makes one channel wider and the other narrower;
+            default 0, both the same.
+        phi: Shift of the pattern along x, y and z, in radians; 2*pi is one
+            cell. Default [0, 0, 0].
+        thresh1: Lower threshold, or without thresh2 the upper one, with 0 as
+            the lower. No unit, F goes from -1.5 to 1.5. Default 1.
+        thresh2: Upper threshold, above thresh1. Default None.
+        **kwargs: voxel_size and center, as for Cube.
+    """
+
     def __init__(self, size,
                  lattice_param = [1.0,1.0,1.0],
                  structure_param=0.0,
@@ -107,6 +128,17 @@ class GyroidCube(Cube):
         return result
 
 class WigglyGyroidCube(GyroidCube):
+    """A gyroid whose wall is pushed out in waves to both sides.
+
+    Args:
+        size: Edge length of the box in mm, or its three sides [x, y, z].
+        w_freq: Waves for each wave of the gyroid itself; default 5.
+        w_expon: How sharp the waves are, a whole number; default 3.
+        w_amp: How far they push the wall, in units of
+            1/(pi*lattice_param) mm; default 0.5.
+        **kwargs: As for GyroidCube. thresh1 and thresh2 must both be given.
+    """
+
     def __init__(self, size,
                  w_freq   = 5,
                  w_expon  = 3,
@@ -199,6 +231,17 @@ class WigglyGyroidCube(GyroidCube):
 
 
 class HyperWigglyGyroidCube(GyroidCube):
+    """A WigglyGyroidCube with finer waves on top of the others.
+
+    Args:
+        size: Edge length of the box in mm, or its three sides [x, y, z].
+        w_freq: Waves for each wave of the gyroid itself; default 5.
+        w_expon: How sharp the waves are, a whole number; default 3.
+        w_amp: How far they push the wall, in units of
+            1/(pi*lattice_param) mm; default 0.5.
+        **kwargs: As for GyroidCube. thresh1 and thresh2 must both be given.
+    """
+
     def __init__(self, size,
                  w_freq   = 5,
                  w_expon  = 3,
