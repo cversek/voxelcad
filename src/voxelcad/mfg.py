@@ -100,9 +100,8 @@ def _label():
         from scipy.ndimage import label
     except ImportError as e:
         raise ImportError(
-            "This check looks for connected regions and needs scipy, which "
-            "comes with the 'viz' extra: pip install 'voxelcad[viz]' (or pip "
-            "install scipy)") from e
+            "This check looks for connected regions and needs scipy. "
+            "Install it: pip install scipy") from e
     return label
 
 

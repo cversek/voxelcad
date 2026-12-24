@@ -4,7 +4,7 @@ Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that
 
 These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Export Parameters](performance-guide.md#export-parameters).
 
-`open_thin_walls` and `plaster_flow_check` need scipy: `pip install "voxelcad[viz]"`.
+`open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
 
 ## Example
 

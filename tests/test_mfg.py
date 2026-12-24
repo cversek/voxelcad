@@ -599,7 +599,7 @@ for check in (lambda: mfg.open_thin_walls(V, 1.0, 2.0),
     try:
         check()
     except ImportError as e:
-        assert 'voxelcad[viz]' in str(e)
+        assert 'pip install scipy' in str(e)
     else:
         raise SystemExit('no error')
 """
