@@ -603,6 +603,13 @@ def _reached(S, h, size, label):
     return reached, fits
 
 
+def _sealed(S, label):
+    """The void with no way out at all, for a ball of any size."""
+    labels, _ = label(~np.pad(S, 1))
+    inside = labels[1:-1, 1:-1, 1:-1]
+    return (inside > 0) & (inside != labels[0, 0, 0])
+
+
 def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
                        return_map=False):
     """How much of the interior void can the casting plaster not reach?
@@ -615,7 +622,8 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
 
     So there are two kinds of trapped void. Where the ball has room but no way
     in it is *blocked*: that is a pocket the plaster leaves empty, and what
-    makes a casting fail. Where the ball never fits it is *narrow*: every
+    makes a casting fail. So is a cavity that is sealed all around, however
+    fine. Where the void is open but the ball never fits it is *narrow*: every
     lattice has some of that in its corners.
 
     A voxel is solid at its middle. Detail of about one voxel is not judged
@@ -642,7 +650,8 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
         100 when there is no void), and blocked_pct and narrow_pct, which add
         up to trapped_pct. With return_map also `trapped` and `blocked`,
         boolean arrays. A blocked_pct of 0 means that no pocket stays empty; a
-        high narrow_pct, that much of the void is finer than the plaster.
+        high narrow_pct, that much of the void is finer than the plaster, and
+        may stay empty too.
     """
     plaster_dia = _length(plaster_dia, "plaster_dia")
     label = _label()
@@ -653,7 +662,7 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
         box = _bounding_box(S | void)
         reached, fits = _reached(S[box], h, plaster_dia, label)
         trapped[box] = void[box] & ~reached
-        blocked[box] = trapped[box] & fits
+        blocked[box] = trapped[box] & (fits | _sealed(S[box], label))
         pct, blocked_pct = (100.0 * np.count_nonzero(m) / np.count_nonzero(void)
                             for m in (trapped, blocked))
     result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct),

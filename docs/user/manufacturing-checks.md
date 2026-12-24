@@ -84,8 +84,8 @@ Check the last two together. In the example, `lattice_param=[0.25, 0.25, 0.5]` w
 
 Two kinds of void are trapped, and only one of them spoils a casting:
 
-- **`blocked_pct`**: the ball has room there, but no way in. The plaster leaves such a pocket empty, and the metal fills it.
-- **`narrow_pct`**: the ball never fits, as in sharp corners and fine slots. Every lattice has some. A lot of it means that the pores are finer than the plaster.
+- **`blocked_pct`**: the ball has room there, but no way in, or the cavity is sealed all around, however fine. The plaster leaves such a pocket empty, and the metal fills it.
+- **`narrow_pct`**: open, but the ball never fits, as in sharp corners and fine slots. Every lattice has some. A lot of it means that the pores are finer than the plaster.
 
 They add up to `trapped_pct`. So look for a `blocked_pct` of 0 first. `return_map=True` adds `trapped` and `blocked`, arrays that show where.
 
