@@ -174,6 +174,16 @@ def test_thickness_against_every_ball_in_every_place(seed, h, metric):
         measure_wall_thickness(V, h, metric), ref_thickness(V, h, metric))
 
 
+@pytest.mark.parametrize("size", [0.35, 0.7, 0.1])
+@pytest.mark.parametrize("n", [2, 3, 4, 6, 7, 12])
+def test_a_wall_of_exactly_min_wall_stays_with_a_float32_voxel(size, n):
+    """A grid keeps its voxel size as float32, a little off what was asked."""
+    V, h = slab(n, 0), float(np.float32(size))
+    opened, stats = open_thin_walls(V, h, n * size)
+    assert opened[5:5 + n, 6:-6, 6:-6].all() and stats['retained_fraction'] > 0.6
+    assert not open_thin_walls(V, h, (n + 0.01) * size)[0].any()
+
+
 @pytest.mark.parametrize("n", range(1, 11))
 def test_the_corner_of_a_cube_measures_three_voxels_at_most(n):
     """The ball counts whole, with the room up to the next empty voxel."""
