@@ -77,7 +77,7 @@ def test_a_surface_carries_the_pattern_of_the_axis_it_faces():
     tilt = np.radians([20, 45])
     normals = np.column_stack([np.sin(tilt), 0 * tilt, np.cos(tilt)])
     along_z, along_x = mt._pyramid(0.3, 0.5), mt._pyramid(0.5, 0.0)
-    height = mt._height(at, normals, Tier(1.0, 1.0), mt._pyramid)
+    height = mt._height(at, normals, Tier(1.0, 1.0), 'pyramid')
     assert height[0] == pytest.approx(along_z, abs=0.001)
     assert height[1] == pytest.approx((along_z + along_x) / 2)
 
@@ -242,6 +242,61 @@ def test_a_mesh_of_quads_is_cut_into_triangles():
     done = displace_texture(box, Tier(1.0, 0.3), 'pyramid')
     assert done.is_all_triangles and done.n_cells == 2 * box.n_cells
     assert closure_report(done)['watertight'] and done.volume > box.volume
+
+
+def pattern_height(primitive, u, v, period, phase=0.0):
+    """Height of a tier on a flat face that looks along +z, 0 to 1."""
+    points = np.column_stack([u, v, np.zeros_like(u)])
+    up = np.tile([0.0, 0.0, 1.0], (len(points), 1))
+    return mt._height(points, up, Tier(period, 1.0, phase), primitive)
+
+
+@pytest.mark.parametrize("primitive", sorted(mt.PRIMITIVES))
+def test_a_phase_is_a_fraction_of_the_period(primitive):
+    u, v = np.random.default_rng(0).uniform(-5, 5, (2, 2000))
+    base = pattern_height(primitive, u, v, 0.7)
+    for whole in (1, -2, 5):
+        np.testing.assert_allclose(
+            pattern_height(primitive, u, v, 0.7, whole), base, atol=1e-9)
+    quarter = pattern_height(primitive, u, v, 0.7, -0.25)
+    np.testing.assert_allclose(
+        pattern_height(primitive, u, v, 0.7, 0.75), quarter, atol=1e-9)
+    assert np.abs(quarter - base).max() > 0.3
+
+
+def facet_middles(primitive):
+    """The middles of the facets of a pattern of period 1: where the height is
+    half-way and its slope is the same all round."""
+    n = 480
+    u, v = (g.ravel() for g in np.meshgrid(*[np.arange(n) / n * 3] * 2))
+    h = pattern_height(primitive, u, v, 1.0).reshape(n, n)
+    slope = np.stack(np.gradient(h, 3 / n), -1)
+    from scipy.ndimage import label, center_of_mass
+    middles = []
+    for way in np.unique(np.round(slope[5:-5:11, 5:-5:11].reshape(-1, 2), 2),
+                         axis=0):
+        facets, count = label(np.abs(slope - way).max(-1) < 0.02)
+        for i in range(1, count + 1):
+            rows, cols = np.nonzero(facets == i)
+            if len(rows) > 320 and 1 < min(rows.min(), cols.min()) and \
+                    max(rows.max(), cols.max()) < n - 2:
+                middles.append(((cols.min() + cols.max()) / 2 * 3 / n,
+                                (rows.min() + rows.max()) / 2 * 3 / n))
+    return np.array(middles).T
+
+
+@pytest.mark.parametrize("primitive", ['cube_corner', 'octahedron'])
+def test_a_tier_of_half_the_period_sits_on_the_facets_at_phase_0(primitive):
+    u, v = facet_middles(primitive)
+    assert len(u) >= 8
+    assert pattern_height(primitive, u, v, 0.5).min() > 0.97
+    assert pattern_height(primitive, u, v, 0.5, 0.5).max() < 0.8
+
+
+@pytest.mark.parametrize("phase", [float('nan'), float('inf')])
+def test_a_phase_that_is_no_number_is_refused(meshes, phase):
+    with pytest.raises(ValueError, match='phase must be a number'):
+        displace_texture(meshes['cube'], Tier(1.0, 0.1, phase))
 
 
 def test_one_tier_can_be_given_bare(meshes):
