@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
   At the default stride a flat wall of 3 voxels then keeps 91 % of its volume at
   worst, against 26 %, and the export takes no longer. Off by default.
+- `export("part.3mf")` writes a 3MF file, with the options of STL. It carries
+  its unit, millimetres, and its triangles share their points.
+  `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
+  when that is not closed.
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.

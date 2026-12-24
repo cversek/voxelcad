@@ -10,6 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.mesh_3mf import save_3mf
 from voxelcad.mesh_repair import decimate, save_stl
 from voxelcad.offset import offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
@@ -1076,6 +1077,17 @@ class VoxelModel:
                 if surf_mesh.n_cells == 0:
                     _warn_empty(filename)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
+        elif ext == ".3mf":
+            # The format has no normals; the defaults are those of STL
+            kwargs.pop('compute_normals', None)
+            surf_mesh = self.render_surface_mesh(
+                **{'mc_stride': 2, **kwargs})
+            _t0 = time.time()
+            LOGGER.info(f"\tsaving 3MF ({surf_mesh.n_cells} tris)...")
+            save_3mf(surf_mesh, filename)
+            if surf_mesh.n_cells == 0:
+                _warn_empty(filename)
+            LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
         LOGGER.info(f"END export, total time: {time.time()-t0:.1f} s")

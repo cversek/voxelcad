@@ -2,6 +2,8 @@
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -113,6 +115,12 @@ def test_far_from_the_origin(at, tmp_path):
     np.testing.assert_allclose(middle, at, atol=0.02 + 2 * worst)
 
 
+def test_far_out_along_one_axis_the_others_stay_as_fine(ball, tmp_path):
+    save_3mf(ball.translate([20000, 0, 0]), tmp_path / 'far.3mf')
+    points, _ = the_one(tmp_path / 'far.3mf')
+    np.testing.assert_allclose(points[:, 1:], ball.points[:, 1:], atol=1e-7)
+
+
 @pytest.mark.parametrize("size", [1e-4, 1e4])
 def test_a_tiny_part_and_a_huge_one_keep_their_shape(ball, size, tmp_path):
     mesh = ball.scale(size)
@@ -121,6 +129,42 @@ def test_a_tiny_part_and_a_huge_one_keep_their_shape(ball, size, tmp_path):
     assert len(points) == ball.n_points and closed_and_oriented(triangles)
     assert volume(points, triangles) == pytest.approx(
         ball.volume * size ** 3, rel=1e-4)
+
+
+def test_a_closed_mesh_that_merging_would_open_is_left_as_it_is(tmp_path):
+    """Points 0 and 1 are one place: merged, four triangles meet at 0-2."""
+    points = np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 0, -1]])
+    faces = [[0, 1, 3], [1, 2, 3], [2, 0, 3], [1, 0, 4], [2, 1, 4], [0, 2, 4]]
+    mesh = pv.PolyData(points.astype('float32'),
+                       np.column_stack([np.full(6, 3), faces]))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        save_3mf(mesh, tmp_path / 'p.3mf')
+    assert the_one(tmp_path / 'p.3mf')[1].tolist() == faces
+
+
+@pytest.mark.parametrize("at", [[0, 0, 0], [20000, 0, 0]])
+def test_triangles_without_width_are_left_out(at, tmp_path):
+    mesh = part().translate(at).render_surface_mesh(method='cdt')
+    distinct = len(np.unique(mesh.points, axis=0))
+    assert distinct < mesh.n_points, "this mesh no longer has any"
+    save_3mf(mesh, tmp_path / 'p.3mf')
+    points, triangles = the_one(tmp_path / 'p.3mf')
+    assert len(points) == distinct and closed_and_oriented(triangles)
+    # Not mesh.volume: in float32, it is off by 1e-4 this far out
+    assert volume(points, triangles) == pytest.approx(volume(np.asarray(
+        mesh.points, float), mesh.faces.reshape(-1, 4)[:, 1:]), rel=1e-6)
+
+
+def test_the_text_is_packed_at_the_quick_level(ball, tmp_path):
+    """A ZipInfo of its own would bring level 6, three times as slow."""
+    save_3mf(ball, tmp_path / 'a.3mf')
+    with zipfile.ZipFile(tmp_path / 'a.3mf') as z:
+        found = z.getinfo('3D/3dmodel.model')
+        text = z.read(found)
+    quick = zlib.compressobj(1, zlib.DEFLATED, -15)
+    assert found.compress_size == pytest.approx(
+        len(quick.compress(text) + quick.flush()), rel=0.01)
 
 
 def test_pieces_and_cavities_are_one_object(tmp_path):
@@ -142,9 +186,8 @@ def test_numbers_are_written_as_python_writes_them(places):
                        0.049, -0.0499, 123456.789, -100000, 1e-9, -1e-9, 7e-5])
     buffer = mesh_3mf._rows([b'<', b'>\n'],
                             [mesh_3mf._decimals(values, places)])
-    wanted = [f"{np.rint(v * 10.0 ** places) / 10.0 ** places:.{places}f}"
+    wanted = [f"{Decimal(int(np.rint(v * 10.0 ** places))).scaleb(-places):f}"
               for v in values]
-    wanted = [w[1:] if float(w) == 0 and w[0] == '-' else w for w in wanted]
     assert buffer.decode().split() == [f"<{w}>" for w in wanted]
 
 
