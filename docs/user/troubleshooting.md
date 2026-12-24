@@ -49,9 +49,13 @@ Bare "Killed" message (no Python traceback) means the OS terminated the process 
 **Likely causes**:
 - `voxel_size` too small for the model size
 - Multiple large models in memory simultaneously
-- Boolean operations on large non-matching grids (requires rendering both to union grid)
+- A `voxel_size` left out on one part of a boolean: the finest size counts for all of it, and the default is 0.01
 
 **Fix**: Increase `voxel_size`. A 1024^3 grid takes 128 MB packed; 2048^3 takes 1 GB.
+
+### MemoryError: "This part takes ... voxels"
+
+The voxels alone would take more than half of the memory that is free, so nothing was rendered. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`.
 
 ### ThinWallWarning on export
 
@@ -64,6 +68,8 @@ The mesh closed slots, holes or channels that are open in the voxels: they fille
 ### "The part is empty ... None of its voxels is filled"
 
 A voxel is filled when its middle is inside the part. A wall or rod thinner than a voxel can miss all of them. Use a `voxel_size` of half the thickness or less.
+
+If the message says instead that the operations left none of the voxels, the shapes are fine but a cut took everything away, or parts to intersect don't meet. Check where they are: `print(a.grid, b.grid)`.
 
 ### `plot()` shows nothing or crashes
 
@@ -84,12 +90,12 @@ from voxelcad import Sphere, Cube
 
 a = Sphere(r=5, voxel_size=0.1)
 b = Cube(size=8, voxel_size=0.2)   # different!
-result = a & b                      # resampling may lose detail
+result = a & b                      # all at 0.1, 8 times the voxels of 0.2
 ```
 
 ![Mismatched voxel_size result](_images/troubleshooting/boolean-result-looks-wrong_0_result.png)
 
-When voxel sizes differ, the finer model is resampled to the coarser grid. Use matching sizes.
+When voxel sizes differ, the finer one is used for the whole result. Shapes lose nothing by that, but it costs memory and time: one part of 0.01 among parts of 0.2 makes 8000 times as many voxels. A warning tells when the sizes are more than a factor of 2 apart. Parts from `from_mesh()` keep the coarse steps they were made with.
 
 ### Transform produces unexpected orientation
 

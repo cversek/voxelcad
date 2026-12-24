@@ -106,7 +106,7 @@ class TestExportFileExtension:
 
     def test_unknown_extension_raises(self, sphere, tmp_path):
         fname = str(tmp_path / "mesh.obj")
-        with pytest.raises(ValueError, match="not recognized"):
+        with pytest.raises(ValueError, match="writes .stl and .3mf"):
             sphere.export(fname)
 
 

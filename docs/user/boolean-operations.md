@@ -10,7 +10,7 @@ Combine models using Python operators. Both operands must be `VoxelModel` instan
 | `a & b` | Intersection | Only where both overlap |
 | `a - b` | Difference | `a` with `b` carved out |
 | `a ^ b` | XOR | Where exactly one shape exists |
-| `~a` | Invert | Everything in the bounding box of `a` that is not in `a` |
+| `~a` | Invert | Everything in the bounding box of `a` that is not in `a`: nothing for a `Cube` |
 
 ## Basic Usage
 
@@ -59,7 +59,7 @@ a = Sphere(r=5, voxel_size=0.1)
 b = Cube(size=8, voxel_size=0.1, center=True)
 result = a & b  # direct bitwise_and on packed arrays
 
-# Slower: different voxel_size, requires resampling
+# Slower: the finer voxel_size, 0.1, is used for both
 a = Sphere(r=5, voxel_size=0.1)
 b = Cube(size=8, voxel_size=0.2, center=True)
 result = a & b  # renders both to common grid first
@@ -67,7 +67,9 @@ result = a & b  # renders both to common grid first
 
 ![Grid matching result](_images/boolean-operations/grid-matching_0_result.png)
 
-When operands share the same grid (same voxel_size and overlapping bounds), VoxelCAD uses byte-level bitwise operations on packed arrays - effectively instant. When grids differ, all operands render to a common union grid before combining.
+When operands share the same grid (same voxel_size and overlapping bounds), VoxelCAD uses byte-level bitwise operations on packed arrays - effectively instant. When grids differ, all operands render to a common grid before combining.
+
+That grid is only as large as the result can be: the box around both for `|` and `^`, the box of `a` for `a - b`, and what the boxes share for `a & b`. A cutter can be as large as you like. Each operand is evaluated only where it is, so a plate with hundreds of holes is quick.
 
 ## Difference vs XOR
 
@@ -91,7 +93,7 @@ xor = s ^ c    # shell-like shape where they don't overlap
 
 ## Inversion
 
-`~model` flips every voxel in the model's own bounding box. Outside that box it is empty: for a sphere it gives the box around the sphere with a ball-shaped hole, not all of space without the sphere.
+`~model` flips every voxel in the model's own bounding box, the one of the shape without the empty voxels around it. Outside that box it is empty: for a sphere it gives the box around the sphere with a ball-shaped hole, not all of space without the sphere.
 
 So `block & ~part` loses whatever of the block lies outside the part's box. To make a negative mold, subtract:
 
@@ -105,4 +107,4 @@ mold = block - part  # block with half a ball cut out of its top
 
 ![Negative mold](_images/boolean-operations/inversion_0_mold.png)
 
-Inversion is always eager (returns immediately) since it operates on a single model's packed data.
+Inversion renders at once, the other operators when the result is needed.

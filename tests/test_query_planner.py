@@ -122,16 +122,18 @@ class TestQueryPlannerTreeWalk:
         assert len(plan.leaves) == 4
         assert len(plan.operations) == 3
 
-    def test_common_grid_is_union(self):
-        """Common grid is the union of all leaf grids."""
-        a = Sphere(r=5, voxel_size=VS * 2)
-        b = Cube(size=8, voxel_size=VS * 2)
-        csg = a & b
-        if isinstance(csg, CSGModel):
-            plan = csg._plan_execution()
-            assert plan.common_grid is not None
-            assert plan.common_grid.xlim[0] <= min(a.grid.xlim[0], b.grid.xlim[0])
-            assert plan.common_grid.xlim[1] >= max(a.grid.xlim[1], b.grid.xlim[1])
+    def test_common_grid_is_what_the_result_can_fill(self):
+        """The box around both for a union, less for the others."""
+        a = Sphere(r=5, voxel_size=0.2)
+        b = Cube(size=20, voxel_size=0.2)
+        room = 12 * 0.2         # four voxels, and up to a multiple of eight
+        for csg, low, high in ((a | b, -5, 20), (a ^ b, -5, 20), (a & b, 0, 5),
+                               (a - b, -5, 5), (b - a, 0, 20)):
+            grid = csg._plan_execution().common_grid
+            assert grid is csg.grid
+            for lim in (grid.xlim, grid.ylim, grid.zlim):
+                assert low - room <= lim[0] < low
+                assert high < lim[1] <= high + room
 
 
 class TestExecutionPlanRepr:
