@@ -91,10 +91,10 @@ def _missing_triangles(faces, n_points):
 
 
 def _collapse():
-    """The compiled decimation, or None."""
-    import voxelcad.environment as ENV
+    """The compiled decimation, or None.  ENV.use_cython is about rendering:
+    the rest of an export uses the kernel whenever it is there."""
     from voxelcad import _kernels
-    return _kernels.collapse_edges if ENV.use_cython else None
+    return _kernels.collapse_edges
 
 
 def decimate(mesh, reduction):
