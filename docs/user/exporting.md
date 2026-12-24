@@ -96,15 +96,16 @@ The picture has voxels of 0.5 mm, on parts of about 22 mm. The distance from the
 |---|---|---|---|---|
 | Box, 40 x 30 x 24 voxels | 0.51 | 0.00 | 1.4 | 0.00 |
 | Tube, 36 voxels wide | 0.41 | 0.05 | 1.2 | 0.10 |
-| Bracket with two holes | 0.61 | 0.03 | 1.6 | 0.42 |
-| Gyroid, walls of 4 voxels | 0.75 | 0.10 | 2.7 | 0.91 |
+| Bracket with two holes | 0.61 | 0.02 | 1.6 | 0.36 |
+| Gyroid, walls of 4 voxels | 0.75 | 0.10 | 2.7 | 1.09 |
 
 - **Works with** all primitives, the gyroids, every transform and boolean, `target_reduction`, `only_largest_component`, 3MF, every `mc_stride` and `method`. `target_reduction` gets much further, for a flat face needs few triangles: the box is still right with 14 of its 5500.
 - **Only shapes have an exact surface.** What came from an array or `from_mesh()` keeps its mesh, the rest of the part is still exact. If nothing in the part is a shape, it raises a `ValueError`. So does `isovalue`, which moves the surface off the shapes.
 - **It brings nothing back.** A wall, slot or hole that the voxels lost stays lost, and is warned about as before.
-- **Closed as before.** Where the shapes are finer than the samples, such as a wall of one voxel between two holes, the mesh keeps the place it had. There an edge can show a nick; a smaller `mc_stride` or `voxel_size` helps.
-- Round faces are still made of flat triangles, about `mc_stride` voxels long. The tip of a cone stays blunt by a voxel or so.
-- It takes 11 to 17 s and 1.3 to 1.6 GB for a million triangles, and up to 10 s for a small part whose detail is as fine as its samples. It runs on one core.
+- **Closed as before.** Slots, square and round holes, posts and ribs come out clean at the default stride. A plate with one of five such features, in 16 random places each, was right to 0.25 voxels every time. Where the shapes are as fine as the samples, such as a wall of one voxel between two holes, or a lattice wall that grazes a rim, the mesh keeps the place it had, and an edge can show a nick. There `mc_stride=1` or a smaller `voxel_size` helps.
+- **Round faces are made of flat triangles**, about `mc_stride` voxels long.
+- **Very sharp edges end early.** From 15 degrees on an edge is where it belongs. A wedge of 10 degrees ends 5.6 voxels early at `mc_stride=1` and 10 at 2, as without `exact`, for the voxels lost its edge. A cone's tip stays blunt by about a third of a voxel.
+- **It takes time:** 16 to 29 s and 1.3 to 1.7 GB for a million triangles, on one core of a busy machine. Fine detail takes longer: a lattice dish of 390,000 triangles, with walls that meet its rim all around, took a minute, and so can a small part whose detail is as fine as its samples.
 
 **Without `exact=True`,** use `mc_stride=1` for a fit. The distance between two faces of a cube, with voxels of 0.2 mm:
 
