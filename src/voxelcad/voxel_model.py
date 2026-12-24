@@ -50,8 +50,11 @@ _AS_IT_IS = np.ones((1, 1, 1), dtype=np.int8)
 
 
 def _filters_first(filter_first, method, isovalue, mc_stride, cutoff):
-    """Whether the order matters: not if every voxel is kept, or no filter."""
-    if filter_first and method == 'cdt' and isovalue == 0.0:
+    """Whether to smooth all voxels first.  None is yes, where that can be done;
+    it makes no difference if every voxel is kept, or without a filter."""
+    if filter_first is None:
+        filter_first = method != 'cdt' or isovalue != 0.0
+    elif filter_first and method == 'cdt' and isovalue == 0.0:
         raise ValueError("filter_first=True smooths the voxels, and "
                          "method='cdt' a distance field: use method='auto'")
     return bool(filter_first) and mc_stride > 1 and cutoff > 0
@@ -445,7 +448,7 @@ class VoxelModel:
                                 lowpass_order=4,
                                 cache=True, only_largest_component=False,
                                 target_reduction=0.0, mc_stride=1,
-                                method='auto', filter_first=False):
+                                method='auto', filter_first=None):
         """Extract smooth surface mesh from binary voxel volume.
 
         Two methods available:
@@ -989,7 +992,7 @@ class VoxelModel:
             mc_stride = kwargs.pop('mc_stride', 2)
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
-            filter_first = kwargs.pop('filter_first', False)
+            filter_first = kwargs.pop('filter_first', None)
             if kwargs:
                 raise TypeError(f"export() has no option "
                                 f"{', '.join(map(repr, sorted(kwargs)))}")
