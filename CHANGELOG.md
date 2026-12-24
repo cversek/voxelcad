@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart. `plaster_flow_check()` tells how much of the void of a porous part a
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
-  connected regions need scipy (the `viz` extra).
+  connected regions need scipy (`pip install scipy`).
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
   being closed, and `watertight_to_budget()` gives a closed mesh of a part under
   a number of triangles or a file size.
@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
   used without the compiled kernel. A warning tells when `target_reduction` was
   too much for a part.
+- `voxelcad.mfg.lint()` checks a mesh or a model against a vendor's rules: size,
+  closed or not, shells that cross or face the wrong way, thinnest wall and
+  wire, clearance, number of parts and file size. Thickness is measured with
+  rays through the mesh, not on voxels. What can't be decided says `LOOK`.
+  `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
+  `fit_to_byte_budget()` brings a mesh under a file size.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:

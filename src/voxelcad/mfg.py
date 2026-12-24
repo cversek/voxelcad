@@ -32,6 +32,7 @@ because it samples too few voxels, are what voxelcad.ThinWallWarning is about.
 """
 import itertools
 import math
+from dataclasses import dataclass
 from fractions import Fraction
 
 import numpy as np
@@ -197,10 +198,17 @@ def _sweep(f, axis, a, shift, edge):
     and more, 1 + 3 + 5 + ... = k^2, so the work follows the size of the
     balls and not of the grid.
 
+    That is what happens without the compiled kernel, which gets the same
+    numbers in a time that does not depend on the size of the balls.
+
     shift  0: results at the same places as f;
            1: results half a voxel further, -1: half a voxel back.
     edge   value of f outside the grid.
     """
+    from voxelcad import _kernels
+    if _kernels.lowest_along_axis is not None and f.size:
+        _kernels.lowest_along_axis(f, axis, a, shift, edge)
+        return
     g = np.moveaxis(f, axis, 0)
     n, across, rest = g.shape
     step = max(1, BLOCK // max(1, n * rest))
@@ -661,3 +669,295 @@ def pore_stats(solid, envelope, voxel_size=None):
 
     return {'median': percentile(0.5), 'p5': percentile(0.05),
             'max': float(sizes[-1])}
+
+
+# --- a vendor's rules -------------------------------------------------------
+
+#: How exactly a length is known where the mesh is flat, in mm: what is written
+#: as 0.60 in a drawing comes out of a file as 0.5999998.
+SAME_LENGTH = 1e-4
+#: Rays right through the part that look for shells that cross.
+SHELL_STARTS = 5000
+#: Flat places narrower than this share of the least limit are no features: 0.015 mm
+#: for silver.  Decimation leaves such folds.
+DETAIL = 0.05
+#: Places too thin for a wall and for a wire that are told apart.
+MOST_FAILURES = 20_000
+
+
+@dataclass(frozen=True)
+class VendorRules:
+    """What a print or cast service accepts.  Lengths in mm.
+
+    min_wire_supported is for a wire held at two ends or more, and
+    min_wire_unsupported for one that sticks out.  max_file_mb counts MB of
+    1000000 bytes.  shrink_pct is for your own allowance: lint() does not
+    look at it.  source says where the numbers were read, and when.  bbox_min
+    is the least size a part must have, None for no such rule.
+    """
+    name: str
+    min_wall: float
+    min_wire_unsupported: float
+    min_wire_supported: float
+    clearance: float
+    bbox_max: tuple
+    max_parts: int
+    max_file_mb: float
+    shrink_pct: float = 0.0
+    source: str = ""
+    bbox_min: tuple = None
+
+
+#: For the natural finish.  The polished ones need walls of 0.8 mm:
+#: dataclasses.replace(SHAPEWAYS_STERLING_SILVER, min_wall=0.8).
+#: Two parts may share a file only if they are identical, which is not checked.
+#: Their help pages say 64 MB and 1 million triangles; that many are 50 MB.
+SHAPEWAYS_STERLING_SILVER = VendorRules(
+    name="Shapeways, 925 sterling silver, natural finish",
+    min_wall=0.6, min_wire_unsupported=1.0, min_wire_supported=0.8,
+    clearance=0.3, bbox_max=(89.0, 89.0, 100.0), max_parts=2,
+    max_file_mb=50.0, shrink_pct=3.0,
+    source="https://www.shapeways.com/materials/silver-925, 2026-12-23",
+    bbox_min=(2.4, 2.4, 0.6))
+
+
+@dataclass(frozen=True)
+class Check:
+    """One line of a report.  passed is None where it could not be decided."""
+    rule: str
+    measured: object
+    limit: object
+    passed: object
+    found: str
+    wanted: str
+
+    def __str__(self):
+        verdict = {True: "OK", False: "FAIL", None: "LOOK"}[self.passed]
+        return f"{self.rule:<17}{self.found:<27}{self.wanted:<27}{verdict}"
+
+
+@dataclass(frozen=True)
+class Report:
+    """What lint() found.  print() it, or ask for report['min wall']."""
+    rules: VendorRules
+    checks: tuple
+
+    def __getitem__(self, rule):
+        for check in self.checks:
+            if check.rule == rule:
+                return check
+        raise KeyError(rule)
+
+    @property
+    def passed(self):
+        """True only if every rule was checked and holds."""
+        return all(check.passed is True for check in self.checks)
+
+    def __str__(self):
+        failed = [c.rule for c in self.checks if c.passed is False]
+        unsure = [c.rule for c in self.checks if c.passed is None]
+        result = "PASS"
+        if failed:
+            result = f"FAIL ({', '.join(failed)})"
+        elif unsure:
+            result = f"LOOK CLOSER ({', '.join(unsure)})"
+        return "\n".join([self.rules.name, *map(str, self.checks),
+                          f"RESULT: {result}"])
+
+
+def _shells(n_points, faces):
+    """The number of the connected shell each triangle belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    links = coo_matrix((np.ones(2 * len(faces), bool),
+                        (faces[:, :2].ravel(), faces[:, 1:].ravel())),
+                       (n_points, n_points))
+    return connected_components(links, directed=False)[1][faces[:, 0]]
+
+
+def _count_parts(points, faces):
+    """Closed shells of a mesh, without those that enclose a cavity."""
+    shell = _shells(len(points), faces)
+    a, b, c = (points[faces[:, k]].astype(np.float64) for k in range(3))
+    volume = np.bincount(shell, np.einsum('ij,ij->i', a, np.cross(b, c)))
+    volume = volume[np.unique(shell)] * np.sign(volume.sum())
+    return int(np.count_nonzero(volume > 0))
+
+
+def _length_check(rule, chords, limit, enough=None):
+    """Compare the thinnest places with a limit.
+
+    enough is for a rule with two limits: from there on it holds in any case,
+    and between the two only a person can tell.
+    """
+    enough = limit if enough is None else enough
+    wanted = f">= {limit:.2f} mm" + (
+        f", free {enough:.2f}" if enough > limit else "")
+    if not len(chords):
+        return Check(rule, None, limit, True, "none this thin", wanted)
+    length, slack = chords.length, chords.slack
+    k = int(np.argmin(length))
+    least, off = float(length[k]), float(slack[k])
+    passed = True
+    if np.any(length < enough + slack - SAME_LENGTH):
+        passed = None
+    if np.any(length < limit - slack - SAME_LENGTH):
+        passed = False
+    # 0.598 is not to be printed as 0.60 and then fail
+    misleads = round(least, 2) >= limit > least + SAME_LENGTH
+    digits = 3 if misleads else 2
+    found = f"{least:.{digits}f} mm" if least >= 0.01 else f"{least:.1g} mm"
+    if passed is None and limit <= least and enough > limit:
+        found += ", both ends held?"
+    elif off >= 0.0005:
+        found += f" +- {off:.1g}"
+    return Check(rule, least, limit, passed, found, wanted)
+
+
+def _shells_check(surface, odd):
+    """Do all shells face outwards, and none cross?  Returns what is wrong."""
+    if not surface.alike:
+        return "some face the wrong way"
+    shell = _shells(len(surface.points), surface.faces)
+    starts = surface.corners.mean(axis=1)
+    # Large triangles first: a start near a corner may lie in the next face
+    sure = np.flatnonzero(~surface.fold)
+    order = sure[np.argsort(-surface.longest[sure], kind='stable')]
+    _, first = np.unique(shell[order], return_index=True)
+    some = np.unique(np.concatenate([order[first],
+                                     sure[::len(sure) // SHELL_STARTS + 1]]))
+    cross = "shells cross" if shell.max() > shell.min() else "it crosses itself"
+    wrong = surface.inside_out(starts[some], surface.normals[some])
+    if wrong.any():
+        each = np.bincount(shell[some]), np.bincount(shell[some], wrong)
+        whole = np.any((each[0] > 0) & (each[1] == each[0]))
+        return "a shell is inside out" if whole else cross
+    if surface.shells_cross(shell):
+        return "shells cross"
+    odd = odd[::len(odd) // SHELL_STARTS + 1]
+    if len(odd) and surface.inside_out(odd[:, :3], odd[:, 3:]).any():
+        return cross
+    return None
+
+
+def lint(part, rules):
+    """Check a part against a vendor's rules, and change nothing.
+
+    Args:
+        part: The mesh to upload (PyVista PolyData, in mm), or a VoxelModel,
+            which is checked with the mesh of render_surface_mesh().
+        rules: VendorRules, such as SHAPEWAYS_STERLING_SILVER.
+
+    Returns:
+        Report, one Check per rule:
+
+        size         the box around the part, which may lie in the vendor's box
+                     any way round along the axes
+        least size   the same against the smallest box, if there is one
+        closed       no open or non-manifold edge
+        shells       all face outwards, and none cross or overlap
+        min wall     the thinnest wall. Sharp edges don't count.
+        wire         the thinnest wire. Under the limit for a supported wire it
+                     fails. Up to the limit for an unsupported one it is left
+                     open, "LOOK": whether both ends are held is for you to see.
+        clearance    the narrowest gap, slot or hole
+        parts        separate bodies
+        file size    of the binary STL file
+
+    Thickness is measured with rays from one side of the mesh to the other, and
+    is as exact as the mesh. Every triangle sends some, and large ones are cut
+    up first, so that any round patch of surface as wide as the limit holds a
+    start. They are cut into about 2 million at most. On more than 17000 mm^2
+    of flat surface the patch for a clearance of 0.3 mm is wider: 0.5 mm on the
+    largest block the silver preset allows.
+
+    passed=None, "LOOK", is for what can't be decided: a thickness closer to the
+    limit than the facets of the mesh allow, and any thickness where the mesh
+    isn't closed or its shells are wrong.
+    """
+    from voxelcad.mesh_repair import _welded, closure_report, stl_bytes
+    _label()
+    mesh = part.render_surface_mesh() if _is_model(part) else part
+    n_triangles = mesh.triangulate().n_cells if mesh.n_cells else 0
+    if n_triangles == 0:
+        raise ValueError("The part is empty: there is nothing to check")
+    mesh, faces = _welded(mesh)
+    closed = closure_report(mesh)
+
+    size = np.reshape(mesh.bounds, (3, 2)) @ [-1.0, 1.0]
+    text = " x ".join(f"{x:.1f}" if x >= 0.1 else f"{x:.1g}"
+                      for x in size) + " mm"
+    checks = []
+    for rule, box, sense in (('size', rules.bbox_max, 1),
+                             ('least size', rules.bbox_min, -1)):
+        if box is not None:
+            fits = np.sort(size) * sense <= np.sort(box) * (sense + 1e-6)
+            checks.append(Check(
+                rule, tuple(float(x) for x in size), tuple(box),
+                bool(np.all(fits)), text, ("<= " if sense > 0 else ">= ")
+                + " x ".join(f"{x:g}" for x in box) + " mm"))
+    bad = closed['open_edges'] + closed['nonmanifold_edges']
+    checks.append(Check('closed', bad, 0, closed['watertight'],
+                        f"{bad} faulty edges", "none"))
+    wires = sorted((rules.min_wire_supported, rules.min_wire_unsupported))
+    trouble = "the mesh is not closed"
+    if closed['watertight']:
+        trouble, walls, wire, gaps = _measure(mesh, faces, rules, wires)
+        checks.append(Check('shells', trouble, None, None if trouble else True,
+                            trouble or "sound", "facing out, apart"))
+    if trouble is None:
+        checks += [_length_check('min wall', walls, rules.min_wall),
+                   _length_check('wire', wire, *wires),
+                   _length_check('clearance', gaps, rules.clearance)]
+    else:
+        for rule, limit in (('min wall', rules.min_wall), ('wire', wires[0]),
+                            ('clearance', rules.clearance)):
+            checks.append(Check(rule, None, limit, None, "not measured",
+                                f">= {limit:.2f} mm"))
+    n = _count_parts(np.asarray(mesh.points), faces)
+    # Bodies that overlap may be one part
+    checks.append(Check('parts', n, rules.max_parts, n <= rules.max_parts or (
+        None if trouble and "cross" in trouble else False),
+        f"{n}", f"<= {rules.max_parts}"))
+    megabytes = stl_bytes(n_triangles) / 1e6
+    checks.append(Check(
+        'file size', megabytes, rules.max_file_mb,
+        megabytes <= rules.max_file_mb, f"{megabytes:.1f} MB",
+        f"<= {rules.max_file_mb:g} MB"))
+    return Report(rules, tuple(checks))
+
+
+def _measure(mesh, faces, rules, wires):
+    """(what is wrong with the shells, chords through walls, through wires and
+    through gaps)"""
+    from voxelcad._mesh_rays import (Surface, are_wires, thin_places,
+                                     widths_of_wires)
+    least = min((x for x in (rules.min_wall, *wires, rules.clearance) if x > 0),
+                default=0.0)
+    surface = Surface(mesh, faces, detail=DETAIL * least)
+    if surface.skin > 0.02 * least > 0:
+        return "too far from the origin", None, None, None
+    solid, odd = thin_places(surface, [rules.min_wall, *wires])
+    gaps, odd_too = thin_places(surface, [rules.clearance], outside=True)
+    trouble = _shells_check(surface, np.vstack([odd, odd_too]))
+    if trouble:
+        return trouble, None, None, None
+    # Wire or wall, this fails.  Where it is much, a part of it tells enough.
+    thin = np.flatnonzero(solid.length < min(rules.min_wall, *wires))
+    if len(thin) > MOST_FAILURES:
+        thin = thin[np.argsort(solid.length[thin], kind='stable')]
+        solid = solid[np.setdiff1d(np.arange(len(solid)), np.delete(
+            thin, slice(None, None, len(thin) // MOST_FAILURES + 1)))]
+    wire = are_wires(surface, solid, max(wires))
+    return trouble, solid[~wire], widths_of_wires(surface, solid[wire]), gaps
+
+
+def fit_to_byte_budget(mesh, max_mb):
+    """Decimate a mesh until its binary STL file is max_mb or less.
+
+    In MB of 1000000 bytes.  Do it last, on the finished mesh.  The result is
+    closed and keeps its volume to 2%, or this raises BudgetError; see
+    voxelcad.mesh_repair.watertight_to_budget() for more choices.
+    """
+    from voxelcad.mesh_repair import watertight_to_budget
+    return watertight_to_budget(mesh, max_mb=max_mb)

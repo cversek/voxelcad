@@ -32,6 +32,7 @@ try:
         fused_stl_export,
         fused_mesh_export,
         connected_labels,
+        lowest_along_axis,
         _detect_p_cores,
         _get_optimal_threads,
     )
@@ -60,6 +61,7 @@ except Exception as exc:
     fused_mesh_export = None
     connected_labels = None
     collapse_edges = None
+    lowest_along_axis = None
 
 
 def build_advice():

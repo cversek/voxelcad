@@ -1,10 +1,10 @@
 # Manufacturing Checks
 
-Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes.
+Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes. `lint` checks a finished mesh against the rules of a print or cast service.
 
 These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Export Parameters](performance-guide.md#export-parameters).
 
-`open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
+`lint`, `open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
 
 ## Example
 
@@ -89,6 +89,71 @@ A voxel counts as filled at its middle, and the ball may overlap the corner of a
 This is geometry: whether the plaster fits, not how long it takes or whether air stays behind.
 
 `pore_stats(solid, envelope)` gives the pore sizes: `median` is the typical channel, `max` the largest pore, and 5 % of the void is in pores of `p5` or smaller. Balls stay inside the envelope, so pores cut by the outer surface count as smaller there. That makes `p5` the least reliable of the three.
+
+## A Vendor's Rules
+
+`lint(mesh, rules)` checks what gets a file rejected, before the upload:
+
+```python
+from voxelcad.mfg import SHAPEWAYS_STERLING_SILVER, fit_to_byte_budget, lint
+
+print(lint(part.render_surface_mesh(), SHAPEWAYS_STERLING_SILVER))      # the part above
+```
+
+```text
+Shapeways, 925 sterling silver, natural finish
+size             10.0 x 10.0 x 8.0 mm       <= 89 x 89 x 100 mm        OK
+least size       10.0 x 10.0 x 8.0 mm       >= 2.4 x 2.4 x 0.6 mm      OK
+closed           0 faulty edges             none                       OK
+shells           sound                      facing out, apart          OK
+min wall         0.19 mm +- 0.003           >= 0.60 mm                 FAIL
+wire             0.20 mm +- 0.006           >= 0.80 mm, free 1.00      FAIL
+clearance        none this thin             >= 0.30 mm                 OK
+parts            1                          <= 2                       OK
+file size        9.5 MB                     <= 50 MB                   OK
+RESULT: FAIL (min wall, wire)
+```
+
+Taking out the thin walls, as above, doesn't save this part. The mesh of `castable` still has walls of 0.48 mm, since the opening is only as exact as its voxels, and pinholes of 0.03 mm. It needs thicker walls to begin with:
+
+```python
+thick = envelope & GyroidCube([10, 10, 8], lattice_param=[0.25, 0.25, 0.4],
+                              thresh1=-1.0, thresh2=1.0,
+                              center=True, voxel_size=0.1)
+opened, _ = open_thin_walls(thick, None, min_wall=1.0)
+mesh = VoxelModel(grid=thick.grid, voxel_data=opened).render_surface_mesh(
+    only_largest_component=True)
+mesh = fit_to_byte_budget(mesh, max_mb=5)           # last, on the finished mesh
+print(lint(mesh, SHAPEWAYS_STERLING_SILVER))
+```
+
+```text
+Shapeways, 925 sterling silver, natural finish
+size             10.0 x 10.0 x 8.0 mm       <= 89 x 89 x 100 mm        OK
+least size       10.0 x 10.0 x 8.0 mm       >= 2.4 x 2.4 x 0.6 mm      OK
+closed           0 faulty edges             none                       OK
+shells           sound                      facing out, apart          OK
+min wall         1.07 mm +- 0.005           >= 0.60 mm                 OK
+wire             0.96 mm, both ends held?   >= 0.80 mm, free 1.00      LOOK
+clearance        none this thin             >= 0.30 mm                 OK
+parts            1                          <= 2                       OK
+file size        5.0 MB                     <= 50 MB                   OK
+RESULT: LOOK CLOSER (wire)
+```
+
+That leaves one question for you. A wire held at both ends may be 0.8 mm, one that sticks out needs 1.0 mm. The thinnest ones here are struts at the outer surface that run into thicker material at both ends, so the part is fine.
+
+- **Give it the mesh you will upload.** A model works too; it is checked with the mesh of `render_surface_mesh()`, which is not the one `export()` writes by default. Lengths are in mm.
+- **How it measures.** From each triangle a ray goes through the material to the other side, and one through the gap in front. If the two sides face each other within 30 degrees, the ray's length is the thickness, or the gap. It is as exact as the mesh, whatever the voxels were. A mesh from voxels is thinner than its design in places: in tests on voxels of 0.07 and 0.1 mm it read up to 2 voxels low and up to 1.5 high.
+- **Sharp edges don't count as thin walls.** A wedge of more than 30 degrees is an edge; a slimmer one fails, as a blade or a needle does.
+- **A wire** is narrower than 2.5 times its thickness, a wall is wider. The `wire` line fails under the limit for a supported wire. Up to the limit for a free one it says `LOOK`.
+- **Raised or engraved detail counts.** A ridge 0.4 mm wide is a thin wall and a line engraved 0.2 mm wide a narrow gap, however low they are. Vendors often allow more there. Only burrs and folds narrower than a twentieth of the smallest limit, 0.015 mm here, are passed over.
+- **`LOOK` means that it can't tell.** A thickness is closer to the limit than the facets allow, which the `+-` shows, or the mesh isn't closed, or its shells are wrong: turned inside out, or crossing each other. Join bodies that overlap (`a | b`) before the export.
+- **Read the results** with `report.passed` and `report["min wall"].measured`.
+
+On one core of a busy machine a solid ball of 60 mm with 850000 triangles took 25 s, a thin-walled gyroid of 60 mm with 800000 took 85 to 95 s, and a hollow box of 60 mm 10 to 16 s. Memory peaked at 1.2 GB for the ball.
+
+`SHAPEWAYS_STERLING_SILVER` holds what the vendor's page said on 2026-12-23; its `source` names the page. Rules change, so check it before you order, and make your own with `VendorRules(...)` or `dataclasses.replace(...)`.
 
 ## Time and Memory
 
