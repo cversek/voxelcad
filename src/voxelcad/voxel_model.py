@@ -15,6 +15,7 @@ from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
 from voxelcad.mesh_fill import fill
 from voxelcad.mesh_repair import decimate, largest_piece, save_stl
 from voxelcad.mesh_3mf import read_3mf, save_3mf
+from voxelcad.whole_file import whole_file
 from voxelcad.exact_mesh import onto_shape
 from voxelcad.shape_tree import has_exact, shape_of
 from voxelcad.memory import free_memory
@@ -1463,13 +1464,14 @@ class VoxelModel:
                 else:
                     LOGGER.info(f"\tfused STL export (no intermediate volumes)...")
                 stats = {} if isovalue == 0.0 else None
-                n_tris = _fused_stl(
-                    self.voxel_data, rx, ry, rz, weights,
-                    vsv[0], vsv[1], vsv[2], filename,
-                    stride=mc_stride, isovalue=isovalue,
-                    compute_normals=int(compute_normals),
-                    sdf_input=_sdf_arg,
-                    ox=ox, oy=oy, oz=oz, stats=stats)
+                with whole_file(filename) as name:
+                    n_tris = _fused_stl(
+                        self.voxel_data, rx, ry, rz, weights,
+                        vsv[0], vsv[1], vsv[2], name,
+                        stride=mc_stride, isovalue=isovalue,
+                        compute_normals=int(compute_normals),
+                        sdf_input=_sdf_arg,
+                        ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
                 if stats is not None:

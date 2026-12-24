@@ -18,7 +18,7 @@ import numpy as np
 cimport numpy as np
 from libc.math cimport cos, sin, fabs, floor, sqrt, pow as cpow
 from libc.errno cimport errno
-from libc.stdio cimport fopen, fwrite, fseek, fclose, ferror, FILE, SEEK_SET, fprintf, stderr
+from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
 from libc.string cimport memset, memcpy
 from libc.stdlib cimport malloc, realloc, free
 from cython.parallel cimport parallel, prange, threadid
@@ -130,6 +130,8 @@ ctypedef struct mc_args_t:
     int tri_count
     FILE *fp
     int BUF_MAX
+    # errno of the first write that failed. Each thread has an errno of its own
+    int why
     # Sync primitives (OPT 10 pipeline)
     pthread_mutex_t mutex
     pthread_cond_t slice_ready
@@ -231,6 +233,13 @@ def _share_export_threads(int n_threads, int mc_threads, int px, int py):
         mc_threads = max(1, min(mc_threads, limit // 4))
         n_threads = max(1, min(n_threads, limit - mc_threads))
     return n_threads, mc_threads, limit == 1
+
+
+cdef inline void _put(const void *data, size_t n, FILE *fp,
+                      int *why) noexcept nogil:
+    """Write n bytes; if that fails for the first time, keep the reason."""
+    if fwrite(data, 1, n, fp) != n and why[0] == 0:
+        why[0] = errno
 
 
 # ---------------------------------------------------------------------------
@@ -3412,7 +3421,7 @@ cdef void _mc_process_layer(mc_args_t *a) noexcept nogil:
                 a.tri_count += 1
                 t_idx += 3
                 if a.buf_count == a.BUF_MAX:
-                    fwrite(a.stl_buf, 1, a.BUF_MAX * 50, a.fp)
+                    _put(a.stl_buf, a.BUF_MAX * 50, a.fp, &a.why)
                     a.buf_count = 0
 
 
@@ -3805,7 +3814,8 @@ def fused_stl_export(
     cdef int hi
     for hi in range(hdr_len):
         c_header[hi] = <unsigned char>hdr_str[hi]
-    fwrite(c_header, 1, 84, fp)
+    mc_args.why = 0
+    _put(c_header, 84, fp, &mc_args.why)
 
     # --- SDF input: compute initial slice_b directly from padded SDF ---
     if use_sdf:
@@ -4159,19 +4169,18 @@ def fused_stl_export(
 
     # Flush remaining buffer
     if mc_args.buf_count > 0:
-        fwrite(stl_buf, 1, mc_args.buf_count * 50, fp)
+        _put(stl_buf, mc_args.buf_count * 50, fp, &mc_args.why)
 
     # Write triangle count at byte 80
     cdef unsigned int tri_count_u = <unsigned int>mc_args.tri_count
-    fseek(fp, 80, SEEK_SET)
-    fwrite(&tri_count_u, 4, 1, fp)
-    # ferror remembers a failure of any write above; the last ones, which
-    # were still in the buffer, show when the file is closed
-    cdef int failed = ferror(fp), why = errno
-    if fclose(fp) != 0:
-        failed, why = 1, errno
-    if failed:
-        raise OSError(why, os.strerror(why), filename)
+    if fseek(fp, 80, SEEK_SET) != 0 and mc_args.why == 0:
+        mc_args.why = errno
+    _put(&tri_count_u, 4, fp, &mc_args.why)
+    # What was still in the buffer can fail when the file is closed
+    if fclose(fp) != 0 and mc_args.why == 0:
+        mc_args.why = errno
+    if mc_args.why != 0:
+        raise OSError(mc_args.why, os.strerror(mc_args.why), filename)
 
     if loss is not None:
         loss.report(stats, mc_args.volume6, n_threads)

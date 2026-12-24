@@ -19,6 +19,7 @@ import numpy as np
 
 from voxelcad.mesh_repair import (_edges, _polydata, _said, _welded,
                                   closure_report)
+from voxelcad.whole_file import whole_file
 
 #: Rows of text made at a time
 ROWS = 1 << 17
@@ -275,8 +276,8 @@ def save_3mf(mesh, filename):
     points = np.asarray(mesh.points, dtype=np.float64)
 
     # Level 1: 6 takes three times as long and saves a quarter
-    with zipfile.ZipFile(filename, 'w', zipfile.ZIP_DEFLATED,
-                         compresslevel=1) as z:
+    with whole_file(filename) as name, zipfile.ZipFile(
+            name, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         # Opened by name an entry has no time of writing, and the same part
         # gives the same file; a ZipInfo would bring its own level, too
         with z.open('[Content_Types].xml', 'w') as f:

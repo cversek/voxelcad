@@ -18,6 +18,7 @@ import numpy as np
 
 from voxelcad import inputs
 from voxelcad.mesh_cross import cell_for, crossing_places, crossings
+from voxelcad.whole_file import whole_file
 
 #: A binary STL file: a header, then the triangles
 STL_HEADER_BYTES = 84
@@ -305,7 +306,7 @@ def save_stl(mesh, filename, normals=True):
         length = np.linalg.norm(across, axis=1, keepdims=True)
         triangles['normal'] = across / np.where(length > 0, length, 1)
     triangles['corners'] = corners
-    with open(filename, 'wb') as f:
+    with whole_file(filename) as name, open(name, 'wb') as f:
         f.write(b'VoxelCAD'.ljust(80) + np.uint32(len(corners)).tobytes())
         f.write(triangles.tobytes())
 
