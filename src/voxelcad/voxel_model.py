@@ -407,7 +407,7 @@ class VoxelModel:
         size = inputs.voxel_size(
             ENV.voxel_size if voxel_size is None else voxel_size)
         self._box = np.array((low, high), dtype=float)
-        pad = float(size[0]) + room
+        pad = size + room
         self.grid = VoxelGrid(*zip(self._box[0] - pad, self._box[1] + pad),
                               voxel_size=size)
 
