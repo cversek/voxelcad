@@ -153,7 +153,7 @@ At 128^3, the CDT path is essentially free. At larger scales, the overhead is pr
 model.export("output.stl",
     method='auto',        # 'auto', 'fast_smooth', or 'cdt'
     mc_stride=2,          # subsample factor (2 = half resolution MC)
-    isovalue=0.0,         # surface offset (CDT only, in mm)
+    isovalue=0.0,         # move the surface inward, in mm; negative: outward
     lowpass_cutoff=0.25,  # Butterworth cutoff (cycles/voxel)
     lowpass_order=4,      # Butterworth filter order
     compute_normals=False, # include face normals in STL

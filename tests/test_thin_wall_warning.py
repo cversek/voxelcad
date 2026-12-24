@@ -137,7 +137,7 @@ def test_offset_surface_is_not_checked(missing, tmp_path, monkeypatch):
     m = Sphere(r=0.8, voxel_size=0.4)
     m.render_volume()
     _drop(monkeypatch, missing)
-    kw = {'method': 'cdt', 'isovalue': 120.0, 'mc_stride': 1}
+    kw = {'method': 'cdt', 'isovalue': 0.2, 'mc_stride': 1}
     mesh, seen = _render(m, **kw)
     assert 0 < mesh.volume < 0.48 * 4 / 3 * np.pi * 0.8**3      # would warn
     assert not seen

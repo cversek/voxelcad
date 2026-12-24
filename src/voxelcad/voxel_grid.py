@@ -140,6 +140,11 @@ class VoxelGrid:
                 min(self.ylim[1],other.ylim[1]))
         zlim = (max(self.zlim[0],other.zlim[0]),
                 min(self.zlim[1],other.zlim[1]))
+        #boxes that miss each other share nothing: keep one voxel, just past
+        #the end of one of them, where the intersection is empty
+        finest = np.minimum(self.voxel_size, other.voxel_size)
+        xlim, ylim, zlim = (lim if lim[0] < lim[1] else (lim[0], lim[0] + float(vs))
+                            for lim, vs in zip((xlim, ylim, zlim), finest))
         return VoxelGrid._construct_new_bounding_grid(self,other,xlim,ylim,zlim)
 
     @classmethod

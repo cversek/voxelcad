@@ -27,7 +27,7 @@ def _same(a, b):
 
 @pytest.mark.parametrize("change", [
     {'mc_stride': 1}, {'lowpass_cutoff': 0.45}, {'lowpass_order': 1},
-    {'isovalue': -40.0}, {'method': 'fast_smooth'},
+    {'isovalue': -0.3}, {'method': 'fast_smooth'},
     {'only_largest_component': True}], ids=lambda c: next(iter(c)))
 def test_other_options_make_another_mesh(change):
     kw = {**BASE, **change}

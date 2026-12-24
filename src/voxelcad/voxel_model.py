@@ -10,6 +10,7 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.offset import offset_field
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -354,11 +355,13 @@ class VoxelModel:
         - 'fast_smooth': Fused scale + convolve (no CDT, faster, lower memory).
             Only supports isovalue=0.0 (zero-crossing). If isovalue != 0.0,
             falls back to 'cdt' automatically.
-        - 'auto': selects 'fast_smooth' (fused streaming pipeline)
+        - 'auto': selects 'fast_smooth' (fused streaming pipeline), or 'cdt'
+            for an offset surface
 
         Args:
-            isovalue: SDF threshold for isosurface extraction.
-                0.0 = exact boundary (default), positive = erode inward.
+            isovalue: How far to move the surface inward, in the units of the
+                part; negative moves it outward. 0.0 = the part itself
+                (default). Needs scipy, and takes method 'cdt'.
             lowpass_cutoff: Cutoff frequency as fraction of Nyquist
                 (0.0-0.5 cycles/voxel).  Removes staircase artifacts
                 above this frequency.  0 disables filtering.
@@ -392,7 +395,7 @@ class VoxelModel:
                 f"Unknown method {method!r}. "
                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
         if method == 'auto':
-            method = 'fast_smooth'
+            method = 'fast_smooth' if isovalue == 0.0 else 'cdt'
         if method == 'fast_smooth' and isovalue != 0.0:
             import warnings
             warnings.warn(
@@ -431,6 +434,9 @@ class VoxelModel:
         # fast_smooth with fused kernel produces pv_surf directly.
         # All other paths produce 'scalar_field' for marching cubes below.
         _fused_mesh_done = False
+        # Of the sampled field: from the grid's own place, and its border.
+        # Every other way below drops the border at stride 1, keeps it above.
+        shift, border = np.zeros(3), 0 if mc_stride == 1 else 1
         # Loss check: an offset surface (isovalue != 0) is meant to differ
         stats = {} if isovalue == 0.0 else None
         if method == 'fast_smooth':
@@ -489,6 +495,25 @@ class VoxelModel:
                             f"{time.time()-_t0:.1f} s, "
                             f"shape={scalar_field.shape}, "
                             f"dtype={scalar_field.dtype}")
+        elif isovalue != 0.0:
+            # Offset surface: a field of true distances that is zero on it
+            _t0 = time.time()
+            from voxelcad._kernels import fused_mesh_export as _fused_own
+            own = self.render_surface_mesh(
+                lowpass_cutoff=lowpass_cutoff, lowpass_order=lowpass_order,
+                cache=False, mc_stride=mc_stride,
+                # The closer of the two to the voxels, where it can run
+                method='cdt' if _fused_own is None else 'fast_smooth')
+            vsv = self.grid.voxel_size_vector
+            scalar_field, room = offset_field(
+                self._unpack_volume(), vsv, mc_stride, isovalue,
+                own.points - np.array(self._world_origin()),
+                own.faces.reshape(-1, 4)[:, 1:])
+            shift, border = -room * vsv.astype('float64'), 1
+            # On the moved surface it is zero, and as smooth as the part
+            isovalue, lowpass_cutoff = 0.0, 0
+            LOGGER.info(f"\t...offset field {scalar_field.shape} in "
+                        f"{time.time()-_t0:.1f} s")
         else:
             # CDT path: try fused kernel with SDF input, fall back to 3-stage
             _t0 = time.time()
@@ -575,7 +600,7 @@ class VoxelModel:
                     LOGGER.info(f"\tCython int8 spatial convolution "
                                 f"(cutoff={lowpass_cutoff})...")
                     kern = compute_butterworth_kernel(
-                        order=4, cutoff=lowpass_cutoff, radius=3)
+                        order=lowpass_order, cutoff=lowpass_cutoff, radius=3)
                     scalar_field = _cython_conv(
                         np.ascontiguousarray(scalar_field), kern['int8'])
                     if mc_stride > 1:
@@ -612,9 +637,7 @@ class VoxelModel:
         # --- Marching cubes (when fused path didn't produce mesh) ---
         if not _fused_mesh_done:
             vsv = self.grid.voxel_size_vector * mc_stride
-            # Every branch above drops the border at stride 1, keeps it above
-            ox, oy, oz = self._sample_origin(
-                mc_stride, pad=0 if mc_stride == 1 else 1)
+            ox, oy, oz = shift + self._sample_origin(mc_stride, pad=border)
             if stats is not None:
                 stats.update(field_stats(
                     self._unpack_volume(), scalar_field, mc_stride))
@@ -868,20 +891,21 @@ class VoxelModel:
             if self.voxel_data is None:
                 self.render_volume()
             # Fully fused STL: packed bits -> STL file (no intermediates)
-            # Only for fast_smooth-compatible requests (iso=0.0)
             from voxelcad._kernels import fused_stl_export as _fused_stl
             from voxelcad._kernels import compute_sdf_cdt as _cdt_stl
             use_fused_packed = (
                 _fused_stl is not None
                 and method in ('auto', 'fast_smooth')
-                and isovalue == 0.0
             )
             use_fused_cdt = (
                 _fused_stl is not None
                 and _cdt_stl is not None
                 and method == 'cdt'
             )
-            if (use_fused_packed or use_fused_cdt) and not only_largest:
+            # What needs the mesh itself goes through render_surface_mesh
+            streams = (isovalue == 0.0 and target_reduction == 0.0
+                       and not only_largest)
+            if (use_fused_packed or use_fused_cdt) and streams:
                 _t0 = time.time()
                 from voxelcad.utils.spectral import compute_butterworth_kernel
                 rx, ry, rz = self.grid.res_vector

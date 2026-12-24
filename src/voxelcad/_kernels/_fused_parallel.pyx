@@ -1365,7 +1365,7 @@ def convolve_sdf_spatial(
     """Apply int8 spatial convolution to int8 SDF volume.
 
     Replaces the FFT Butterworth pipeline for narrow kernels (radius <= 3).
-    int8 x int8 -> int16 accumulation, clipped back to int8. The zero-crossing
+    int8 x int8 -> int32 accumulation, clipped back to int8. The zero-crossing
     is scale-invariant: multiplying the kernel by 256 doesn't move where the
     output crosses zero.
 
@@ -1396,7 +1396,7 @@ def convolve_sdf_spatial(
 
     cdef int i, j, k, di, dj, dk
     cdef int si, sj, sk
-    cdef short acc
+    cdef int acc            # the weights of a sharp kernel add up to over 800
     cdef int val
 
     if n_threads <= 0:
@@ -2638,7 +2638,8 @@ cdef inline signed char _conv_at_sdf(
     pi, pj, out_z index the SDF itself (its 1-voxel border included); sdf_p is
     that SDF padded by kr, so the kernel window starts at (pi, pj, out_z).
     """
-    cdef short acc = 0
+    # Not a short: the weights of a sharp kernel add up to over 800
+    cdef int acc = 0
     cdef int di, dj, dk, sdf_xi, sdf_yj
     cdef signed char kern_val
     for di in range(kx):

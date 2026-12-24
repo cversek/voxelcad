@@ -85,13 +85,14 @@ VoxelCAD has two export paths:
 model.export("fast.stl")                       # method='auto'
 model.export("fast.stl", method='fast_smooth')  # explicit
 
-# Precision path: CDT distance field, supports non-zero isovalue
+# CDT distance field; an offset surface always uses it, and needs scipy
 model.export("precise.stl", method='cdt')
-model.export("offset.stl", method='cdt', isovalue=1.0)  # offset surface
+model.export("smaller.stl", isovalue=0.2)      # every surface 0.2 mm further in
+model.export("clearance.stl", isovalue=-0.2)   # and 0.2 mm further out
 ```
 
-Use `method='cdt'` when you need offset surfaces (shell walls, toleranced fits)
-or the highest geometric accuracy. The default `'auto'` is fastest for standard export.
+`isovalue` moves the whole surface by that distance: a clearance for a fit, or the inside of a shell. Outward, sharp
+edges come out round. The default `'auto'` is the faster of the two methods and lies closer to the voxels.
 
 ### A Closed Mesh Under a Size Limit
 
