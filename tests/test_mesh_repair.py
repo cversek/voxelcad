@@ -285,6 +285,41 @@ def test_four_triangles_are_the_least(kernel):
         assert len(_kernels.collapse_edges(points, faces, 1)[1]) == 4
 
 
+@pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+def test_a_point_without_a_place_is_refused(kernel, sphere32, bad):
+    """One of them made every point of the result nan."""
+    mesh = sphere32.render_surface_mesh().copy()
+    mesh.points[5, 1] = bad
+    faces = mesh.faces.reshape(-1, 4)[:, 1:]
+    with pytest.raises(ValueError, match='nan or infinite'):
+        _kernels.collapse_edges(mesh.points, faces, 100)
+
+
+def test_the_place_of_the_part_does_not_count(kernel):
+    """The kernel works in a box around 0.  Without it the squares lose their
+    digits, and out there a ball of 10 mm comes out more than 1 mm off."""
+    ball = Sphere(r=5, voxel_size=0.25).render_surface_mesh()
+    points = ball.points.astype(float)
+    faces = ball.faces.reshape(-1, 4)[:, 1:]
+    near, corners = _kernels.collapse_edges(points, faces, 500)
+    # Powers of two, which a float64 adds and multiplies without a rest
+    far, same = _kernels.collapse_edges(points * 2**-10 + 2**14, faces, 500)
+    assert np.array_equal(corners, same)
+    assert np.abs((far - 2**14) * 2**10 - near).max() < 1e-4
+
+
+def test_flat_faces_keep_well_shaped_triangles(kernel):
+    """There every place costs nothing, and keep_shape decides."""
+    box = Cube(size=[8, 8, 3], voxel_size=0.2).render_surface_mesh()
+    small = mr.decimate(box, 0.9)
+    a, b, c = (small.points[small.faces.reshape(-1, 4)[:, i]].astype(float)
+               for i in (1, 2, 3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    sides = sum(((p - q) ** 2).sum(axis=1) for p, q in ((a, b), (b, c), (c, a)))
+    shape = 2 * np.sqrt(3) * area / sides           # 1 for equal sides
+    assert np.percentile(shape, 1) > 0.03
+
+
 def test_the_kernel_refuses_points_that_are_not_there(kernel):
     with pytest.raises(ValueError, match='not there'):
         _kernels.collapse_edges(np.zeros((3, 3)), [[0, 1, 3], [0, 2, 1]], 1)
