@@ -53,7 +53,7 @@ Then add `from voxelcad.torus import Torus` to `src/voxelcad/__init__.py`.
 
 ## A Kernel
 
-A compiled kernel is [4 to 40 times faster](../user/performance-guide.md#the-compiled-kernel). Take `evaluate_and_pack_sphere` in `_kernels/_fused_parallel.pyx` as the pattern, and [Adding a Kernel](build-system.md#adding-a-kernel) for where to name it. In the class, `_render_cython` calls it, or falls back with a warning:
+A compiled kernel is [many times faster](../user/performance-guide.md#the-compiled-kernel). Take `evaluate_and_pack_sphere` in `_kernels/_fused_parallel.pyx` as the pattern, and [Adding a Kernel](build-system.md#adding-a-kernel) for where to name it. In the class, `_render_cython` calls it, or falls back with a warning:
 
 ```python
     def _render_cython(self, grid, M4inv=None):

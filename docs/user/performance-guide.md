@@ -10,11 +10,11 @@ What a part costs in time and memory, and what to do when it is too much. What t
 |------------|-------------------|---------------|---------------|
 | 0.5 | 22^3 | 1 KB | under 1 ms |
 | 0.1 | 102^3 | 130 KB | 1 ms |
-| 0.05 | 202^3 | 1 MB | 12 ms |
-| 0.02 | 502^3 | 16 MB | 0.4 s |
-| 0.01 (what you get without `voxel_size`) | 1002^3 | 126 MB | 2.5 s |
+| 0.05 | 202^3 | 1 MB | 3 ms |
+| 0.02 | 502^3 | 16 MB | 20 ms |
+| 0.01 (what you get without `voxel_size`) | 1002^3 | 126 MB | 0.1 s |
 
-Measured on a busy machine with 32 CPUs, so read the times as rough. A gyroid takes about as long as a ball.
+Measured on a busy machine with 32 CPUs, so read the times as rough. A gyroid takes about twice as long as a ball.
 
 ```python
 from voxelcad import Sphere
@@ -77,7 +77,7 @@ Both are put off until the result is needed, and then each shape is evaluated on
 <a id="openmp-parallelism"></a>
 ## The Compiled Kernel
 
-VoxelCAD renders and exports with compiled Cython code, which `pip install` builds. Without it rendering goes through NumPy: 4 to 40 times slower, the more the finer the voxels, and with a little over one byte for each voxel in place of a bit. The default export does not work without it. To see whether it is in use:
+VoxelCAD renders and exports with compiled Cython code, which `pip install` builds. Without it rendering goes through NumPy: 3 to 30 times slower for a ball and up to 150 for a gyroid on 32 CPUs, the more the finer the voxels, and with a little over one byte for each voxel in place of a bit. The default export does not work without it. To see whether it is in use:
 
 ```python
 import voxelcad

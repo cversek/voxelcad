@@ -59,6 +59,17 @@ Here is such a part, printed on a Formlabs Form 3 in Flexible 80A resin. It is l
 
 <img src="images/gyroid_cylinder_3d_print_form3_flexible80A.jpg" alt="3d printed gyroid cylinder" width="512"/>
 
+## Performance
+
+Compiled code evaluates a shape and packs its voxels in one pass, on all cores.
+
+| Operation | NumPy | Compiled, parallel | Speedup |
+|-----------|-------|--------------------|---------|
+| Resample, nearest neighbor | 160 ms | 4.2 ms | 38x |
+| CSG boolean, same grid | 8.7 ms | 3.1 ms | 2.8x |
+
+Measured on an Apple M3 Max (12 performance cores, 36 GB RAM) in February 2026, with a development version before 0.1.0 (commit `eb5005a`), on the parts of the ice cream notebook. What larger parts take is in the [Performance Guide](docs/user/performance-guide.md); `make benchmark` measures your machine.
+
 ## Installation
 
 ```bash

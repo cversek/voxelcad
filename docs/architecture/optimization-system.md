@@ -28,7 +28,7 @@ a | b
 
 Two parts are on the same grid when they have the same number of voxels and their limits agree within a thousandth of a voxel, wherever the parts are (`VoxelGrid.same_grid`).
 
-What takes the time is evaluating the shapes. At 502 voxels a side, combining takes a few ms and rendering a ball or a gyroid 0.1 to 0.4 s.
+What takes the time is evaluating the shapes. At 502 voxels a side, combining takes a few ms and rendering a ball or a gyroid 20 to 40 ms on 32 CPUs, 0.1 to 0.3 s on one.
 
 <a id="transform-composition"></a>
 ## Transforms
