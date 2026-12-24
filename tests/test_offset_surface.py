@@ -215,11 +215,29 @@ def test_an_exported_offset_is_the_offset(tmp_path, method):
     assert radii(mesh).mean() == pytest.approx(2, abs=0.3 * VS)
 
 
-def test_fast_smooth_with_an_offset_says_what_it_does():
-    with pytest.warns(UserWarning, match='Falling back to CDT'):
-        mesh = Sphere(r=3, voxel_size=VS).render_surface_mesh(
-            isovalue=1.0, method='fast_smooth')
+def test_fast_smooth_with_an_offset_is_the_default():
+    ball = Sphere(r=3, voxel_size=VS)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        mesh = ball.render_surface_mesh(isovalue=1.0, method='fast_smooth')
+    assert ball.render_surface_mesh(isovalue=1.0) is mesh
     assert radii(mesh).mean() == pytest.approx(2, abs=0.15 * VS)
+
+
+@pytest.mark.parametrize('options', [{}, {'target_reduction': 0.5}], ids=str)
+def test_the_part_before_the_offset_is_checked_again_on_a_cached_mesh(options):
+    walls = GyroidCube(5, thresh1=-0.1, thresh2=0.1, voxel_size=0.05)
+    for _ in range(2):
+        with pytest.warns(ThinWallWarning):
+            walls.render_surface_mesh(isovalue=-0.05, mc_stride=2, **options)
+
+
+def test_the_room_of_an_outward_offset_counts_as_memory():
+    ball = Sphere(r=1, voxel_size=0.05)
+    with pytest.raises(MemoryError, match='voxel_size'):
+        ball.render_surface_mesh(isovalue=-100)
+    # Inward it takes none
+    assert ball.render_surface_mesh(isovalue=100).n_cells == 0
 
 
 def test_without_scipy_the_error_names_what_to_install(monkeypatch):

@@ -481,9 +481,9 @@ def warn_if_closed(stats, grid, stride, filter_first=False):
         what.append(f"The mesh samples every {stride} voxels (mc_stride="
                     f"{stride}), and {needs} to stay open. Use mc_stride=1.")
         if not filter_first:
-            what.append(f"The default, without method='cdt' and "
-                        f"filter_first=False, is enough, and makes a smaller "
-                        f"file, for slots of {stride + 1} voxels or more and "
+            what.append(f"The default, without method='cdt', "
+                        f"filter_first=False or lowpass_cutoff=0, is enough, "
+                        f"and makes a smaller file, for slots of {stride + 1} voxels or more and "
                         f"round holes of {2 * stride} or more.")
     else:
         what.append(f"A slot needs about 2 voxels to stay open, a round hole "

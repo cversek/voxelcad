@@ -1,0 +1,167 @@
+"""Features that are right alone, used together."""
+import numpy as np
+import pytest
+
+from voxelcad import Cube, Cylinder, Sphere, GyroidCube, VoxelModel
+from voxelcad.mesh_repair import closure_report
+from voxelcad.mfg import plaster_flow_check, pore_stats
+from voxelcad.voxel_grid import VoxelGrid
+
+
+def volume(part):
+    part.render_volume()
+    size = part.grid.compute_size_vector() / part.grid.res_vector
+    return part._unpack_volume().sum() * np.prod(size)
+
+
+def halved(part):
+    """The part with the lower half of its voxels in x taken out by hand."""
+    part.render_volume()
+    V = part._unpack_volume().copy()
+    V[:V.shape[0] // 2] = False
+    part.voxel_data = np.packbits(V.ravel(order='F'))
+    return part
+
+
+# --- voxels put in by hand --------------------------------------------------
+
+@pytest.mark.parametrize('use_cython', [True, False])
+@pytest.mark.parametrize('ball', [
+    lambda: Sphere(2, voxel_size=0.2),
+    lambda: Sphere(2, voxel_size=0.2).translate([1, 0, 0]),
+    lambda: Sphere(2, voxel_size=0.2) - Cube(9, voxel_size=0.2).translate([0, 0, 1]),
+], ids=['shape', 'moved', 'boolean'])
+def test_voxels_put_in_by_hand_are_the_part_everywhere(ball, use_cython,
+                                                       monkeypatch):
+    monkeypatch.setattr('voxelcad.environment.use_cython', use_cython)
+    part = halved(ball())
+    apart = Cube(1, voxel_size=0.2).translate([7, 7, 7])
+    left = volume(part)
+    assert left < 0.6 * volume(ball())
+    assert volume(part.translate([0.4, 0, 0])) == pytest.approx(left, rel=1e-6)
+    assert volume(part.rotate_z(180)) == pytest.approx(left, rel=0.02)
+    assert volume(part.translate([1, 0, 0]).rotate_x(90)) == pytest.approx(
+        left, rel=0.02)
+    assert volume(part - apart) == pytest.approx(left, rel=0.02)
+    assert volume(part | apart) == pytest.approx(left + 1, rel=0.03)
+
+
+def test_voxels_put_in_by_hand_are_data_when_scaled_up():
+    part = halved(Sphere(2, voxel_size=0.2))
+    with pytest.warns(UserWarning, match='holds voxels'):
+        part.scale(3)
+
+
+def test_voxels_put_in_by_hand_outside_the_shape_count():
+    ball = Sphere(2, voxel_size=0.2)
+    ball.render_volume()
+    ball.voxel_data = np.full_like(ball.voxel_data, 255)
+    whole = np.prod(ball.grid.compute_size_vector())
+    assert volume(ball.translate([5, 0, 0])) == pytest.approx(whole, rel=1e-3)
+    assert volume(~ball) == 0
+
+
+# --- the mesh of cubes ------------------------------------------------------
+
+def test_the_volume_mesh_lies_where_the_surface_does():
+    box = Cube(2, voxel_size=0.2).translate([10, 20, 30])
+    assert box.render_volume_mesh().bounds == pytest.approx(
+        (10, 12, 20, 22, 30, 32), abs=1e-3)
+
+
+def test_the_volume_mesh_follows_new_voxels():
+    ball = Sphere(2, voxel_size=0.2)
+    full = ball.render_volume_mesh()
+    assert ball.render_volume_mesh() is full
+    assert halved(ball).render_volume_mesh().n_cells < 0.6 * full.n_cells
+
+
+# --- files ------------------------------------------------------------------
+
+@pytest.mark.parametrize('options', [
+    {}, {'method': 'cdt'}, {'target_reduction': 0.5}, {'isovalue': 0.2},
+    {'only_largest_component': True}, {'exact': True}], ids=str)
+def test_compute_normals_holds_for_every_way_to_an_stl_file(tmp_path, options):
+    box = Cube(4, voxel_size=0.2)
+    for asked in (False, True):
+        box.export(tmp_path / 'box.stl', compute_normals=asked, **options)
+        normals = np.frombuffer(
+            (tmp_path / 'box.stl').read_bytes()[84:], dtype=np.dtype(
+                [('n', '<f4', 3), ('rest', 'V38')]))['n']
+        assert normals.any() == asked
+
+
+def test_an_empty_part_has_no_gaps_without_the_kernel(tmp_path, monkeypatch):
+    import voxelcad._kernels as kernels
+    for name in ('compute_sdf_cdt', 'fused_mesh_export', 'fused_stl_export',
+                 'convolve_sdf_spatial', 'sweep_mc_mesh'):
+        monkeypatch.setattr(kernels, name, None)
+    box = Cube(2, voxel_size=0.2)
+    with pytest.warns(UserWarning) as seen:
+        (box & box.translate([9, 0, 0])).export(tmp_path / 'x.stl', method='cdt')
+    assert [str(w.message)[:17] for w in seen] == ['The part is empty']
+
+
+@pytest.mark.parametrize('ending', ['stl', '3mf'])
+def test_a_mesh_given_to_a_model_is_written_to_either_format(tmp_path, ending):
+    mesh = Sphere(3, voxel_size=0.2).render_surface_mesh()
+    for part in (VoxelModel(), Cube(1, voxel_size=0.2)):
+        part.pv_surf = mesh
+        part.export(tmp_path / f'given.{ending}')
+        back = VoxelModel.from_mesh(tmp_path / f'given.{ending}', voxel_size=0.2)
+        assert volume(back) == pytest.approx(mesh.volume, rel=0.01)
+        assert mesh.bounds == pytest.approx(part.pv_surf.bounds)
+
+
+def test_a_part_rendered_by_numpy_is_reduced_without_opening(monkeypatch):
+    """use_cython is for the voxels: the mesh is made by the kernel."""
+    monkeypatch.setattr('voxelcad.environment.use_cython', False)
+    walls = GyroidCube(5, lattice_param=0.6, thresh1=-0.25, thresh2=0.25,
+                       voxel_size=0.1)
+    small = walls.render_surface_mesh(mc_stride=2, target_reduction=0.85)
+    assert closure_report(small)['watertight']
+
+
+# --- voxels with three different sides ---------------------------------------
+
+@pytest.mark.parametrize('size', [
+    (0.1, 0.2, 0.05), (0.05, 0.2, 0.4), (0.4, 0.05, 0.05)], ids=str)
+def test_faces_lie_between_voxels_whatever_their_sides(size):
+    """The room around a part was one voxel in x, on every axis."""
+    box = Cube(4, voxel_size=size)
+    assert volume(box) == pytest.approx(64, rel=1e-6)
+    assert box.render_surface_mesh().bounds == pytest.approx(
+        (0, 4, 0, 4, 0, 4), abs=0.2 * max(size))
+
+
+# --- the envelope of the checks ---------------------------------------------
+
+def _lattice():
+    return GyroidCube(8, lattice_param=0.5, thresh1=-0.4, thresh2=0.4,
+                      center=True, voxel_size=0.2)
+
+
+@pytest.mark.parametrize('envelope', [
+    lambda: Cube(8, voxel_size=0.8, center=True),
+    lambda: Cube(8, voxel_size=0.2, center=True) & Cube(
+        30, voxel_size=0.2, center=True),
+    lambda: Cube(4, voxel_size=0.7, center=True).scale(2),
+], ids=['coarse', 'boolean', 'scaled'])
+def test_an_envelope_counts_as_its_shape_not_its_grid(envelope):
+    """Refused as larger than the solid, for the empty room around it."""
+    same = Cube(8, voxel_size=0.2, center=True)
+    for check in (pore_stats, lambda s, e: plaster_flow_check(s, e, None, 1.0)):
+        assert check(_lattice(), envelope()) == check(_lattice(), same)
+
+
+@pytest.mark.parametrize('part', [
+    lambda size: Sphere(3, voxel_size=size).translate([0.3, 0, 0]),
+    lambda size: Sphere(3, voxel_size=size) - Cylinder(
+        9, r=1, center=True, voxel_size=size)], ids=['moved', 'boolean'])
+def test_a_part_on_a_finer_grid_is_evaluated_there(part):
+    fine = VoxelGrid((-4, 4), (-4, 4), (-4, 4), 0.1)
+    coarse = part(0.6)
+    before = coarse.render_on_grid(fine)
+    assert np.array_equal(before, part(0.1).render_on_grid(fine))
+    coarse.render_volume()          # nor does it matter what was rendered
+    assert np.array_equal(before, coarse.render_on_grid(fine))
