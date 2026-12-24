@@ -331,6 +331,46 @@ def test_a_folded_patch_is_filled_anew(sides, filled):
         assert (up[:, 2] > 0).all() and len(flat) == 2
 
 
+def two_folded_patches():
+    """The patch above twice, on planes that meet in the line through points 1
+    and 3, each on a pyramid of its own.  Both are mended by an edge there."""
+    turn = np.radians(30)
+    y, z = np.array([0, np.cos(turn), np.sin(turn)]), np.array(
+        [0, -np.sin(turn), np.cos(turn)])
+    points = np.array([[0, 0, 4], [2, 1, 4], [0, 2, 4], [1, 1, 4], [1, 1, 2],
+                       [0, 1, 4] - y, [0, 1, 4] + y, [1, 1, 4] - 2*z])
+    first = np.array([[0, 1, 2], [0, 2, 3], [1, 0, 4], [2, 1, 4], [3, 2, 4],
+                      [0, 3, 4]])
+    faces = np.vstack([first, np.array([5, 1, 6, 3, 7])[first]])
+    part = box(8, 8, 8) | box(8, 8, 8).translate([0, -1, -4]).rotate_x(
+        30).translate([0, 1, 4])
+    surfaces, (top, other) = surfaces_at(part, [1, -1, 4], [0, 1, 4] + 2*y)
+    net = exact_mesh._Net(surfaces, points, faces)
+    net.surface = np.full(12, -1)
+    net.surface[[0, 1]], net.surface[[6, 7]] = top, other
+    net.place, net.back = points.copy(), np.zeros(8, dtype=bool)
+    net._farther = lambda new, old: False   # half of each is in the other box
+    return net
+
+
+def test_two_patches_draw_no_edge_twice():
+    """Four triangles met there.  Found by RT, on ribs that cross."""
+    net = two_folded_patches()
+    left = net._refill(np.array([1, 7]))
+    ends = np.sort(net.faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    assert ends.tolist().count([1, 3]) == 2 and len(left) == 1
+    assert (np.unique(ends, axis=0, return_counts=True)[1] == 2).all()
+    assert len(net._shared_edges()) == 0
+
+
+def test_an_edge_that_two_patches_share_is_seen():
+    net = two_folded_patches()
+    net.faces[[0, 1, 6, 7]] = [[0, 1, 3], [1, 2, 3], [5, 1, 3], [1, 6, 3]]
+    assert len(net._shared_edges()) == 0            # as the voxels had it
+    net.joined = np.isin(np.arange(12), [6, 7])
+    assert net._shared_edges().tolist() == [1, 3]
+
+
 def test_ears():
     square = np.array([[0, 0], [1, 0], [2, 0], [2, 2], [0, 2.]])
     notch = np.array([[0, 0], [3, 0], [3, 3], [2, 1], [0, 3.]])

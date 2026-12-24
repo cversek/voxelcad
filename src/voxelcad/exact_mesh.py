@@ -780,6 +780,7 @@ class _Net:
                                 np.arange(len(self.base) + 1))
         order //= 3
         faces, used, seen, new = self.faces.tolist(), set(), set(), []
+        drawn = set()           # edges of the patches filled so far
 
         def around(points):
             return {int(t) for p in points for t in order[first[p]:first[p + 1]]}
@@ -810,11 +811,15 @@ class _Net:
                 taken = {(at[p], at[q]) for t in around(rim) - region
                          for p in faces[t] for q in faces[t]
                          if p in at and q in at}
+                taken |= {(at[p], at[q]) for p, q in drawn
+                          if p in at and q in at}
                 filled = _ears(self.place[rim] @ across.T, taken)
                 if filled is not None and not self._farther(
                         np.array(rim)[np.array(filled)],
                         self.faces[list(region)]):
                     used |= region
+                    drawn |= {(rim[i], rim[j]) for tri in filled
+                              for i in tri for j in tri if i != j}
                     new.append(([[rim[i] for i in tri] for tri in filled], k,
                                 self.was[list(region)].sum(axis=0),
                                 self.origin[b]))
@@ -970,6 +975,22 @@ class _Net:
             step += 1
         return order[np.concatenate(found)] if found else at
 
+    def _shared_edges(self):
+        """Points of joined triangles whose edges another one runs along in
+        the same direction: more than two triangles meet there."""
+        n = len(self.base)
+        some = np.zeros(n, dtype=bool)
+        some[self.faces[self.joined]] = True
+        near = some[self.faces].sum(axis=1) > 1
+        faces, joined = self.faces[near], self.joined[near]
+        runs = np.concatenate([faces[:, k] * n + faces[:, (k + 1) % 3]
+                               for k in range(3)])
+        _, which, count = np.unique(runs, return_inverse=True,
+                                    return_counts=True)
+        t = np.flatnonzero(count[which] > 1)
+        t = t[joined[t % max(len(faces), 1)]]
+        return np.unique(runs[t][:, None] // [n, 1] % n)
+
     def crossed(self, changed=None):
         """Triangles that pass through another one."""
         points = self.place.astype(np.float32).astype(float)
@@ -1047,7 +1068,8 @@ def _moved(points, faces, tree, spacing):
             bad = net.take(cut, inside)[bad]
         else:
             bad = np.empty(0, dtype=np.int64)
-        stuck = net.give_back(bad)
+        stuck = np.vstack([net.give_back(bad),
+                           net.base[net._shared_edges()]])
         if len(stuck) == 0:
             break
         # Joined triangles got in the way there: once more, and none are joined
