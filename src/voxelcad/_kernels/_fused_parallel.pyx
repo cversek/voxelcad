@@ -644,9 +644,9 @@ def evaluate_and_pack_wiggly_gyroid(
                     zp = M4inv[2,0]*x + M4inv[2,1]*y + M4inv[2,2]*z + M4inv[2,3]
                     if fabs(xp - cx) > half_sx or fabs(yp - cy) > half_sy or fabs(zp - cz) > half_sz:
                         continue
-                    Xa = xp * ax
-                    Ya = yp * ay
-                    Za = zp * az
+                    Xa = xp * ax + phi_x
+                    Ya = yp * ay + phi_y
+                    Za = zp * az + phi_z
                     cosX = cos(Xa); sinX = sin(Xa)
                     cosY = cos(Ya); sinY = sin(Ya)
                     cosZ = cos(Za); sinZ = sin(Za)
@@ -687,7 +687,7 @@ def evaluate_and_pack_wiggly_gyroid(
         ya_v = np.empty(ry, dtype=np.float64)
 
         for i in range(rx):
-            Xa = xcc[i] * ax
+            Xa = xcc[i] * ax + phi_x
             xa_v[i] = Xa
             cos_x[i] = cos(Xa)
             sin_x[i] = sin(Xa)
@@ -695,7 +695,7 @@ def evaluate_and_pack_wiggly_gyroid(
             cos_bx[i] = cos(bX)
             sin_bx[i] = sin(bX)
         for j in range(ry):
-            Ya = ycc[j] * ay
+            Ya = ycc[j] * ay + phi_y
             ya_v[j] = Ya
             cos_y[j] = cos(Ya)
             sin_y[j] = sin(Ya)
@@ -706,7 +706,7 @@ def evaluate_and_pack_wiggly_gyroid(
         for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
             if fabs(zcc[k] - cz) > half_sz:
                 continue
-            Za = zcc[k] * az
+            Za = zcc[k] * az + phi_z
             cosZ = cos(Za)
             sinZ = sin(Za)
             bZ = w_freq * Za
@@ -812,9 +812,9 @@ def evaluate_and_pack_hyperwiggly_gyroid(
                     zp = M4inv[2,0]*x + M4inv[2,1]*y + M4inv[2,2]*z + M4inv[2,3]
                     if fabs(xp - cx) > half_sx or fabs(yp - cy) > half_sy or fabs(zp - cz) > half_sz:
                         continue
-                    Xa = xp * ax
-                    Ya = yp * ay
-                    Za = zp * az
+                    Xa = xp * ax + phi_x
+                    Ya = yp * ay + phi_y
+                    Za = zp * az + phi_z
                     cosX = cos(Xa); sinX = sin(Xa)
                     cosY = cos(Ya); sinY = sin(Ya)
                     cosZ = cos(Za); sinZ = sin(Za)
@@ -865,7 +865,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
         hw_ya_v = np.empty(ry, dtype=np.float64)
 
         for i in range(rx):
-            Xa = xcc[i] * ax
+            Xa = xcc[i] * ax + phi_x
             hw_xa_v[i] = Xa
             hw_cos_x[i] = cos(Xa)
             hw_sin_x[i] = sin(Xa)
@@ -875,7 +875,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
             hw_cos_3bx[i] = cos(3.0 * bX)
             hw_sin_3bx[i] = sin(3.0 * bX)
         for j in range(ry):
-            Ya = ycc[j] * ay
+            Ya = ycc[j] * ay + phi_y
             hw_ya_v[j] = Ya
             hw_cos_y[j] = cos(Ya)
             hw_sin_y[j] = sin(Ya)
@@ -888,7 +888,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
         for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
             if fabs(zcc[k] - cz) > half_sz:
                 continue
-            Za = zcc[k] * az
+            Za = zcc[k] * az + phi_z
             cosZ = cos(Za)
             sinZ = sin(Za)
             bZ = w_freq * Za

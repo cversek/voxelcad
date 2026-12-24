@@ -34,6 +34,7 @@ What the voxels are:
 - `~part` is empty for a `Cube`. It counted the voxel of room around the part as part of its box, and `~Cube(5)` was a crust of 32.5 mm^3. An array has no other box than its grid, and `~` of one is unchanged.
 - A part whose size is not a whole number of voxels keeps its size. It came out up to one voxel too large on the far side of each axis. Its voxels are slightly smaller than the requested `voxel_size`, and meshes are drawn with that real size.
 - A part of a whole number of voxels no longer gets one more on each axis. It did at 0.35, 0.7 and 0.9 mm nearly always, since the voxel size is kept in single precision: a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
+- `phi` moves the pattern of `WigglyGyroidCube` and `HyperWigglyGyroidCube`, as it does for `GyroidCube`. It had no effect there. With the default of 0 the parts stay the same.
 
 ### Your code may break
 

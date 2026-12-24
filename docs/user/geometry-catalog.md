@@ -131,7 +131,7 @@ dense = GyroidCube(10, lattice_param=2.0, voxel_size=0.05)
 WigglyGyroidCube(size, w_freq=5, w_expon=3, w_amp=0.5, **kwargs)
 ```
 
-A gyroid whose wall is pushed out in waves to both sides. `thresh1` and `thresh2` must both be given. Takes the parameters of `GyroidCube`, except that `phi` has no effect, and:
+A gyroid whose wall is pushed out in waves to both sides. `thresh1` and `thresh2` must both be given. Takes the parameters of `GyroidCube`, and:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|

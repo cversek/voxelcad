@@ -169,9 +169,9 @@ class WigglyGyroidCube(GyroidCube):
                 Zp = M4inv[2,0]*X_2d + M4inv[2,1]*Y_2d + M4inv[2,2]*Z_2d + M4inv[2,3]
             else:
                 Xp, Yp, Zp = X_2d, Y_2d, z_val
-            Xa = Xp * a[0]
-            Ya = Yp * a[1]
-            Za = Zp * a[2]
+            Xa = Xp * a[0] + self.phi[0]
+            Ya = Yp * a[1] + self.phi[1]
+            Za = Zp * a[2] + self.phi[2]
             cosX = cos(Xa);cosY = cos(Ya);cosZ = cos(Za)
             sinX = sin(Xa);sinY = sin(Ya);sinZ = sin(Za)
             bX = b*Xa; bY = b*Ya; bZ = b*Za
@@ -261,9 +261,9 @@ class HyperWigglyGyroidCube(GyroidCube):
                 Zp = M4inv[2,0]*X_2d + M4inv[2,1]*Y_2d + M4inv[2,2]*Z_2d + M4inv[2,3]
             else:
                 Xp, Yp, Zp = X_2d, Y_2d, z_val
-            Xa = Xp * a[0]
-            Ya = Yp * a[1]
-            Za = Zp * a[2]
+            Xa = Xp * a[0] + self.phi[0]
+            Ya = Yp * a[1] + self.phi[1]
+            Za = Zp * a[2] + self.phi[2]
             cosX = cos(Xa);cosY = cos(Ya);cosZ = cos(Za)
             sinX = sin(Xa);sinY = sin(Ya);sinZ = sin(Za)
             bX = b*Xa; bY = b*Ya; bZ = b*Za
