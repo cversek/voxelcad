@@ -51,7 +51,7 @@ Both hold the same triangles and take the same options. In a 3MF file all pieces
 
 An option that does not exist is refused, and so is a value that makes no sense.
 
-`render_surface_mesh()` returns the same surface as a PyVista mesh and takes the same options, except `compute_normals`. **Its default is `mc_stride=1`**, that of `export()` is 2, and `plot(mode="surf")` takes 2. Pass `mc_stride` to both when you compare them.
+`render_surface_mesh()` returns the same surface as a PyVista mesh and takes the same options, except `compute_normals`. **Its default is `mc_stride=1`**, that of `export()` is 2, and `plot(mode="surf")` takes 2. Pass `mc_stride` to both when you compare them. `plot(mode="surf")` takes all these options as well: `plot(mode="surf", exact=True)`.
 
 ## Thin Walls and Narrow Gaps
 

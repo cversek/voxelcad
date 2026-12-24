@@ -124,6 +124,38 @@ def test_the_error_names_the_call_that_was_made(tmp_path, ending):
                                          mc_stride=1)
 
 
+@pytest.fixture
+def shown(monkeypatch):
+    """The meshes that would come up in a window, and how."""
+    meshes = []
+    monkeypatch.setattr(pv.Plotter, 'add_mesh',
+                        lambda self, mesh, **how: meshes.append((mesh, how)))
+    monkeypatch.setattr(pv.Plotter, 'show', lambda self, **how: None)
+    return meshes
+
+
+def test_plot_shows_the_surface_that_export_writes(shown, tmp_path):
+    part = Cube(4, voxel_size=0.3) - Cylinder(9, r=1, voxel_size=0.3)
+    options = dict(exact=True, mc_stride=1, lowpass_cutoff=0.3)
+    part.plot(mode="surf", show_edges=True, **options)
+    part.export(tmp_path / 'part.stl', **options)
+    (mesh, how), = shown
+    assert mesh.volume == pytest.approx(pv.read(tmp_path / 'part.stl').volume)
+    assert mesh.bounds[1] == pytest.approx(4, abs=1e-4)
+    assert how['show_edges'] and not set(options) & set(how)
+
+
+def test_plot_names_an_option_that_it_does_not_have():
+    ball = Sphere(1, voxel_size=0.2)
+    for mode in 'surf', 'volume':
+        with pytest.raises(TypeError, match=r"^plot\(\) has no option 'nope'"):
+            ball.plot(mode=mode, nope=1, off_screen=True)
+    with pytest.raises(TypeError, match='mode="surf".*\'exact\''):
+        ball.plot(exact=True, off_screen=True)
+    with pytest.raises(ValueError, match="mode.*'surface'"):
+        ball.plot(mode='surface', off_screen=True)
+
+
 def test_a_difference_keeps_its_volume_through_an_array():
     part = Cube(6, voxel_size=0.2, center=True) - Cylinder(
         h=10, r=1, center=True, voxel_size=0.2)

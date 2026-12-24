@@ -82,6 +82,7 @@ Other:
 
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use, why not, what a build lacks, and the command that builds it for the way this copy was installed.
 - Docs: pages of their own for [exporting](docs/user/exporting.md), [finishing a mesh](docs/user/finishing.md) and [importing](docs/user/importing.md); how long the cells of a gyroid are and how thick its walls; a recipe for text; `Cube([x, y, z])`.
+- `plot(mode="surf")` takes the options of `render_surface_mesh()`, such as `exact=True`. An unknown option, or another `mode`, is refused with a message that names `plot()`.
 
 ### Faster and smaller
 

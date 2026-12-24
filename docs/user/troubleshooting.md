@@ -83,7 +83,7 @@ Sphere(r=5, voxel_size=0.5).export("rough.stl")
 Sphere(r=5, voxel_size=0.05).export("smooth.stl")
 ```
 
-`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
+`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes, if you give both the same options. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
 
 ### Boolean result looks wrong
 

@@ -290,6 +290,21 @@ def _check_options(isovalue, lowpass_cutoff, lowpass_order, target_reduction,
                          f"{mc_stride}")
 
 
+def _show(mesh, args, kwargs):
+    """mesh.plot(), with an error for unknown options that names our plot()."""
+    try:
+        mesh.plot(*args, **kwargs)
+    except TypeError as exc:
+        # PyVista has no list of its options, but it says which it doesn't know
+        unknown = [name for name in kwargs if f'"{name}"' in str(exc)]
+        if not unknown:
+            raise
+        raise TypeError(
+            f"plot() has no option {', '.join(map(repr, unknown))}. It takes "
+            f"those of PyVista's plot(), and with mode=\"surf\" those of "
+            f"render_surface_mesh()") from None
+
+
 def _reduced(mesh, target_reduction):
     """decimate(), and a warning when that cost the shape or fell short."""
     small = decimate(mesh, target_reduction)
@@ -1286,27 +1301,31 @@ class VoxelModel:
 
         Args:
             mode: "volume" shows the voxels, "surf" the smoothed surface.
-            target_reduction, mc_stride: As for render_surface_mesh(), with
-                "surf" only; mc_stride is 2 if not given.
-            *args, **kwargs: Passed to PyVista plot().
+            *args, **kwargs: The options of render_surface_mesh(), with "surf"
+                only, but mc_stride is 2 if not given, as in export(). All
+                others are passed to PyVista's plot().
         """
+        if mode not in ("volume", "surf"):
+            raise ValueError(f'mode is "volume" or "surf", got {mode!r}')
+        known = inspect.signature(self.render_surface_mesh).parameters
+        options = {name: kwargs.pop(name) for name in known if name in kwargs}
+        if options and mode != "surf":
+            raise TypeError(f'Only plot(mode="surf") takes '
+                            f"{', '.join(map(repr, options))}")
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> plot(mode={mode!r})")
         kwargs['color'] = kwargs.get('color', 'white')
         if mode == "surf":
-            target_reduction = kwargs.pop('target_reduction', 0.0)
-            mc_stride = kwargs.pop('mc_stride', 2)
-            surf = self.render_surface_mesh(
-                target_reduction=target_reduction, mc_stride=mc_stride)
+            surf = self.render_surface_mesh(**{'mc_stride': 2, **options})
             LOGGER.info(f"\tplotting surface ({surf.n_cells} tris)...")
             _t0 = time.time()
-            surf.plot(*args, **kwargs)
+            _show(surf, args, kwargs)
             LOGGER.info(f"\t...plot completed in {time.time()-_t0:.1f} s")
         else:
             vol_mesh = self.render_volume_mesh()
             LOGGER.info(f"\tplotting volume mesh...")
             _t0 = time.time()
-            vol_mesh.plot(*args, **kwargs)
+            _show(vol_mesh, args, kwargs)
             LOGGER.info(f"\t...plot completed in {time.time()-_t0:.1f} s")
         LOGGER.info(f"END plot, total time: {time.time()-t0:.1f} s")
 
