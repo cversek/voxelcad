@@ -11,15 +11,16 @@ decimation can open a few edges, so use
 `voxelcad.mesh_repair.watertight_to_budget`, which takes the finished mesh.
 
 Where two parts of a surface lie closer than the heights, as in an inner corner,
-a gap or a thin wall, the relief is made lower so that they don't cross.  A few
-triangles still can at an edge sharper than they are long, such as where the
-outside of a lattice cuts its walls.  `closure_report` doesn't see that.
+a gap or a thin wall, the relief is made lower so that they don't cross.  So it
+is at a sharp edge, where the triangles of its two sides would pass through each
+other.
 """
 import warnings
 from typing import NamedTuple
 
 import numpy as np
 
+from voxelcad.mesh_cross import crossings
 from voxelcad.mesh_repair import _welded
 
 #: A facet needs about this many edges across a period to come out
@@ -201,25 +202,42 @@ def _kept_apart(points, normals, move):
 
 
 def _eased(points, faces, normals, move, neighbours):
-    """The moves, made smaller where a triangle would turn over.
+    """The moves, made smaller where a triangle would turn over, or come to pass
+    through another.
 
     That happens on one side of a part, where the normals run together or the
-    relief is steep.  The points around are eased by half as much or less, or
-    those between would stand out as spikes.
+    relief is steep, and at sharp edges.  The points around are eased by half
+    as much or less, or those between would stand out as spikes.
     """
+    if not len(faces) or not move.any():
+        return move
     before = _across(points, faces)
     size = np.linalg.norm(before, axis=1)
-    wide = size > 1e-3 * np.median(size) if len(size) else size > 0
+    wide = size > 1e-3 * np.median(size)
+    cell = 1.5 * np.sqrt(size.mean())
+    crossed = None                      # pairs that cross in the mesh given
+    changed = np.ones(len(faces), dtype=bool)       # since pairs were sought
+    least = 0.02 * np.abs(move)
     move = move.copy()
     for _ in range(MOST_EASING):
-        after = _across(points + move[:, None] * normals, faces)
-        turned = wide & (np.einsum('ij,ij->i', before, after) < 0)
-        if not turned.any():
-            break
+        moved = points + move[:, None] * normals
+        bad = wide & (np.einsum('ij,ij->i', before, _across(moved, faces)) < 0)
+        if not bad.any():
+            pairs = crossings(moved, faces, cell, changed=changed)
+            changed[:] = False
+            if len(pairs) and crossed is None:
+                crossed = crossings(points, faces, cell) @ [len(faces), 1]
+            if len(pairs):
+                pairs = pairs[~np.isin(pairs @ [len(faces), 1], crossed)]
+            if not len(pairs):
+                break
+            bad[pairs] = True
         ease = np.zeros(len(points))
-        ease[faces[turned]] = 1.0
+        ease[faces[bad]] = 1.0
         ease = np.maximum(ease, neighbours.mean(ease))
+        changed |= (ease[faces] > 0).any(axis=1)
         move *= 1.0 - 0.3 * ease
+        move[np.abs(move) < least] = 0.0    # or rounding would decide
     return move
 
 

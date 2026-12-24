@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import voxelcad.mesh_texture as mt
-from voxelcad import Cube, GyroidCube, Sphere
+from voxelcad import Cube, Cylinder, GyroidCube, Sphere
 from voxelcad.mesh_repair import closure_report, watertight_to_budget
 from voxelcad.mesh_texture import Tier, displace_texture
 
@@ -243,18 +243,38 @@ def test_relief_deeper_than_there_is_room_for_does_not_cross(
     assert crossings(np.asarray(done.points, dtype=float), triangles(mesh)) == 0
 
 
-def test_relief_cut_into_thin_walls_hardly_ever_crosses(monkeypatch):
-    """Some crossings stay where the outside of a lattice cuts its walls to a
-    sharp edge, thinner than its triangles are long."""
+@pytest.mark.parametrize('sign', [1, -1])
+@pytest.mark.parametrize('reduction', [0.0, 0.5])
+def test_sides_of_a_sharp_edge_do_not_cross(reduction, sign):
+    """With exact=True the points lie on the edges, in rows of any width."""
+    part = (Cube([2.4, 1.8, 1.4], voxel_size=0.1, center=True)
+            - Cylinder(3, r=0.4, center=True, voxel_size=0.1)
+            ).rotate([1, 1, 0], 25)
+    mesh = part.render_surface_mesh(exact=True, target_reduction=reduction)
+    f, points = triangles(mesh), np.asarray(mesh.points, dtype=float)
+    assert crossings(points, f) == 0
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')     # that much of it was eased
+        done = displace_texture(mesh, Tier(0.6, 0.12, sign=sign))
+    assert crossings(np.asarray(done.points, dtype=float), f) == 0
+    # by easing it at the edges, not all over
+    assert np.linalg.norm(done.points - mesh.points, axis=1).mean() > 0.04
+
+
+def test_relief_cut_into_thin_walls_does_not_cross(monkeypatch):
+    """Nor where the outside of a lattice cuts its walls to a sharp edge,
+    thinner than its triangles are long."""
     part = GyroidCube(5, lattice_param=0.4, thresh1=-0.6, thresh2=0.6,
                       voxel_size=0.1).render_surface_mesh()
     f, tier = triangles(part), Tier(0.4, 0.4, sign=-1)
     kept = displace_texture(part, tier)
     monkeypatch.setattr(mt, '_kept_apart', lambda points, normals, move: move)
+    monkeypatch.setattr(mt, 'crossings',
+                        lambda *a, **k: np.empty((0, 2), dtype=int))
     free = displace_texture(part, tier)
     kept, free = (crossings(np.asarray(m.points, dtype=float), f)
                   for m in (kept, free))
-    assert free > 1000 and kept < 0.03 * free
+    assert free > 1000 and kept == 0
 
 
 def test_rough_points_on_one_side_leave_the_relief_alone(meshes):

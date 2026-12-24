@@ -72,4 +72,4 @@ The patterns are `"cube_corner"`, `"pyramid"` and `"octahedron"`. Several tiers 
 
 - **Period**: 4 triangle edges or more; a warning tells when it is less. A triangle edge is about `mc_stride` voxels long.
 - **Amplitude**: well below half the thickness of a wall and half the width of a gap.
-- **Gaps, thin walls and inner corners**: the relief is made lower there, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it. A few triangles can still cross at very sharp edges, in a mesh that is closed all the same, so `closure_report` can't see them.
+- **Gaps, thin walls, inner corners and sharp edges**: the relief is made lower there, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it.
