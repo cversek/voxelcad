@@ -14,8 +14,9 @@ from voxelcad.voxel_model import VoxelModel
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ['README.md'] + [f'docs/user/{name}.md' for name in (
-    'boolean-operations', 'geometry-catalog', 'performance-guide',
-    'transforms', 'troubleshooting')]
+    'boolean-operations', 'exporting', 'finishing', 'geometry-catalog',
+    'getting-started', 'importing', 'manufacturing-checks',
+    'performance-guide', 'transforms', 'troubleshooting')]
 
 
 def _snippets():
@@ -65,13 +66,57 @@ def test_mold_keeps_the_block_around_the_cavity(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_every_page_of_the_user_guide_is_run():
+    pages = {f'docs/user/{p.name}' for p in (ROOT / 'docs/user').glob('*.md')}
+    assert pages == set(PAGES) - {'README.md'}
+
+
+def _without_code(page):
+    return re.sub(r'^```.*?^```', '', page.read_text(encoding='utf-8'),
+                  flags=re.M | re.S)
+
+
+def _places(page):
+    """What a link into a page can name: its headings, as GitHub writes them,
+    and its <a id="...">."""
+    text = _without_code(page)
+    found = set(re.findall(r'<a id="([^"]+)">', text))
+    for heading in re.findall(r'^#+ (.+)$', text, re.M):
+        name = re.sub(r'[^\w\- ]', '', heading.strip().lower())
+        found.add(name.replace(' ', '-'))
+    return found
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
 def test_links_lead_somewhere():
-    """Pictures and pages; `*.png` in .gitignore swallows new pictures."""
+    """Pictures, pages and places in them; `*.png` in .gitignore swallows new
+    pictures."""
     lost = []
-    for page in [ROOT / 'README.md', *(ROOT / 'docs').rglob('*.md')]:
-        text = re.sub(r'^```.*?^```', '', page.read_text(encoding='utf-8'),
-                      flags=re.M | re.S)
-        for link in re.findall(r'\]\(([^)#\s]+)', text):
-            if '://' not in link and not (page.parent / link).exists():
+    for page in [*ROOT.glob('*.md'), ROOT / 'examples/README.md',
+                 *(ROOT / 'docs').rglob('*.md')]:
+        for link in re.findall(r'\]\(([^)\s]+)\)', _without_code(page)):
+            if '://' in link:
+                continue
+            name, _, place = link.partition('#')
+            target = page.parent / name if name else page
+            if not target.exists() or (
+                    place and place not in _places(target)):
                 lost.append(f'{page.relative_to(ROOT)}: {link}')
     assert not lost
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+@pytest.mark.parametrize('page, places', [
+    ('performance-guide', [
+        'resolution-selection', 'cython-acceleration', 'export-parameters',
+        'memory-packed-storage', 'boolean-operation-speed',
+        'transform-performance', 'large-model-tips', 'openmp-parallelism',
+        'stl-export-pipeline', 'two-export-paths', 'cdt-distance-field']),
+    ('getting-started', [
+        'start-from-an-existing-part', 'export-to-stl', '3mf',
+        'export-methods', 'a-closed-mesh-under-a-size-limit',
+        'surface-texture', 'cdt-distance-field', 'resolution-and-memory']),
+])
+def test_old_links_still_lead_somewhere(page, places):
+    """Headings that moved to another page left their name behind."""
+    assert set(places) <= _places(ROOT / f'docs/user/{page}.md')

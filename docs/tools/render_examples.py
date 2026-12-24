@@ -43,24 +43,25 @@ def render_model(model, output_path, window_size=(800, 600)):
 def render_boolean_operations__basic_usage__0():
     # Source: docs/user/boolean-operations.md
     # Section: Basic Usage (line 17)
-    # Models: hollow, rounded_cube, combined
+    # Models: bowl, rounded_cube, combined
     from voxelcad import Sphere, Cube
 
     s = Sphere(r=4, voxel_size=0.2)
     c = Cube(size=6, voxel_size=0.2, center=True)
 
-    hollow = s - Sphere(r=3.5, voxel_size=0.2)   # hollow sphere
-    rounded_cube = s & c                           # sphere-clipped cube
-    combined = s | c                               # merged shape
+    hollow = s - Sphere(r=3.5, voxel_size=0.2)    # a closed shell
+    bowl = hollow - Cube(size=8, voxel_size=0.2).translate([-4, -4, 0])
+    rounded_cube = s & c
+    combined = s | c
 
-    render_model(hollow, IMAGES_DIR / 'boolean-operations' / 'basic-usage_0_hollow.png')
+    render_model(bowl, IMAGES_DIR / 'boolean-operations' / 'basic-usage_0_bowl.png')
     render_model(rounded_cube, IMAGES_DIR / 'boolean-operations' / 'basic-usage_0_rounded_cube.png')
     render_model(combined, IMAGES_DIR / 'boolean-operations' / 'basic-usage_0_combined.png')
 
 
 def render_boolean_operations__chaining__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Chaining (line 36)
+    # Section: Chaining (line 37)
     # Models: result
     from voxelcad import Sphere, Cube, Cylinder
 
@@ -75,34 +76,28 @@ def render_boolean_operations__chaining__0():
 
 def render_boolean_operations__grid_matching__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Grid Matching (line 54)
+    # Section: Grid Matching (line 55)
     # Models: result
     from voxelcad import Sphere, Cube
 
-    # Fast: same voxel_size, byte-level bitwise ops
-    a = Sphere(r=5, voxel_size=0.1)
-    b = Cube(size=8, voxel_size=0.1, center=True)
-    result = a & b  # direct bitwise_and on packed arrays
-
-    # Slower: different voxel_size, requires resampling
     a = Sphere(r=5, voxel_size=0.1)
     b = Cube(size=8, voxel_size=0.2, center=True)
-    result = a & b  # renders both to common grid first
+    result = a & b      # all at 0.1: 8 times the voxels of 0.2
 
     render_model(result, IMAGES_DIR / 'boolean-operations' / 'grid-matching_0_result.png')
 
 
 def render_boolean_operations__difference_vs_xor__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Difference vs XOR (line 78)
+    # Section: Difference vs XOR (line 73)
     # Models: diff, xor
     from voxelcad import Sphere, Cube
 
     s = Sphere(r=4, voxel_size=0.2)
     c = Cube(size=6, voxel_size=0.2, center=True)
 
-    diff = s - c   # sphere with cube-shaped bite taken out
-    xor = s ^ c    # shell-like shape where they don't overlap
+    diff = s - c   # what of the sphere sticks out of the cube
+    xor = s ^ c    # that, and the corners of the cube
 
     render_model(diff, IMAGES_DIR / 'boolean-operations' / 'difference-vs-xor_0_diff.png')
     render_model(xor, IMAGES_DIR / 'boolean-operations' / 'difference-vs-xor_0_xor.png')
@@ -110,7 +105,7 @@ def render_boolean_operations__difference_vs_xor__0():
 
 def render_boolean_operations__inversion__0():
     # Source: docs/user/boolean-operations.md
-    # Section: Inversion (line 98)
+    # Section: Inversion (line 93)
     # Models: mold
     from voxelcad import Sphere, Cube
 
@@ -123,7 +118,7 @@ def render_boolean_operations__inversion__0():
 
 def render_geometry_catalog__sphere__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: Sphere (line 18)
+    # Section: Sphere (line 29)
     # Models: sphere
     from voxelcad import Sphere
 
@@ -134,18 +129,19 @@ def render_geometry_catalog__sphere__0():
 
 def render_geometry_catalog__cube__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: Cube (line 38)
+    # Section: Cube (line 49)
     # Models: cube
     from voxelcad import Cube
 
     cube = Cube(size=8, voxel_size=0.2, center=True)
+    box = Cube([40, 30, 20], voxel_size=0.2)      # from the origin to (40, 30, 20)
 
     render_model(cube, IMAGES_DIR / 'geometry-catalog' / 'cube_0_cube.png')
 
 
 def render_geometry_catalog__cylinder__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: Cylinder (line 60)
+    # Section: Cylinder (line 71)
     # Models: cylinder, cone
     from voxelcad import Cylinder
 
@@ -158,7 +154,7 @@ def render_geometry_catalog__cylinder__0():
 
 def render_geometry_catalog__gyroidcube__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: GyroidCube (line 95)
+    # Section: GyroidCube (line 117)
     # Models: gyroid, dense
     from voxelcad.gyroid_cube import GyroidCube
 
@@ -171,7 +167,7 @@ def render_geometry_catalog__gyroidcube__0():
 
 def render_geometry_catalog__wigglygyroidcube__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: WigglyGyroidCube (line 120)
+    # Section: WigglyGyroidCube (line 142)
     # Models: wiggly
     from voxelcad.gyroid_cube import WigglyGyroidCube
 
@@ -182,7 +178,7 @@ def render_geometry_catalog__wigglygyroidcube__0():
 
 def render_geometry_catalog__hyperwigglygyroidcube__0():
     # Source: docs/user/geometry-catalog.md
-    # Section: HyperWigglyGyroidCube (line 136)
+    # Section: HyperWigglyGyroidCube (line 158)
     # Models: hyperwiggly
     from voxelcad.gyroid_cube import HyperWigglyGyroidCube
 
@@ -205,7 +201,7 @@ def render_getting_started__your_first_model__0():
 
 def render_getting_started__boolean_operations__0():
     # Source: docs/user/getting-started.md
-    # Section: Boolean Operations (line 31)
+    # Section: Boolean Operations (line 29)
     # Models: union, intersection, difference, xor
     from voxelcad import Sphere, Cube
 
@@ -225,15 +221,16 @@ def render_getting_started__boolean_operations__0():
 
 def render_getting_started__transforms__0():
     # Source: docs/user/getting-started.md
-    # Section: Transforms (line 53)
-    # Models: moved, rotated, scaled
-    s = Sphere(r=3, voxel_size=0.2)
+    # Section: Transforms (line 49)
+    # Models: rotated, scaled
+    from voxelcad import Cube
 
-    moved   = s.translate([0, 0, 5])     # shift along Z
-    rotated = s.rotate_z(45)             # degrees
-    scaled  = s.scale([2, 1, 0.5])       # per-axis scale factors
+    box = Cube(size=[6, 3, 1.5], voxel_size=0.1)
 
-    render_model(moved, IMAGES_DIR / 'getting-started' / 'transforms_0_moved.png')
+    moved   = box.translate([0, 0, 5])     # up by 5 mm
+    rotated = box.rotate_x(45)             # degrees
+    scaled  = box.scale([1, 1, 3])         # three times as high
+
     render_model(rotated, IMAGES_DIR / 'getting-started' / 'transforms_0_rotated.png')
     render_model(scaled, IMAGES_DIR / 'getting-started' / 'transforms_0_scaled.png')
 
@@ -242,14 +239,18 @@ def render_getting_started__export_to_stl__0():
     # Source: docs/user/getting-started.md
     # Section: Export to STL (line 69)
     # Models: model
+    from voxelcad import Sphere, Cube
+
     model = Sphere(r=5, voxel_size=0.1) & Cube(size=8, voxel_size=0.1, center=True)
+
+    model      # smaller, and it states its unit
 
     render_model(model, IMAGES_DIR / 'getting-started' / 'export-to-stl_0_model.png')
 
 
 def render_performance_guide__resolution_selection__0():
     # Source: docs/user/performance-guide.md
-    # Section: Resolution Selection (line 18)
+    # Section: Resolution Selection (line 19)
     # Models: coarse, medium, fine
     from voxelcad import Sphere
 
@@ -264,26 +265,26 @@ def render_performance_guide__resolution_selection__0():
 
 def render_transforms__basic_usage__0():
     # Source: docs/user/transforms.md
-    # Section: Basic Usage (line 17)
-    # Models: moved, rotated, scaled, uniform
-    from voxelcad import Sphere, Cylinder
+    # Section: Basic Usage (line 20)
+    # Models: rotated, scaled
+    from voxelcad import Cube
 
-    s = Sphere(r=3, voxel_size=0.2)
-    moved = s.translate([0, 0, 10])     # shift 10 units along Z
-    rotated = s.rotate_z(45)            # 45 degrees around Z
-    scaled = s.scale([2, 1, 0.5])       # stretch X, squash Z
-    uniform = s.scale(2.0)              # double all axes
+    box = Cube(size=[6, 3, 1.5], voxel_size=0.1)
+    moved = box.translate([0, 0, 10])    # 10 mm up
+    rotated = box.rotate_x(45)           # 45 degrees around X
+    scaled = box.scale([1, 1, 3])        # three times as high
+    uniform = box.scale(2.0)             # twice as large
 
-    render_model(moved, IMAGES_DIR / 'transforms' / 'basic-usage_0_moved.png')
     render_model(rotated, IMAGES_DIR / 'transforms' / 'basic-usage_0_rotated.png')
     render_model(scaled, IMAGES_DIR / 'transforms' / 'basic-usage_0_scaled.png')
-    render_model(uniform, IMAGES_DIR / 'transforms' / 'basic-usage_0_uniform.png')
 
 
 def render_transforms__chaining__0():
     # Source: docs/user/transforms.md
-    # Section: Chaining (line 37)
+    # Section: Chaining (line 38)
     # Models: placed
+    from voxelcad import Cylinder
+
     arm = Cylinder(h=10, r=1, voxel_size=0.2)
 
     # Rotate, then move into position
@@ -292,68 +293,45 @@ def render_transforms__chaining__0():
     render_model(placed, IMAGES_DIR / 'transforms' / 'chaining_0_placed.png')
 
 
-def render_transforms__lazy_evaluation__0():
-    # Source: docs/user/transforms.md
-    # Section: Lazy Evaluation (line 58)
-    # Models: result
-    model = Sphere(r=2, voxel_size=0.1)
-    result = model.translate([1,0,0]).rotate_z(30).scale(1.5).translate([0,5,0])
-    # No computation until:
-    result
-
-    render_model(result, IMAGES_DIR / 'transforms' / 'lazy-evaluation_0_result.png')
-
-
 def render_transforms__transforms_booleans__0():
     # Source: docs/user/transforms.md
-    # Section: Transforms + Booleans (line 71)
-    # Models: scoop_up, ice_cream, tilted
+    # Section: Transforms + Booleans (line 65)
+    # Models: ice_cream, tilted
     from voxelcad import Sphere, Cylinder
 
-    # Ice cream cone
     scoop = Sphere(r=3, voxel_size=0.2)
-    cone = Cylinder(h=8, r1=3, r2=0, voxel_size=0.2)
+    cone = Cylinder(h=8, r1=0, r2=3, voxel_size=0.2)
 
     scoop_up = scoop.translate([0, 0, 8])    # lift scoop above cone
     ice_cream = scoop_up | cone               # combine
     tilted = ice_cream.rotate_x(15)           # tilt the whole thing
 
-    render_model(scoop_up, IMAGES_DIR / 'transforms' / 'transforms-booleans_0_scoop_up.png')
     render_model(ice_cream, IMAGES_DIR / 'transforms' / 'transforms-booleans_0_ice_cream.png')
     render_model(tilted, IMAGES_DIR / 'transforms' / 'transforms-booleans_0_tilted.png')
 
 
 def render_transforms__arbitrary_rotation__0():
     # Source: docs/user/transforms.md
-    # Section: Arbitrary Rotation (line 91)
+    # Section: Arbitrary Rotation (line 86)
     # Models: rotated
-    model = Sphere(r=3, voxel_size=0.2)
-    rotated = model.rotate([1, 1, 0], 45)  # 45 degrees around the (1,1,0) axis
+    from voxelcad import Cube
+
+    model = Cube(size=[6, 3, 1.5], voxel_size=0.1, center=True)
+    rotated = model.rotate([1, 1, 0], 45)  # 45 degrees around the (1, 1, 0) axis
 
     render_model(rotated, IMAGES_DIR / 'transforms' / 'arbitrary-rotation_0_rotated.png')
 
 
 def render_transforms__scale_caveats__0():
     # Source: docs/user/transforms.md
-    # Section: Scale Caveats (line 104)
+    # Section: Scale Caveats (line 99)
     # Models: disk
-    # Thin disk: scale a sphere flat along Z
+    from voxelcad import Sphere
+
+    # Thin disk: 1 mm thick in the end, 20 voxels
     disk = Sphere(r=5, voxel_size=0.05).scale([1, 1, 0.1])
 
     render_model(disk, IMAGES_DIR / 'transforms' / 'scale-caveats_0_disk.png')
-
-
-def render_troubleshooting__boolean_result_looks_wrong__0():
-    # Source: docs/user/troubleshooting.md
-    # Section: Boolean result looks wrong (line 74)
-    # Models: result
-    from voxelcad import Sphere, Cube
-
-    a = Sphere(r=5, voxel_size=0.1)
-    b = Cube(size=8, voxel_size=0.2)   # different!
-    result = a & b                      # resampling may lose detail
-
-    render_model(result, IMAGES_DIR / 'troubleshooting' / 'boolean-result-looks-wrong_0_result.png')
 
 
 EXAMPLES = [
@@ -375,11 +353,9 @@ EXAMPLES = [
     ('performance-guide/resolution-selection_0', render_performance_guide__resolution_selection__0),
     ('transforms/basic-usage_0', render_transforms__basic_usage__0),
     ('transforms/chaining_0', render_transforms__chaining__0),
-    ('transforms/lazy-evaluation_0', render_transforms__lazy_evaluation__0),
     ('transforms/transforms-booleans_0', render_transforms__transforms_booleans__0),
     ('transforms/arbitrary-rotation_0', render_transforms__arbitrary_rotation__0),
     ('transforms/scale-caveats_0', render_transforms__scale_caveats__0),
-    ('troubleshooting/boolean-result-looks-wrong_0', render_troubleshooting__boolean_result_looks_wrong__0),
 ]
 
 
