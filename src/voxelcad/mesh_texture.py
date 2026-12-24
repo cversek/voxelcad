@@ -25,6 +25,8 @@ from voxelcad.mesh_repair import _welded
 EDGES_PER_PERIOD = 4
 #: Times that the relief in an inner corner is eased; a dozen are enough
 MOST_EASING = 60
+#: Share of the relief that may be eased without a word
+MUCH_EASED = 0.05
 
 
 class Tier(NamedTuple):
@@ -129,7 +131,35 @@ def _height(points, normals, tier, primitive):
     return tier.amplitude * height
 
 
-def _eased(points, faces, normals, move):
+class _Neighbours:
+    """The mean of a value over the neighbours of each point."""
+
+    def __init__(self, n_points, faces):
+        one, other = faces.ravel(), np.roll(faces, -1, axis=1).ravel()
+        self.one, self.other = np.append(one, other), np.append(other, one)
+        self.n = n_points
+        self.count = np.maximum(np.bincount(self.one, minlength=n_points), 1)
+
+    def mean(self, value):
+        return np.bincount(self.one, value[self.other],
+                           minlength=self.n) / self.count
+
+
+def _calm(normals, neighbours, times=10):
+    """Normals averaged with those around.
+
+    On a round part from voxels they are off by up to 20 degrees, one this way
+    and the next that way.  Along such normals a high relief runs into itself.
+    """
+    for _ in range(times):
+        normals = normals + np.stack(
+            [neighbours.mean(normals[:, k]) for k in range(3)], axis=1)
+        length = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = normals / np.where(length == 0, 1.0, length)
+    return normals
+
+
+def _eased(points, faces, normals, move, neighbours):
     """The moves, made smaller where a triangle would turn over.
 
     In an inner corner the normals run together, and the relief of the two
@@ -139,9 +169,6 @@ def _eased(points, faces, normals, move):
     before = _across(points, faces)
     size = np.linalg.norm(before, axis=1)
     wide = size > 1e-3 * np.median(size) if len(size) else size > 0
-    one, other = faces.ravel(), np.roll(faces, -1, axis=1).ravel()
-    one, other = np.append(one, other), np.append(other, one)
-    around = np.maximum(np.bincount(one, minlength=len(points)), 1)
     move = move.copy()
     for _ in range(MOST_EASING):
         after = _across(points + move[:, None] * normals, faces)
@@ -150,8 +177,7 @@ def _eased(points, faces, normals, move):
             break
         ease = np.zeros(len(points))
         ease[faces[turned]] = 1.0
-        ease = np.maximum(ease, np.bincount(
-            one, ease[other], minlength=len(points)) / around)
+        ease = np.maximum(ease, neighbours.mean(ease))
         move *= 1.0 - 0.3 * ease
     return move
 
@@ -177,7 +203,7 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         triangle would turn over.
 
     Warns:
-        UserWarning if the triangles are too large for a period: the facets
+        UserWarning if much of the relief had to be eased, or if the triangles are too large for a period: the facets
         then come out blurred or as a pattern of their own.  Render the mesh
         from smaller voxels, and decimate after texturing, not before.
     """
@@ -195,11 +221,19 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     marked.cell_data['number'] = np.arange(marked.n_cells)
     welded, faces = _welded(marked)
     points = np.asarray(welded.points, dtype=np.float64)
-    normals = _point_normals(points, faces)
+    neighbours = _Neighbours(len(points), faces)
+    normals = _calm(_point_normals(points, faces), neighbours)
     move = np.zeros(len(points))
     for tier in tiers:
         move += tier.sign * _height(points, normals, tier, primitive)
-    move = _eased(points, faces, normals, move)
+    wanted = np.abs(move).sum()
+    move = _eased(points, faces, normals, move, neighbours)
+    if np.abs(move).sum() < (1 - MUCH_EASED) * wanted:
+        warnings.warn(
+            f"The relief is too high for this part: "
+            f"{1 - np.abs(move).sum() / wanted:.0%} of it had to go where its "
+            f"sides would pass through each other. Use a smaller amplitude.",
+            stacklevel=2)
     if len(faces) and tiers:
         edge = np.median(np.linalg.norm(
             points[faces[:, 0]] - points[faces[:, 1]], axis=1))

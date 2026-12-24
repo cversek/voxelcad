@@ -87,6 +87,10 @@ def test_a_solid_that_fills_its_grid_is_closed(path, cutoff, stride):
 
 @pytest.mark.parametrize('options,error,said', [
     (dict(isovalue=float('nan')), ValueError, 'not nan'),
+    (dict(isovalue=float('-inf')), ValueError, 'not -inf'),
+    (dict(lowpass_order=-2), ValueError, 'lowpass_order'),
+    (dict(lowpass_order=0), ValueError, 'lowpass_order'),
+    (dict(lowpass_order=float('nan')), ValueError, 'lowpass_order'),
     (dict(lowpass_cutoff=-0.1), ValueError, 'lowpass_cutoff'),
     (dict(lowpass_cutoff=float('nan')), ValueError, 'lowpass_cutoff'),
     (dict(target_reduction=75), ValueError, 'from 0 to less than 1'),
