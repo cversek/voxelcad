@@ -68,11 +68,11 @@ The thickness at a voxel is the diameter of the largest ball that fits inside th
 - **The grid border is a surface.** Outside the grid there is nothing. For a cut-out of a larger part, pad the array first with `np.pad(V, n, mode="edge")`.
 - **Bulky parts take long.** Pass `max_thickness`, a little above the wall you care about; everything thicker is then reported as that size.
 
-`distance="chessboard"` uses the distance along the axes instead. It calls oblique walls much too thin, so walls that are fine get removed. It is there for comparison, and for box-shaped parts whose edges should stay sharp.
+`distance="chessboard"` uses the distance along the axes instead. It calls oblique walls much too thin, so walls that are fine get removed. It is there for comparison, and for box-shaped parts whose edges should stay sharp: `open_thin_walls` then keeps every box of `min_wall`, corners included, although `measure_wall_thickness` reads those corners as thinner.
 
 ## Removing Thin Walls
 
-`open_thin_walls(part, voxel_size, min_wall)` keeps exactly the voxels that measure `min_wall` or more. It never adds material, and a second pass changes nothing. It returns the new array and:
+`open_thin_walls(part, voxel_size, min_wall)` keeps exactly the voxels that measure `min_wall` or more (with `distance="chessboard"` also the edges of boxes, see above). It never adds material, and a second pass changes nothing. It returns the new array and:
 
 | Key | Meaning |
 |-----|---------|
@@ -157,7 +157,7 @@ That leaves one question for you. A wire held at both ends may be 0.8 mm, one th
 - **Limits.** A neck or a gap thinner than 0.001 mm, as between two bodies that only touch along an edge, can be passed over: the folds that decimation leaves are that thin too. Rough surfaces take long: 26000 triangles took 1 s smooth and 50 s with bumps of 0.6 of a triangle.
 - **Sharp edges don't count as thin walls.** A wedge of more than 30 degrees is an edge; a slimmer one fails, as a blade or a needle does.
 - **A wire** is narrower than 2.5 times its thickness, a wall is wider. The `wire` line fails under the limit for a supported wire. Up to the limit for a free one it says `LOOK`.
-- **Raised or engraved detail counts.** A ridge 0.4 mm wide is a thin wall and a line engraved 0.2 mm wide a narrow gap, however low they are. Vendors often allow more there. Only burrs and folds narrower than a twentieth of the smallest limit, 0.015 mm here, are passed over.
+- **Raised or engraved detail counts.** A ridge 0.4 mm wide is a thin wall and a line engraved 0.2 mm wide a narrow gap, however low they are, if the mesh shows them with sides. The default mesh rounds what is up to 3 voxels high or deep into a gentle bump, and the check passes it: on voxels of 0.1 mm, ridges 0.3 to 0.5 mm wide and lines 0.1 and 0.2 mm wide were found from 0.4 mm on. Check such parts with `render_surface_mesh(exact=True)`, which showed all of them. Vendors often allow more there. Only burrs and folds narrower than a twentieth of the smallest limit, 0.015 mm here, are passed over.
 - **Round walls read a little thin,** since a mesh is flat between its points: a bore of 5 mm from voxels of 1 mm reads 4.66. That errs on the safe side. Flat walls read right with `exact=True`: one of 4 mm reads 3.8 to 3.9 on the default mesh, and 4.00 on the exact one.
 - **`LOOK` means that it can't tell.** A thickness is closer to the limit than the facets allow, which the `+-` shows, or the mesh isn't closed, or its shells are wrong: turned inside out, or crossing each other. Join bodies that overlap (`a | b`) before the export.
 - **Read the results** with `report.passed` and `report["min wall"].measured`.

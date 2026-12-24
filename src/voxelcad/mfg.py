@@ -499,7 +499,9 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
     With distance="chessboard" the balls are boxes along the axes. Edges
     parallel to an axis then stay sharp, but oblique walls that are thick
-    enough are removed as well.
+    enough are removed as well. The voxels kept along those edges measure less
+    than min_wall in measure_wall_thickness(), which goes by balls, and
+    sub_spec_after counts by boxes too: it is 0.
 
     Args:
         voxels: 3D boolean array, True where solid, or a VoxelModel.

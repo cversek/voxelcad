@@ -805,3 +805,21 @@ def test_without_the_kernel_the_checks_say_the_same(monkeypatch):
     monkeypatch.setattr(kernels, 'lowest_along_axis', None)
     for a, b in zip(fast, answers()):
         np.testing.assert_array_equal(a, b)
+
+
+def test_a_low_ridge_is_seen_on_the_exact_mesh_only():
+    """The guide says so: up to 3 voxels high, the default mesh rounds it."""
+    pytest.importorskip("pyvista")
+    from voxelcad import Cube
+    from voxelcad.mfg import SHAPEWAYS_STERLING_SILVER, lint
+
+    def wall(height, exact):
+        plate = Cube([6, 3, 2], voxel_size=0.1)
+        line = Cube([4, 0.4, 0.5 + height], voxel_size=0.1)
+        part = plate | line.translate([1, 1, 1.5])
+        mesh = part.render_surface_mesh(exact=exact)
+        return lint(mesh, SHAPEWAYS_STERLING_SILVER)['min wall'].passed
+
+    assert wall(0.3, exact=False) is True
+    assert wall(0.4, exact=False) is False
+    assert wall(0.1, exact=True) is False
