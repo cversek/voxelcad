@@ -158,6 +158,7 @@ That leaves one question for you. A wire held at both ends may be 0.8 mm, one th
 - **Sharp edges don't count as thin walls.** A wedge of more than 30 degrees is an edge; a slimmer one fails, as a blade or a needle does.
 - **A wire** is narrower than 2.5 times its thickness, a wall is wider. The `wire` line fails under the limit for a supported wire. Up to the limit for a free one it says `LOOK`.
 - **Raised or engraved detail counts.** A ridge 0.4 mm wide is a thin wall and a line engraved 0.2 mm wide a narrow gap, however low they are. Vendors often allow more there. Only burrs and folds narrower than a twentieth of the smallest limit, 0.015 mm here, are passed over.
+- **Round walls read a little thin,** since a mesh is flat between its points: a bore of 5 mm from voxels of 1 mm reads 4.66. That errs on the safe side. Flat walls read right with `exact=True`: one of 4 mm reads 3.8 to 3.9 on the default mesh, and 4.00 on the exact one.
 - **`LOOK` means that it can't tell.** A thickness is closer to the limit than the facets allow, which the `+-` shows, or the mesh isn't closed, or its shells are wrong: turned inside out, or crossing each other. Join bodies that overlap (`a | b`) before the export.
 - **Read the results** with `report.passed` and `report["min wall"].measured`.
 

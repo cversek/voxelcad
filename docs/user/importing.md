@@ -15,7 +15,7 @@ drilled.export("drilled.3mf")
 ```
 
 - **Unit.** An STL file has none and is taken as millimetres. A 3MF file states its own.
-- **Detail.** A voxel is filled when its middle is inside. Detail finer than a voxel is lost, and a sharp edge comes back a little round.
+- **Detail.** A voxel is filled when its middle is inside. Detail finer than a voxel is lost, and a sharp edge comes back a little round. [`exact=True`](exporting.md#exact-faces) helps only what you add: a new hole comes out exact, the imported faces stay as they are.
 - **Holes.** A surface with holes in it is refused; [`closure_report`](finishing.md#is-the-mesh-closed) counts them.
 - **Cavities** stay empty, and solids that overlap become one.
 - **3MF.** Placements and assemblies are applied. Colors, materials and extensions are passed over, and a file that keeps a part in another file of the package is refused. `voxelcad.mesh_3mf.read_3mf` gives the mesh itself.
