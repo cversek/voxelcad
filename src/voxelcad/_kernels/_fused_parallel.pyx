@@ -86,6 +86,13 @@ ctypedef struct loss_t:
     long long *block_out
     long long worst_out
     int worst_out_at[3]
+    # Lost voxels with no mesh for three samples around, see _far_push()
+    signed char *inside     # 8 slices x px x py, a ring
+    int *lost_cells         # lost voxels in each cell: 4 layers x px x py
+    int any_lost[4]
+    unsigned char *wide     # (px + 16) x (py + 16)
+    int far_q               # padded index of the last slice taken
+    int *far_blocks         # in all blocks, [z, y, x]
     # Regions of outside samples that the solid closes in, see _hollow_push()
     runs_t runs[2]          # of the slice before and of this one
     forest_t regions
@@ -2276,6 +2283,10 @@ cdef inline double _tet6(const float *a, const float *b, const float *c,
 # An empty voxel is CLOSED by the same rule turned round: no sample there is
 # outside the mesh.  That is a narrow slot or hole that filled up.
 #
+# A lost voxel is FAR when no sample from p - 3 to p + 4 is inside the mesh
+# either.  A sharp edge has none or a few of those, for the solid behind it is
+# not far; a post, a fin or a skin that is gone has many.
+#
 # The masks are bit rows along x, first voxel in the high bit like the packed
 # volume, so a whole word of voxels is checked at once.
 
@@ -2351,6 +2362,80 @@ cdef void _fullest_block(long long *block, int bx, int by, int height,
         block[m] = 0
 
 
+cdef inline void _note_lost(loss_t *a, unsigned long long word, int m,
+                            int *cells) noexcept nogil:
+    """Count the bits of a word, bytes m .. m + 7 of a row, in their cells.
+
+    cells: of this cell row, one every py.
+    """
+    cdef int bit
+    while word:
+        bit = __builtin_clzll(word)
+        cells[<long long>((8 * m + bit) // a.stride) * a.py] += 1
+        word = word & ~(0x8000000000000000ULL >> bit)
+
+
+cdef void _far_push(loss_t *a, const signed char *field) noexcept nogil:
+    """Take the next padded slice (NULL = empty), after _loss_push().
+
+    Counts the far voxels of cell layer q - 5, which slices q - 7 .. q reach.
+    """
+    cdef int i, j, k, m, step, p, n
+    cdef int px = a.px, py = a.py, w = a.py + 16
+    cdef long long size = <long long>px * py
+    cdef signed char *slot
+    cdef const signed char *from_
+    cdef unsigned char *row
+    cdef unsigned char *ahead
+    cdef int *cells
+    cdef int *blocks
+    cdef float iso = a.isovalue
+
+    a.far_q += 1
+    slot = a.inside + (a.far_q & 7) * size
+    if field == NULL:
+        memset(slot, 0, <size_t>size)
+    else:
+        for m in range(size):
+            slot[m] = field[m] > iso
+    p = a.far_q - 5
+    if p < 0 or <long long>p * a.stride >= a.rz or not a.any_lost[p & 3]:
+        return
+
+    # wide[i + 8, j + 8] = an inside sample at i, j in one of the 8 slices,
+    # then in i .. i + 7 and j .. j + 7
+    memset(a.wide, 0, <size_t>(px + 16) * w)
+    for k in range(8):
+        for i in range(px):
+            from_ = a.inside + k * size + <long long>i * py
+            row = a.wide + <long long>(i + 8) * w + 8
+            for j in range(py):
+                row[j] = row[j] | from_[j]
+    step = 1
+    while step < 8:
+        for i in range(px + 16):
+            row = a.wide + <long long>i * w
+            # Looks ahead only, so it can run in place
+            for j in range(w - step):
+                row[j] = row[j] | row[j + step]
+        for i in range(px + 16 - step):
+            row = a.wide + <long long>i * w
+            ahead = row + <long long>step * w
+            for j in range(w):
+                row[j] = row[j] | ahead[j]
+        step *= 2
+
+    cells = a.lost_cells + (p & 3) * size
+    blocks = a.far_blocks + <long long>(p >> 3) * a.by * a.bx
+    for i in range(px - 2):
+        # Cell i is reached by padded samples i - 2 .. i + 5
+        row = a.wide + <long long>(i + 6) * w + 6
+        for j in range(py - 2):
+            n = cells[<long long>i * py + j]
+            if n and not row[j]:
+                blocks[(j >> 3) * a.bx + (i >> 3)] += n
+
+
 cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
     """Take the next padded slice (NULL = empty) and count one cell layer.
 
@@ -2401,6 +2486,10 @@ cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
     p = a.q - 3
     if p < 0:
         return
+    if a.any_lost[p & 3]:
+        memset(a.lost_cells + (p & 3) * <long long>a.px * py, 0,
+               sizeof(int) * <size_t>a.px * py)
+        a.any_lost[p & 3] = 0
     # Cell layer p is reached by slices p .. p + 3, cell row j by j .. j + 3
     _reach_of(a.masks, a.reach, nb, py)
     _reach_of(a.masks_out, a.reach_out, nb, py)
@@ -2433,6 +2522,9 @@ cdef void _loss_push(loss_t *a, const signed char *field) noexcept nogil:
                             a.lost += _count_in_blocks(
                                 word, m, nb, a.stride,
                                 a.block + <long long>(j >> 3) * a.bx)
+                            _note_lost(a, word, m, a.lost_cells + j
+                                       + (p & 3) * <long long>a.px * py)
+                            a.any_lost[p & 3] = 1
                         if word_out:
                             a.closed += _count_in_blocks(
                                 word_out, m, nb, a.stride,
@@ -2905,6 +2997,10 @@ cdef class _LossCount:
     cdef unsigned char[::1] masks, reach, row
     cdef unsigned char[::1] masks_out, reach_out, row_out
     cdef long long[::1] block, block_out
+    cdef signed char[::1] inside
+    cdef unsigned char[::1] wide
+    cdef int[::1] lost_cells
+    cdef int[:, :, ::1] far_blocks
     cdef int[::1] stamp
     cdef const signed char[:, ::1] ft
     cdef const unsigned char[::1] packed
@@ -2949,6 +3045,21 @@ cdef class _LossCount:
         self.c.masks_out = &self.masks_out[0]
         self.c.reach_out = &self.reach_out[0]
         self.c.row_out = &self.row_out[0]
+        # The far voxels
+        layer = <size_t>self.c.px * self.c.py
+        self.inside = np.zeros(8 * layer, dtype=np.int8)
+        self.lost_cells = np.zeros(4 * layer, dtype=np.int32)
+        self.wide = np.zeros((<size_t>self.c.px + 16) * (self.c.py + 16),
+                             dtype=np.uint8)
+        self.far_blocks = np.zeros(
+            ((rz + 8 * stride - 1) // (8 * stride), self.c.by, self.c.bx),
+            dtype=np.int32)
+        self.c.inside = &self.inside[0]
+        self.c.lost_cells = &self.lost_cells[0]
+        self.c.any_lost = [0, 0, 0, 0]
+        self.c.wide = &self.wide[0]
+        self.c.far_q = 0
+        self.c.far_blocks = &self.far_blocks[0, 0, 0]
         # The hollows; region 0 is the outside
         self.ft = ft
         self.c.ft = &ft[0, 0]
@@ -2987,8 +3098,10 @@ cdef class _LossCount:
             [self.c.regions.volume6[r] / 6.0 for r in roots], dtype=np.float64)
 
     def report(self, stats, double volume6, int n_threads):
-        """Close the last cell layer and fill the caller's dict."""
+        """Close the last cell layers and fill the caller's dict."""
         _loss_push(&self.c, NULL)
+        for _ in range(3):
+            _far_push(&self.c, NULL)
         stats['volume'] = volume6 / 6.0
         stats['filled_voxels'] = _count_filled(
             self.c.src, self.c.rx * self.c.ry * self.c.rz, n_threads)
@@ -3001,8 +3114,10 @@ cdef class _LossCount:
         stats['closed_block'] = (self.c.worst_out_at[0],
                                  self.c.worst_out_at[1],
                                  self.c.worst_out_at[2])
-        from voxelcad.mesh_check import sealed_stats
+        from voxelcad.mesh_check import far_stats, sealed_stats
         shape = (self.c.rx, self.c.ry, self.c.rz)
+        stats.update(far_stats(np.asarray(self.far_blocks), self.packed,
+                               shape, self.c.stride))
         stats.update(sealed_stats(
             *self._hollows(), shape, self.c.stride,
             lambda points: connected_labels(self.packed, *shape, points,
@@ -3023,6 +3138,7 @@ cdef void* _mc_thread_func(void *arg) noexcept nogil:
         _mc_process_layer(a)
         if a.loss != NULL:
             _loss_push(a.loss, a.slice_b)
+            _far_push(a.loss, a.slice_b)
             _hollow_push(a.loss, a.slice_a, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
@@ -3412,9 +3528,11 @@ def fused_stl_export(
             the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
             inside sample in their own or a neighbouring cell), and
             'lost_in_block' and 'block', the most of those in one block of
-            8 x 8 x 8 cells and the index of that block; the same for empty
-            voxels with no outside sample near, 'closed_voxels',
-            'closed_in_block' and 'closed_block'; and what
+            8 x 8 x 8 cells and the index of that block; what
+            mesh_check.far_stats() tells about filled voxels with no inside
+            sample within three samples of their cell; the same as for the
+            lost ones for empty voxels with no outside sample near,
+            'closed_voxels', 'closed_in_block' and 'closed_block'; and what
             mesh_check.sealed_stats() tells about the hollows.
 
     Returns:
@@ -4129,6 +4247,7 @@ cdef void* _mc_mesh_thread_func(void *arg) noexcept nogil:
         _mc_mesh_process_layer(a, a.k == 0)
         if a.loss != NULL:
             _loss_push(a.loss, a.slice_b)
+            _far_push(a.loss, a.slice_b)
             _hollow_push(a.loss, a.slice_a, a.slice_b)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
@@ -4168,9 +4287,11 @@ def fused_mesh_export(
             the mesh), 'filled_voxels', 'lost_voxels' (filled voxels with no
             inside sample in their own or a neighbouring cell), and
             'lost_in_block' and 'block', the most of those in one block of
-            8 x 8 x 8 cells and the index of that block; the same for empty
-            voxels with no outside sample near, 'closed_voxels',
-            'closed_in_block' and 'closed_block'; and what
+            8 x 8 x 8 cells and the index of that block; what
+            mesh_check.far_stats() tells about filled voxels with no inside
+            sample within three samples of their cell; the same as for the
+            lost ones for empty voxels with no outside sample near,
+            'closed_voxels', 'closed_in_block' and 'closed_block'; and what
             mesh_check.sealed_stats() tells about the hollows.
 
     Returns:
