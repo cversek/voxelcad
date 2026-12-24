@@ -4,6 +4,33 @@ import numpy as np
 #: Field steps per sample: int8 then holds the samples on both sides of the
 #: surface, whose edges can be long where a voxel is not a cube.
 STEPS_PER_SAMPLE = 32
+#: Distances between samples can be this far off, in samples; nearer than that
+#: to the moved surface they are measured to the mesh.
+NEAR_SAMPLES = 3
+
+
+def _need_scipy():
+    try:
+        import scipy.ndimage, scipy.spatial  # noqa: E401,F401
+    except ImportError:
+        raise ImportError(
+            "An offset surface (isovalue other than 0) needs scipy. "
+            "Install it: pip install scipy") from None
+
+
+def smooth_samples(V, kernel, stride):
+    """What the kernel fused_scale_convolve returns, where it is missing.
+
+    Every stride-th voxel, +1 filled and -1 empty, smoothed by an int8 kernel,
+    with a border of one empty sample.
+    """
+    _need_scipy()
+    from scipy.ndimage import convolve
+    samples = np.where(V[::stride, ::stride, ::stride], 1, -1).astype(np.int32)
+    field = convolve(samples, kernel.astype(np.int32), mode='constant',
+                     cval=-1)
+    return np.pad(np.clip(field, -128, 127).astype(np.int8), 1,
+                  constant_values=-128)
 
 
 def _on_surface(verts, faces):
@@ -13,54 +40,49 @@ def _on_surface(verts, faces):
                            (a + b) / 2, (b + c) / 2, (c + a) / 2])
 
 
-def offset_field(V, voxel_size, stride, distance, verts, faces):
+def offset_field(inside, spacing, distance, verts, faces):
     """Int8 field that is zero on the surface moved inward by `distance`.
 
     The distances are Euclidean and measured to the surface itself, so a
-    slanted wall moves as far as a straight one.  Distances between voxels
-    would be up to half a voxel off, more on slanted walls than on straight
-    ones; here they only tell which samples lie near the moved surface, and
-    on which side of the part a sample is.
+    slanted wall moves as far as a straight one.  Distances between samples
+    would be up to half a sample off, more on slanted walls than on straight
+    ones; here they only tell which samples lie near the moved surface.
+
+    `inside` must come from the same samples as the mesh.  The voxels won't
+    do: a filled voxel just past a corner that smoothing rounded off would
+    leave a crumb there, and a wall too thin for the mesh would come back.
 
     Args:
-        V: bool volume.
-        voxel_size: voxel edge lengths, three numbers.
-        stride: keep every stride-th voxel.
+        inside: bool, the samples the mesh encloses.
+        spacing: distances between samples, three numbers.
         distance: how far to move, in the units of the part; negative moves
             the surface outward.
-        verts, faces: triangle mesh of the part, the volume's corner at 0.
+        verts, faces: triangle mesh of the part, the first sample at 0.
 
     Returns:
-        (field, room): the sampled field with a border of one empty sample,
-        and the voxels added before each axis to make room for growth.
+        (field, room): the field with a border of one empty sample, and the
+        samples added before each axis to make room for growth.  No sample is
+        exactly 0: a surface through a sample has triangles of no width there,
+        and marching cubes can leave it open.
     """
-    try:
-        from scipy.ndimage import distance_transform_edt
-        from scipy.spatial import cKDTree
-    except ImportError:
-        raise ImportError(
-            "An offset surface (isovalue other than 0) needs scipy. "
-            "Install it: pip install scipy") from None
-    voxel = np.asarray(voxel_size, dtype=np.float64)
-    # Whole samples, so that the same voxels are sampled as without an offset
-    room = stride * np.ceil(
-        (max(0.0, -distance) / voxel + 1) / stride).astype(int)
-    V = np.pad(V, [(r, r) for r in room])
-    sampled = np.s_[::stride, ::stride, ::stride]
-    if not V.any() or len(faces) == 0:
-        return np.full(np.array(V[sampled].shape) + 2, -127, np.int8), room
-    signed = np.where(
-        V[sampled], distance_transform_edt(V, sampling=voxel)[sampled],
-        -distance_transform_edt(~V, sampling=voxel)[sampled])
+    _need_scipy()
+    from scipy.ndimage import distance_transform_edt
+    from scipy.spatial import cKDTree
+    spacing = np.asarray(spacing, dtype=np.float64)
+    room = np.ceil(max(0.0, -distance) / spacing + 1).astype(int)
+    inside = np.pad(inside, [(r, r) for r in room])
+    if not inside.any() or len(faces) == 0:
+        return np.full(np.array(inside.shape) + 2, -127, np.int8), room
+    signed = distance_transform_edt(inside, sampling=spacing).astype('float32')
+    signed -= distance_transform_edt(~inside, sampling=spacing)
     # Near the moved surface, the distance to the mesh in place of that
-    sample = stride * voxel
-    near = np.abs(signed - distance) < 2 * sample.max() + voxel.max()
+    near = np.abs(signed - distance) < NEAR_SAMPLES * spacing.max()
     at = np.argwhere(near)
     if len(at):
-        centers = (at * stride - room + 0.5) * voxel
         tree = cKDTree(_on_surface(np.asarray(verts, np.float64), faces))
         signed[near] = np.copysign(
-            tree.query(centers, workers=-1)[0], signed[near])
-    field = (signed - distance) * (STEPS_PER_SAMPLE / sample.min())
+            tree.query((at - room) * spacing, workers=-1)[0], signed[near])
+    field = (signed - distance) * (STEPS_PER_SAMPLE / spacing.min())
     field = np.clip(np.rint(field), -127, 127).astype(np.int8)
+    field[field == 0] = 1
     return np.pad(field, 1, constant_values=-127), room

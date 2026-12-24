@@ -8,8 +8,12 @@ import pytest
 import pyvista as pv
 
 import voxelcad._kernels as kernels
-from voxelcad import Cube, Cylinder, Sphere
+from voxelcad import Cube, Cylinder, GyroidCube, Sphere
+from voxelcad._kernels import fused_scale_convolve
+from voxelcad.mesh_check import ThinWallWarning
 from voxelcad.mesh_repair import closure_report
+from voxelcad.offset import smooth_samples
+from voxelcad.utils.spectral import compute_butterworth_kernel
 
 VS = 0.2
 FUSED = ('fused_mesh_export',)
@@ -72,8 +76,12 @@ def test_a_sharp_filter_leaves_no_holes_deep_inside(missing, monkeypatch):
     assert np.abs(mesh.points).max(axis=1).min() > side / 2 - 3
 
 
-def test_the_filter_order_counts_without_the_streaming_kernel(monkeypatch):
-    monkeypatch.setattr(kernels, 'fused_mesh_export', None)
+@pytest.mark.parametrize('missing', [FUSED, ALL],
+                         ids=['three_stage', 'no_kernels'])
+def test_the_filter_order_counts_without_the_streaming_kernel(
+        missing, monkeypatch):
+    for name in missing:
+        monkeypatch.setattr(kernels, name, None)
     soft, sharp = (Cube(4, voxel_size=VS, center=True).render_surface_mesh(
         method='cdt', lowpass_order=order) for order in (1, 4))
     assert abs(radii(soft).max() - radii(sharp).max()) > 0.05
@@ -108,6 +116,71 @@ def test_a_shaft_grown_by_a_clearance_makes_its_bore():
         2.25, abs=0.02)
 
 
+def tilted():
+    return Cube(6, voxel_size=VS, center=True).rotate_z(30).rotate_x(20)
+
+
+def bodies(mesh):
+    return len(np.unique(mesh.connectivity().cell_data['RegionId']))
+
+
+@pytest.mark.parametrize('stride', [1, 2])
+@pytest.mark.parametrize('missing', [(), ALL + ('fused_scale_convolve',)],
+                         ids=['fused', 'no_kernels'])
+@pytest.mark.parametrize('part,deepest', [
+    (tilted, 0.2), (lambda: Cylinder(h=6, r1=3, r2=0.01, voxel_size=VS), 0.2),
+    # Any deeper, and pieces of its walls are left
+    (lambda: GyroidCube(8, lattice_param=0.3, thresh1=-0.5, thresh2=0.5,
+                        voxel_size=VS), 0.15)], ids=['cube', 'cone', 'gyroid'])
+def test_an_offset_is_closed_and_leaves_no_crumbs(
+        part, deepest, missing, stride, monkeypatch):
+    """Along sharp edges the voxels stick out of the smooth surface."""
+    for name in missing:
+        monkeypatch.setattr(kernels, name, None)
+    part = part()
+    for distance in (0.02, 0.05, 0.1, deepest, -0.1, -0.3):
+        mesh = surface(part, distance, mc_stride=stride)
+        assert closure_report(mesh)['watertight'], distance
+        assert bodies(mesh) == 1, distance
+
+
+def test_a_wall_the_mesh_lost_does_not_come_back_when_it_grows():
+    """Else the result is neither the part nor the part without its wall."""
+    ball = Sphere(r=2, voxel_size=VS)
+    plate = Cube([12, 12, VS], voxel_size=VS, center=True).translate(
+        [0, 0, VS])
+    for distance in (-2.0, -3.0):
+        with pytest.warns(ThinWallWarning):
+            mesh = surface(plate | ball, distance, mc_stride=2)
+        alone = surface(ball, distance, mc_stride=2)
+        assert mesh.volume == pytest.approx(alone.volume, rel=0.03)
+
+
+@pytest.mark.parametrize('options', [
+    {'lowpass_order': 1}, {'lowpass_cutoff': 0.15}], ids=str)
+def test_an_offset_moves_the_surface_that_the_filter_makes(options):
+    """The filter rounds the corners, and the offset grows from there."""
+    part = Cube(6, voxel_size=VS, center=True)
+    corner, usual = (radii(part.render_surface_mesh(cache=False, **kw)).max()
+                     for kw in (options, {}))
+    assert abs(corner - usual) > 0.03
+    assert radii(surface(part, -0.5, **options)).max() == pytest.approx(
+        corner + 0.5, abs=0.02)
+
+
+@pytest.mark.parametrize('order', [1, 2, 3, 4, 6, 8])
+@pytest.mark.parametrize('cutoff', [0.1, 0.2, 0.25, 0.3, 0.4])
+def test_smoothed_samples_are_never_exactly_zero(order, cutoff):
+    """Marching cubes can leave the surface open at such a sample."""
+    kernel = compute_butterworth_kernel(order, cutoff, 3)['int8']
+    assert kernel.astype(int).sum() % 2 == 1
+    V = np.random.default_rng(5).random((12, 13, 14)) < 0.5
+    field = fused_scale_convolve(
+        np.packbits(V.ravel(order='F')), *V.shape, kernel, stride=2)
+    assert not (np.asarray(field) == 0).any()
+    np.testing.assert_array_equal(field, smooth_samples(V, kernel, 2))
+
+
 def test_moving_inward_past_the_middle_leaves_nothing():
     assert surface(Sphere(r=2, voxel_size=VS), 2.5).n_cells == 0
 
@@ -139,14 +212,26 @@ def test_without_scipy_the_error_names_what_to_install(monkeypatch):
 
 # --- export ---
 
+@pytest.mark.parametrize('options', [
+    {}, {'method': 'cdt'}, {'target_reduction': 0.5}, {'isovalue': 0.5},
+    {'only_largest_component': True}], ids=str)
+def test_an_empty_part_exports_an_empty_file_and_says_so(tmp_path, options):
+    a = Cube(4, voxel_size=0.5)
+    path = tmp_path / 'nothing.stl'
+    with pytest.warns(UserWarning, match='The part is empty'):
+        (a & a.translate([9, 0, 0])).export(str(path), **options)
+    assert path.read_bytes()[80:] == bytes(4)
+
+
 @pytest.mark.parametrize('method', ['auto', 'fast_smooth', 'cdt'])
-def test_export_reduces_the_triangles_as_asked(tmp_path, method):
+@pytest.mark.parametrize('reduction', [0.2, 0.75])
+def test_export_reduces_the_triangles_as_asked(tmp_path, method, reduction):
     ball = Sphere(r=3, voxel_size=VS)
     ball.export(str(tmp_path / 'full.stl'), method=method)
     ball.export(str(tmp_path / 'small.stl'), method=method,
-                target_reduction=0.75)
+                target_reduction=reduction)
     full, small = (pv.read(tmp_path / f'{n}.stl') for n in ('full', 'small'))
-    assert small.n_cells == pytest.approx(0.25 * full.n_cells, rel=0.02)
+    assert small.n_cells == pytest.approx((1 - reduction) * full.n_cells, rel=0.02)
     assert small.volume == pytest.approx(full.volume, rel=0.01)
 
 
@@ -163,6 +248,15 @@ def test_solids_that_do_not_meet_have_an_empty_intersection(move):
         assert not both._unpack_volume().any()
         assert both.render_surface_mesh().n_cells == 0
         assert closure_report(both.render_surface_mesh())['n_faces'] == 0
+
+
+def test_solids_far_apart_do_not_fill_the_memory():
+    """The box around both would take terabytes."""
+    a = Cube(4, voxel_size=0.05)
+    nothing = a & a.translate([1e5, 1e5, 0])
+    nothing.render_volume()
+    assert nothing._unpack_volume().size < 1e6
+    assert not nothing._unpack_volume().any()
 
 
 def test_an_empty_intersection_works_on_in_a_tree():
