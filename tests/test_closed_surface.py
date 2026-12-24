@@ -6,6 +6,8 @@ has open edges there.
 """
 from collections import Counter
 
+from voxelcad.voxel_model import VoxelModel
+from voxelcad.voxel_grid import VoxelGrid
 import numpy as np
 import pytest
 import pyvista as pv
@@ -92,3 +94,31 @@ def test_an_exported_mesh_has_no_open_edges(tmp_path, kernel, solid, stride):
 def test_walls_that_touch_along_a_diagonal_stay_one_piece(tmp_path):
     mesh = export(tmp_path / 'm.stl', 'stl', *thin_gyroid(10, 0.4), 1)
     assert mesh.split_bodies().n_blocks == 1
+
+
+#: 37 voxels of a 16^3 grid, x, y and z as hex digits.  Six samples of the
+#: filter's reach, three along each axis both ways, are all filled, and what
+#: lies between them is not.
+BETWEEN_THE_PROBES = """
+066 068 266 268 286 288 606 608 660 662 666 668 66c 66e 6c6 6c8 806 808 826 828
+860 862 866 868 86c 86e 880 882 886 888 88c 88e 8c6 8c8 8e6 8e8 e66""".split()
+
+
+def test_a_detail_between_the_probed_samples_leaves_no_hole(tmp_path):
+    V = np.zeros((16, 16, 16), dtype=bool)
+    for at in BETWEEN_THE_PROBES:
+        V[tuple(int(digit, 16) for digit in at)] = True
+    part = VoxelModel(grid=VoxelGrid((0, 16), (0, 16), (0, 16), voxel_size=1),
+                      voxel_data=V)
+    mesh = part.render_surface_mesh(mc_stride=2, filter_first=False,
+                                    cache=False)
+    part.export(str(tmp_path / 'part.stl'), mc_stride=2, filter_first=False)
+    for made in (mesh, pv.read(tmp_path / 'part.stl')):
+        corners = np.asarray(made.points)[made.faces.reshape(-1, 4)[:, 1:]]
+        assert len(corners) == 8
+        _, number = np.unique(corners.reshape(-1, 3), axis=0,
+                              return_inverse=True)
+        faces = number.reshape(-1, 3)
+        edges = np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]],
+                                   faces[:, [2, 0]]]), axis=1)
+        assert (np.unique(edges, axis=0, return_counts=True)[1] == 2).all()

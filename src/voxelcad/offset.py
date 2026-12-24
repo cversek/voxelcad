@@ -1,4 +1,6 @@
 """Distance field for a surface a given distance inside or outside a part."""
+import os
+
 import numpy as np
 
 #: Field steps per sample: int8 then holds the samples on both sides of the
@@ -9,7 +11,13 @@ STEPS_PER_SAMPLE = 32
 NEAR_SAMPLES = 3
 
 
-def _need_scipy():
+def _workers():
+    """Threads for the search: OMP_NUM_THREADS as for the kernel, or all."""
+    first = os.environ.get('OMP_NUM_THREADS', '').split(',')[0].strip()
+    return int(first) if first.isdecimal() and int(first) > 0 else -1
+
+
+def need_scipy():
     try:
         import scipy.ndimage, scipy.spatial  # noqa: E401,F401
     except ImportError:
@@ -18,19 +26,31 @@ def _need_scipy():
             "Install it: pip install scipy") from None
 
 
-def smooth_samples(V, kernel, stride):
+def smooth_samples(V, kernel, stride, filter_first=False):
     """What the kernel fused_scale_convolve returns, where it is missing.
 
     Every stride-th voxel, +1 filled and -1 empty, smoothed by an int8 kernel,
-    with a border of one empty sample.
+    with a border of one empty sample.  With filter_first all voxels are
+    smoothed, and every stride-th result is kept, scaled to int8.
     """
-    _need_scipy()
+    need_scipy()
     from scipy.ndimage import convolve
-    samples = np.where(V[::stride, ::stride, ::stride], 1, -1).astype(np.int32)
+    every, empty = np.s_[::stride, ::stride, ::stride], -128
+    samples = np.where(V if filter_first else V[every], 1, -1).astype(np.int32)
     field = convolve(samples, kernel.astype(np.int32), mode='constant',
                      cval=-1)
+    if filter_first:
+        # Scaled so that no sum is cut off, and never 0
+        full = int(np.abs(kernel.astype(np.int64)).sum())
+
+        def scaled(size):
+            return np.maximum((size * 254 + full) // (2 * full), 1)
+
+        field = field[every]
+        field = np.where(field > 0, 1, -1) * scaled(np.abs(field))
+        empty = -int(scaled(int(kernel.sum(dtype=np.int64))))
     return np.pad(np.clip(field, -128, 127).astype(np.int8), 1,
-                  constant_values=-128)
+                  constant_values=empty)
 
 
 def _on_surface(verts, faces):
@@ -65,7 +85,7 @@ def offset_field(inside, spacing, distance, verts, faces):
         exactly 0: a surface through a sample has triangles of no width there,
         and marching cubes can leave it open.
     """
-    _need_scipy()
+    need_scipy()
     from scipy.ndimage import distance_transform_edt
     from scipy.spatial import cKDTree
     spacing = np.asarray(spacing, dtype=np.float64)
@@ -81,7 +101,7 @@ def offset_field(inside, spacing, distance, verts, faces):
     if len(at):
         tree = cKDTree(_on_surface(np.asarray(verts, np.float64), faces))
         signed[near] = np.copysign(
-            tree.query((at - room) * spacing, workers=-1)[0], signed[near])
+            tree.query((at - room) * spacing, workers=_workers())[0], signed[near])
     field = (signed - distance) * (STEPS_PER_SAMPLE / spacing.min())
     field = np.clip(np.rint(field), -127, 127).astype(np.int8)
     field[field == 0] = 1

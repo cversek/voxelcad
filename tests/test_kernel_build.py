@@ -11,6 +11,7 @@ import subprocess
 import sys
 import sysconfig
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,28 @@ exec "{real}" "$@"
 ''')
     cc.chmod(0o755)
     return str(cc)
+
+
+def _build_help():
+    from voxelcad._kernels import _build_help
+    return _build_help
+
+
+def _stub():
+    """Source of a kernel that has every function, and compiles in a second."""
+    text = (ROOT / 'src/voxelcad/_kernels/__init__.py').read_text()
+    names = re.search(r'from \._fused_parallel import \((.*?)\)', text, re.S)
+    return ''.join(f'{name} = len\n' for name in
+                   names.group(1).replace(',', ' ').split())
+
+
+def _state(root):
+    """'True None', or 'False' and the reason."""
+    return _python(root, """
+import voxelcad._kernels as k
+assert (k.evaluate_and_pack_cube is not None) is k.CYTHON_AVAILABLE
+print(k.CYTHON_AVAILABLE, k.KERNEL_IMPORT_ERROR)
+""").strip()
 
 
 # --- Build ---
@@ -154,6 +177,35 @@ def test_no_openmp_builds_single_threaded(tmp_path):
 
 
 @needs_setup
+@posix_only
+@pytest.mark.parametrize('openmp', [True, False])
+def test_the_status_tells_a_kernel_of_one_thread(tmp_path, openmp):
+    """pip hides what the build says about it."""
+    root = _copy(tmp_path, pyx=_stub())
+    env = {} if openmp else {'CC': _fake_cc(tmp_path, '-fopenmp')}
+    code, out = _setup(root, 'build_ext', '--inplace', **env)
+    assert code == 0, out
+    if openmp and 'single-threaded' in out:
+        pytest.skip("no OpenMP here")
+    assert _python(root, "import voxelcad; "
+                   "print(voxelcad.ENV.kernel_status()['openmp'])"
+                   ).strip() == str(openmp)
+
+
+@needs_setup
+@pytest.mark.parametrize('pyx', [
+    'x = 1\n', 'this is no Cython\n',
+    'cdef extern from "no_such_header.h":\n    int y\nx = y\n'])
+def test_a_build_asked_for_by_name_fails_when_it_fails(tmp_path, pyx):
+    """Without --inplace, which would stumble over the missing file later."""
+    root = _copy(tmp_path, pyx=pyx)
+    compiler = '/bin/false' if pyx.startswith('x') else shutil.which('cc')
+    code, out = _setup(root, 'build_ext', CC=compiler or 'cc')
+    assert code != 0, out
+    assert not _built(root)
+
+
+@needs_setup
 def test_metadata_needs_neither_cython_nor_numpy(tmp_path):
     """And no compiler: only the version and the like are asked for."""
     root = _copy(tmp_path)
@@ -195,6 +247,159 @@ def test_pyproject_declares_what_build_and_import_need():
         'cversek/voxelcad'] * urls.count('http')
 
 
+# --- A kernel of another source ---
+
+STALE = '_fused_parallel: it was built from another version of the source'
+
+
+@needs_setup
+def test_kernel_is_used_only_with_its_own_source(tmp_path):
+    root = _copy(tmp_path, pyx=_stub())
+    pyx = root / 'src/voxelcad/_kernels/_fused_parallel.pyx'
+    code, out = _setup(root, 'build_ext', '--inplace')
+    assert code == 0, out
+    assert _state(root) == 'True None'
+    # git may check the same text out with other line endings
+    pyx.write_bytes(pyx.read_bytes().replace(b'\n', b'\r\n'))
+    assert _state(root) == 'True None'
+
+    pyx.write_text(_stub() + 'new = 1\n')
+    assert _state(root).startswith('False ' + STALE)
+    code, out = _setup(root, 'build_ext', '--inplace')
+    assert code == 0, out
+    assert _state(root) == 'True None'
+    pyx.unlink()
+    assert _state(root) == 'True None'
+
+
+@needs_setup
+def test_stale_kernel_is_reported_everywhere(tmp_path):
+    root = _copy(tmp_path, pyx=_stub())
+    assert _setup(root, 'build_ext', '--inplace')[0] == 0
+    pyx = root / 'src/voxelcad/_kernels/_fused_parallel.pyx'
+    pyx.write_text(_stub() + 'new = 1\n')
+    out = _python(root, """
+import warnings
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter('always')
+    import voxelcad
+print([str(w.message) for w in seen if 'kernel' in str(w.message)][0])
+print('----')
+status = voxelcad.ENV.kernel_status()
+print(status['compiled'], status['use_cython'], status['reason'])
+print(status['build_command'])
+print('----')
+""" + SMOOTH)
+    command = 'setup.py build_ext --inplace --force'
+    for part in out.split('----'):
+        assert STALE in part
+        assert f'_fused_parallel{EXT_SUFFIX}' in part
+        assert command in part
+    assert 'False False ' in out
+
+
+@needs_setup
+def test_kernel_without_a_stamp_is_stale(tmp_path):
+    """One built before there were stamps, whatever functions it has."""
+    root = _copy(tmp_path, pyx=_stub())
+    setup = root / 'setup.py'
+    text = setup.read_text()
+    assert 'SOURCE_STAMP = ' in text
+    setup.write_text(text.replace('SOURCE_STAMP = ', 'OTHER = '))
+    assert _setup(root, 'build_ext', '--inplace')[0] == 0
+    state = _state(root)
+    assert state.startswith('False ') and STALE in state
+    # Nor without the source to compare it with
+    for source in (root / 'src/voxelcad/_kernels').glob('*.pyx'):
+        source.unlink()
+    state = _state(root)
+    assert state.startswith('False ') and STALE in state
+
+
+@needs_setup
+def test_every_pyx_is_built_and_checked(tmp_path):
+    """A second kernel needs no entry in a list."""
+    root = _copy(tmp_path, pyx=_stub())
+    folder = root / 'src/voxelcad/_kernels'
+    second = folder / '_second.pyx'
+    second.write_text('y = 1\n')
+    code, out = _setup(root, 'build_ext', '--inplace')
+    assert code == 0, out
+    assert _state(root) == 'True None'
+
+    second.write_text('y = 2\n')
+    state = _state(root)
+    assert state.startswith('False _second: it was built from another version')
+    assert '_fused_parallel' not in state
+    (folder / f'_second{EXT_SUFFIX}').unlink()
+    state = _state(root)
+    assert state.startswith('False _second: it was not built (')
+    assert '_fused_parallel' not in state
+    # Both are told
+    (folder / '_fused_parallel.pyx').write_text(_stub() + 'new = 1\n')
+    state = _state(root)
+    assert STALE in state and '_second: it was not built (' in state
+
+
+@needs_setup
+def test_build_replaces_a_newer_kernel_of_another_source(tmp_path):
+    """File times alone would call it up to date."""
+    root = _copy(tmp_path, pyx=_stub())
+    assert _setup(root, 'build_ext', '--inplace')[0] == 0
+    kernels_built = _built(root)
+    assert len(kernels_built) == 2  # in build/ and in src/
+    stamp = _build_help().source_stamp(
+        root / 'src/voxelcad/_kernels/_fused_parallel.pyx').encode()
+    for kernel in kernels_built:
+        data = kernel.read_bytes()
+        assert stamp in data
+        kernel.write_bytes(data.replace(stamp, b'0' * len(stamp)))
+    assert _state(root).startswith('False ' + STALE)
+    code, out = _setup(root, 'build_ext', '--inplace')
+    assert code == 0, out
+    assert _state(root) == 'True None'
+
+
+@needs_setup
+def test_build_does_not_compile_twice(tmp_path):
+    root = _copy(tmp_path, pyx=_stub())
+    assert _setup(root, 'build_ext', '--inplace')[0] == 0
+    before = [k.stat().st_mtime_ns for k in root.glob('build/lib*/**/*' + EXT_SUFFIX)]
+    assert _setup(root, 'build_ext', '--inplace')[0] == 0
+    assert before == [k.stat().st_mtime_ns
+                      for k in root.glob('build/lib*/**/*' + EXT_SUFFIX)] != []
+
+
+@needs_setup
+@posix_only
+def test_failed_build_does_not_pass_off_the_old_kernel(tmp_path):
+    """build/ still holds the last one, and pip packs what is in there."""
+    root = _copy(tmp_path, pyx=_stub())
+    assert _setup(root, 'build')[0] == 0
+    pyx = root / 'src/voxelcad/_kernels/_fused_parallel.pyx'
+    pyx.write_text(_stub() + 'new = 1\n')
+    code, out = _setup(root, 'build', CC='/bin/false')
+    assert code == 0, out
+    assert 'installed WITHOUT its compiled kernel' in out
+    assert not list(root.glob('build/lib*/**/*' + EXT_SUFFIX))
+
+
+@needs_setup
+def test_wheel_carries_kernel_and_source(tmp_path):
+    root = _copy(tmp_path, pyx=_stub())
+    code, out = _setup(root, 'bdist_wheel')
+    assert code == 0, out
+    wheel, = (root / 'dist').glob('*.whl')
+    site = tmp_path / 'site'
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(site / 'src')
+    pyx = site / 'src/voxelcad/_kernels/_fused_parallel.pyx'
+    assert pyx.exists()
+    assert _state(site) == 'True None'
+    pyx.write_text('another = 1\n')
+    assert _state(site).startswith('False ' + STALE)
+
+
 # --- Run time ---
 
 SMOOTH = """
@@ -234,11 +439,14 @@ def test_kernel_of_another_python_is_recognized(tmp_path):
 
 @needs_setup
 def test_outdated_kernel_is_not_half_used(tmp_path):
-    """A kernel without the newest functions counts as missing altogether."""
+    """A kernel that lacks a function counts as missing altogether."""
     root = _copy(tmp_path)
-    # A .py stands in for the old kernel: it imports the same way
-    (root / 'src/voxelcad/_kernels/_fused_parallel.py').write_text(
-        "evaluate_and_pack_cube = evaluate_and_pack_sphere = len\n")
+    folder = root / 'src/voxelcad/_kernels'
+    for source in folder.glob('*.pyx'):
+        stamp = _build_help().source_stamp(source)
+        source.with_suffix('.py').write_text(
+            "evaluate_and_pack_cube = evaluate_and_pack_sphere = len\n"
+            f"SOURCE_STAMP = {stamp!r}\n")
     out = _python(root, """
 import voxelcad._kernels as k
 print(k.CYTHON_AVAILABLE, k.evaluate_and_pack_cube, k.KERNEL_IMPORT_ERROR)
@@ -287,8 +495,8 @@ def _installed(tmp_path, direct_url):
 
 
 def _command(package_dir):
-    from voxelcad._kernels import _build_help
-    return _build_help.build_command(_build_help.find_install(package_dir))
+    help_ = _build_help()
+    return help_.build_command(help_.find_install(package_dir))
 
 
 PIP = f'{sys.executable} -m pip install -v --force-reinstall --no-deps '
@@ -306,12 +514,15 @@ PIP = f'{sys.executable} -m pip install -v --force-reinstall --no-deps '
     (None, 'git+https://github.com/cversek/voxelcad'),
 ], ids=['git', 'archive', 'folder-gone', 'unknown'])
 @posix_only
-def test_command_for_an_installed_copy(tmp_path, direct_url, source):
+def test_command_for_an_installed_copy(
+        tmp_path, monkeypatch, direct_url, source):
+    monkeypatch.setattr(_build_help(), '_use_uv', lambda: False)
     assert _command(_installed(tmp_path, direct_url)) == PIP + source
 
 
 @posix_only
 def test_command_for_a_folder_and_an_editable_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(_build_help(), '_use_uv', lambda: False)
     root = tmp_path / 'checkout'
     (root / 'src').mkdir(parents=True)
     (root / 'setup.py').write_text('')
@@ -329,6 +540,38 @@ def test_command_for_a_folder_and_an_editable_install(tmp_path, monkeypatch):
     assert _command(editable) == PIP + '-e ' + str(root)
 
 
+def _without_pip(monkeypatch, uv):
+    help_ = _build_help()
+    find_spec, which = help_.importlib.util.find_spec, help_.shutil.which
+    monkeypatch.setattr(help_.importlib.util, 'find_spec', lambda name:
+                        None if name == 'pip' else find_spec(name))
+    monkeypatch.setattr(help_.shutil, 'which', lambda name, **kw:
+                        uv if name == 'uv' else which(name, **kw))
+    return help_
+
+
+@posix_only
+def test_command_in_a_uv_environment(tmp_path, monkeypatch):
+    """uv venv makes environments without pip."""
+    help_ = _without_pip(monkeypatch, uv='/usr/bin/uv')
+    command = ('uv pip install -v --python ' + sys.executable
+               + ' --reinstall-package voxelcad --no-deps ')
+    package = {'kind': 'package', 'source': 'git+https://x.org/v@1'}
+    assert help_.build_command(package) == command + 'git+https://x.org/v@1'
+    editable = {'kind': 'editable', 'source': str(tmp_path)}
+    assert help_.build_command(editable) == command + f'-e {tmp_path}'
+    assert not [m for m in help_.find_missing(package) if 'pip' in m]
+
+
+@posix_only
+def test_neither_pip_nor_uv(monkeypatch):
+    help_ = _without_pip(monkeypatch, uv=None)
+    package = {'kind': 'package', 'source': 'x'}
+    assert help_.build_command(package) == PIP + 'x'
+    assert [m for m in help_.find_missing(package) if 'pip' in m] == [
+        'the Python package pip (python -m ensurepip installs it), or uv']
+
+
 @posix_only
 def test_missing_tools_are_named(tmp_path, monkeypatch):
     from voxelcad._kernels import _build_help
@@ -340,7 +583,7 @@ def test_missing_tools_are_named(tmp_path, monkeypatch):
     assert 'C compiler' in missing
     assert 'Python package Cython' in missing
     assert 'numpy' not in missing
-    assert '_fused_parallel.pyx' in missing
+    assert '*.pyx' in missing
     # pip fetches Cython by itself, and brings the source along
     package = {'kind': 'package', 'source': 'x'}
     monkeypatch.setattr(_build_help.sysconfig, 'get_config_var',

@@ -2,8 +2,8 @@ import numpy as np
 
 import voxelcad.environment as ENV
 
+from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
-from voxelcad.voxel_grid  import VoxelGrid
 from voxelcad._kernels import evaluate_and_pack_cube
 
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END, MEMORY_USAGE
@@ -11,24 +11,16 @@ from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, T
 class Cube(VoxelModel):
     def __init__(self, size, voxel_size=None, center=False, **kwargs):
         super().__init__(**kwargs)
-        self.size = np.array(size)*np.ones(3)
-        # Pad grid by 1 voxel on each side so SDF zero-crossing
-        # never touches the grid boundary (adds 2 voxels per axis)
-        vs = voxel_size if voxel_size is not None else ENV.voxel_size
-        pad = float(np.atleast_1d(vs)[0])
-        #set up grid dimensions
-        if center:
-            sx,sy,sz = self.size/2
-            self.grid = VoxelGrid(xlim=(-sx-pad,sx+pad),
-                                  ylim=(-sy-pad,sy+pad),
-                                  zlim=(-sz-pad,sz+pad),
-                                  voxel_size=voxel_size)
-        else:
-            sx,sy,sz = self.size
-            self.grid = VoxelGrid(xlim=(0-pad,sx+pad),
-                                  ylim=(0-pad,sy+pad),
-                                  zlim=(0-pad,sz+pad),
-                                  voxel_size=voxel_size)
+        self.size = inputs.three(
+            "size", size, "a number above 0, or the three sides in a list, "
+            "such as Cube([40, 30, 20])", single=True, above_zero=True)
+        inputs.flag("center", center, (
+            "For a box give its sides in a list, Cube([40, 30, 20])"))
+        inputs.second_is_voxel_size(voxel_size, self.size, (
+            "For a box give its sides in a list, Cube([40, 30, 20]); to "
+            "center it, center=True"))
+        low = -self.size/2 if center else np.zeros(3)
+        self._set_box(low, low + self.size, voxel_size)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for cube geometry."""

@@ -16,11 +16,14 @@ import voxelcad._kernels as kernels
 from voxelcad import Cube, Cylinder, GyroidCube, Sphere
 from voxelcad.mesh_check import (ThinWallWarning, field_stats, mesh_volume,
                                  warn_if_lost)
+from voxelcad.utils.spectral import compute_butterworth_kernel
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
 
 from .test_export_face_position import FUSED, all_paths
 from .test_export_origin import read_binary_stl
+
+pytestmark = pytest.mark.usefixtures('sampled_first')
 
 
 def _gyroid():
@@ -216,7 +219,7 @@ def test_following_the_advice_ends_the_warnings(voxel_size, part, tmp_path):
 # --- Where and when it warns ------------------------------------------------
 
 def _message(stats, stride=2, shape=(64, 64, 64), origin=(0, 0, 0),
-             voxel=(1.0, 1.0, 1.0)):
+             voxel=(1.0, 1.0, 1.0), filter_first=False):
     """What warn_if_lost says about these numbers, '' for nothing."""
     lims = [(o, o + n * v) for o, n, v in zip(origin, shape, voxel)]
     grid = VoxelGrid(*lims, voxel_size=voxel)
@@ -225,7 +228,7 @@ def _message(stats, stride=2, shape=(64, 64, 64), origin=(0, 0, 0),
             'lost_in_block': 0, 'block': (0, 0, 0), **stats}
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
-        warn_if_lost(full, grid, stride)
+        warn_if_lost(full, grid, stride, filter_first)
     return str(seen[0].message) if seen else ''
 
 
@@ -246,6 +249,28 @@ def test_lost_voxel_limits(stride, limit):
     message = _message({**lost, 'lost_in_block': limit + 1}, stride)
     assert "900 of 1000 filled voxels" in message
     assert f"about {2 * stride} voxels" in message
+
+
+@pytest.mark.parametrize("stride", [2, 3, 4])
+def test_the_width_it_asks_for_comes_out_whole(stride):
+    """With every voxel smoothed: walls and rods, at several places and tilts."""
+    message = _message({'volume': 0.0}, stride, filter_first=True)
+    wall, rod = map(int, re.search(
+        r"about (\d+) voxels, and a round rod (\d+),", message).groups())
+    rng = np.random.default_rng(stride)
+    at = np.stack(np.indices((56, 56, 56)), axis=-1) - 27.5
+    for turn in range(8):
+        axes = np.eye(3) if turn < 3 else np.linalg.qr(
+            rng.normal(size=(3, 3)))[0]
+        x, y, z = np.moveaxis((at - rng.uniform(-3, 3, 3)) @ axes, -1, 0)
+        for V in ((abs(x) < wall / 2) & (abs(y) < 14) & (abs(z) < 14),
+                  (x**2 + y**2 < rod**2 / 4) & (abs(z) < 18)):
+            mesh, seen = _render(_model(V), mc_stride=stride,
+                                 filter_first=True)
+            assert not seen
+            # one piece without a hole
+            assert mesh.connectivity()['RegionId'].max() == 0
+            assert mesh.n_points - 3 * mesh.n_cells // 2 + mesh.n_cells == 2
 
 
 @pytest.mark.parametrize("kw,place", [
@@ -298,7 +323,6 @@ def test_advised_size_keeps_the_shape_of_the_voxel():
 
 
 def test_volume_far_from_the_origin():
-    from voxelcad.utils.spectral import compute_butterworth_kernel
     V = np.zeros((30, 30, 30), dtype=bool)
     V[5:25, 5:25, 5:25] = True
     kern = compute_butterworth_kernel(4, 0.25, 3)['int8']
@@ -319,7 +343,6 @@ def test_volume_far_from_the_origin():
 
 
 def test_stl_volume_far_from_the_origin(tmp_path):
-    from voxelcad.utils.spectral import compute_butterworth_kernel
     V = np.zeros((30, 30, 30), dtype=bool)
     V[5:25, 5:25, 5:25] = True
     stats = {}
@@ -331,6 +354,17 @@ def test_stl_volume_far_from_the_origin(tmp_path):
     assert stats['volume'] == pytest.approx(
         mesh_volume(tri, np.arange(len(tri)).reshape(-1, 3)), rel=1e-7)
     assert stats['volume'] == pytest.approx(8000, rel=0.04)
+
+
+def test_the_default_order(tmp_path):
+    """A lattice that got lost comes out; one of thinner walls still warns."""
+    assert not _export(_gyroid(), tmp_path, filter_first=True)[1]
+    thin = GyroidCube(10.1, lattice_param=0.5, thresh1=-0.3, thresh2=0.3,
+                      center=True, voxel_size=0.3)
+    warning, = _export(thin, tmp_path, filter_first=True)[1]
+    text = str(warning.message)
+    assert "almost nothing" in text and "Use mc_stride=1." in text
+    assert "a wall needs about 3 voxels, and a round rod 4," in text
 
 
 def test_can_be_silenced(tmp_path):
@@ -372,7 +406,7 @@ ORDINARY = {
 
 @pytest.mark.parametrize("name", sorted(ORDINARY))
 def test_ordinary_solids_stay_quiet(name, tmp_path):
-    for kw in ({}, {'mc_stride': 1}):
+    for kw in ({}, {'mc_stride': 1}, {'filter_first': True}):
         _, seen = _export(ORDINARY[name](), tmp_path, **kw)
         assert not seen, [str(w.message) for w in seen]
 
@@ -392,9 +426,11 @@ def test_whole_lattice_with_feather_edges_stays_quiet(tmp_path):
     assert not _export(m, tmp_path)[1]
 
 
+@pytest.mark.parametrize("filter_first", [False, True])
 @pytest.mark.parametrize("n", [32, 96])
-def test_a_sharp_edge_stays_quiet(n, tmp_path):
-    assert not _export(_model(_knife(n)), tmp_path)[1]
+def test_a_sharp_edge_stays_quiet(n, filter_first, tmp_path):
+    assert not _export(_model(_knife(n)), tmp_path,
+                       filter_first=filter_first)[1]
 
 
 # --- The kernels' numbers against a slow and plain count -------------------
@@ -418,7 +454,6 @@ def _slow_lost(V, inside, stride):
 @pytest.mark.parametrize("stride", [1, 2, 3, 4, 10])
 @pytest.mark.parametrize("seed", [0, 1])
 def test_kernel_counts(stride, seed, tmp_path):
-    from voxelcad.utils.spectral import compute_butterworth_kernel
     rng = np.random.default_rng(seed)
     V = np.zeros((37, 30, 41), dtype=bool)      # odd sizes: bits not on bytes
     V[2:9, 3:14, 5:20] = True
@@ -453,14 +488,13 @@ def test_kernel_counts(stride, seed, tmp_path):
     assert stl['lost_in_block'] == max(blocks.values(), default=0)
     assert blocks.get(stl['block'], 0) == stl['lost_in_block']
     plain = field_stats(V, field, stride)
-    assert plain == {c: stl[c] for c in counts}
+    assert [plain[c] for c in counts] == [stl[c] for c in counts]
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
 @pytest.mark.parametrize("end", [0, -1])
 def test_wall_held_by_the_outermost_sample(axis, end):
     """Only the first or the last sample of the axis is inside the mesh."""
-    from voxelcad.utils.spectral import compute_butterworth_kernel
     V = np.zeros((31, 31, 31), dtype=bool)      # samples at 0, 3 .. 30
     np.moveaxis(V, axis, 0)[slice(28, 31) if end else slice(0, 3)] = True
     stats = {}
@@ -477,7 +511,6 @@ def test_trailing_bits_are_not_counted(tmp_path):
     V = np.ones((3, 3, 3), dtype=bool)
     packed = np.packbits(V.ravel(order='F'))
     packed[-1] = 0xFF
-    from voxelcad.utils.spectral import compute_butterworth_kernel
     stats = {}
     kernels.fused_mesh_export(
         packed, 3, 3, 3, compute_butterworth_kernel(4, 0.25, 3)['int8'],

@@ -2,6 +2,7 @@ import os, time
 from dataclasses import dataclass, field
 from typing import OrderedDict, List, Dict, Any, Optional, Tuple
 import numpy as np
+import psutil
 import pyvista as pv
 
 import voxelcad.environment as ENV
@@ -9,10 +10,14 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
-from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
-from voxelcad.mesh_repair import decimate
-from voxelcad.offset import offset_field, smooth_samples
-from voxelcad.voxel_grid import VoxelGrid, UniformGrid
+from voxelcad import inputs
+from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
+                                 mesh_volume, voxel_size_text)
+from voxelcad.mesh_fill import fill
+from voxelcad.mesh_repair import decimate, largest_piece, save_stl
+from voxelcad.mesh_3mf import read_3mf, save_3mf
+from voxelcad.offset import need_scipy, offset_field, smooth_samples
+from voxelcad.voxel_grid import VoxelGrid, UniformGrid, box_after
 
 
 @dataclass
@@ -27,21 +32,171 @@ class ExecutionPlan:
     """Query plan for CSG tree execution.
 
     All leaves render on a common grid via render_on_grid(),
-    then results are combined with byte-level bitwise ops.
+    and are combined with byte-level bitwise ops.
+
+    An operation is (name, left, right).  An operand from 0 on is a leaf; -1 is
+    the result of the first operation, -2 that of the second, and so on.  Each
+    result is used once.
     """
     leaves: List[LeafNode] = field(default_factory=list)
     operations: List[Tuple[str, int, int]] = field(default_factory=list)
     common_grid: Optional['VoxelGrid'] = None
+
+    def volumes_at_once(self):
+        """Packed volumes in memory at the worst moment of rendering."""
+        kept, most = 0, 1
+        for _, left, right in self.operations:
+            kept -= (left < 0) + (right < 0)
+            most = max(most, kept + 3)      # two operands and their result
+            kept += 1
+        return most
 
     def __repr__(self):
         return (f"ExecutionPlan(leaves={len(self.leaves)}, "
                 f"common_grid={'set' if self.common_grid else 'None'})")
 
 
-def _warn_empty(filename):
-    import warnings
-    warnings.warn(f"The part is empty: {filename} holds no triangles",
-                  stacklevel=3)
+#: Voxels of a boolean, or of scaled data, may differ by this factor or less
+MIXED_SIZES = 2.0
+STRETCHED_DATA = 1.5
+
+#: Lowest and highest corner of a box that holds nothing
+_EMPTY_BOX = np.array([[np.inf]*3, [-np.inf]*3])
+
+
+def _box_of(op, a, b):
+    """A box outside which `a op b` cannot fill a voxel, from those of a, b."""
+    if op == 'sub':
+        return a
+    if op == 'and':
+        low, high = np.maximum(a[0], b[0]), np.minimum(a[1], b[1])
+        return np.array((low, high)) if np.all(low <= high) else _EMPTY_BOX
+    return np.array((np.minimum(a[0], b[0]), np.maximum(a[1], b[1])))
+
+
+def _without(a, b):
+    """Bytes of a without those of b, with no third array."""
+    result = np.bitwise_not(b)
+    return np.bitwise_and(a, result, out=result)
+
+
+def _check_fits(grid, volumes=1):
+    """Refuse, before anything is allocated, voxels that memory can't hold."""
+    res = [int(n) for n in grid.res_vector]
+    count = res[0]*res[1]*res[2]
+    # Eight voxels are a byte; the NumPy path makes them as one byte each
+    need = count*volumes/8 + (0 if ENV.use_cython else count)
+    free = psutil.virtual_memory().available
+    # Half of it: the export wants some, and others use the machine too
+    if need <= free/2:
+        return
+    # A little more than needed, for the room around the part
+    larger = 1.05*grid.voxel_size.astype(float)*(2*need/free)**(1/3)
+    step = 10.0**(np.floor(np.log10(larger)) - 1)
+    raise MemoryError(
+        f"This part takes {' x '.join(map(str, res))} = {count:,} voxels, "
+        f"and with them {need/1e9:.4g} GB of memory. That is more than half "
+        f"of the {free/1e9:.4g} GB that are free. Use a larger voxel_size for "
+        f"all that it is made of: {voxel_size_text(np.ceil(larger/step)*step)} "
+        f"would fit, now it is {voxel_size_text(grid.voxel_size)}.")
+
+
+def _warn_if_mixed(a, b):
+    """Tell when a boolean brings together coarse voxels and fine ones.
+
+    The finest size of a tree holds for all of it, so one forgotten voxel_size
+    can cost a thousand times the memory.
+    """
+    def ratio(fine, coarse):
+        return float((coarse/fine).max())
+
+    fine = np.minimum(a.grid.voxel_size, b.grid.voxel_size)
+    coarse = np.maximum(a._coarsest(), b._coarsest())
+    here = ratio(fine, coarse)
+    # Said already where the operands themselves were put together
+    before = max(ratio(m.grid.voxel_size, m._coarsest()) for m in (a, b))
+    if here <= (1 + 1e-6)*max(MIXED_SIZES, before):
+        return
+    size = voxel_size_text(fine)
+    default = np.allclose(fine, ENV.voxel_size)
+    inputs.warn(
+        f"This combines parts with voxel_size={voxel_size_text(coarse)} and "
+        f"voxel_size={size}. The finer one, {size}, is used for all of it: "
+        f"{float((coarse/fine).prod()):,.0f} times as many voxels as with the "
+        f"other. Give both the same voxel_size."
+        + (f" {size} is what a part takes that is made without one, "
+           f"voxelcad.ENV.voxel_size." if default else ""))
+
+
+def _evaluate(model, grid):
+    """Packed voxels of a leaf on any grid."""
+    if isinstance(model, TransformedModel):
+        return model.source.render_on_grid(grid, model.M4inv)
+    return model.render_on_grid(grid)
+
+
+def _fills_a_voxel(model, voxels):
+    """Whether a leaf fills any of the voxels; its middle is tried first."""
+    low, high = model._own_box()
+    middle = (low + high)/2
+    reach = np.minimum((high - low)/2, 64*voxels.voxel_size.astype(float))
+    near = voxels.around(middle - reach, middle + reach, room=1)
+    if _evaluate(model, near).any():
+        return True
+    whole = voxels.around(low, high, room=1)
+    try:
+        _check_fits(whole)
+    except MemoryError:
+        return True                     # nobody knows; don't blame it
+    return bool(_evaluate(model, whole).any())
+
+
+def _too_thin(model, voxels):
+    """The leaf without a filled voxel that left the model empty, or None."""
+    if not model._is_tree:
+        return None if _fills_a_voxel(model, voxels) else model
+    left = _too_thin(model.left, voxels)
+    if model.op == 'sub' or (model.op == 'and' and left is not None):
+        return left
+    right = _too_thin(model.right, voxels)
+    return right if model.op == 'and' or left is not None else None
+
+
+def _warn_empty(filename, model):
+    text = f"The part is empty: {filename} holds no triangles"
+    if model.voxel_data is not None and not model._unpack_volume().any():
+        leaf, whose = model, "its voxels"
+        if model._is_tree:
+            leaf = _too_thin(model, model._tree_grid())
+            shape = leaf.source if isinstance(leaf, TransformedModel) else leaf
+            whose = f"the voxels of the {type(shape).__name__} in it"
+        if leaf is None:
+            text += (". The parts it is made of have filled voxels, but the "
+                     "operations left none of them: a cut took everything "
+                     "away, or parts to intersect don't meet")
+        else:
+            size = model.grid.voxel_size
+            text += (f". None of {whose} is filled: either there is nothing, "
+                     f"or it is all too thin to reach the middle of a voxel "
+                     f"(voxel_size={voxel_size_text(size)}). A wall or rod "
+                     f"needs voxels of half its thickness or less; try "
+                     f"voxel_size={voxel_size_text(size, 4)}")
+    inputs.warn(text)
+
+
+#: A filter that changes nothing, for a field that is smooth already
+_AS_IT_IS = np.ones((1, 1, 1), dtype=np.int8)
+
+
+def _filters_first(filter_first, method, isovalue, mc_stride, cutoff):
+    """Whether to smooth all voxels first.  None is yes, where that can be done;
+    it makes no difference if every voxel is kept, or without a filter."""
+    if filter_first is None:
+        filter_first = method != 'cdt' or isovalue != 0.0
+    elif filter_first and method == 'cdt' and isovalue == 0.0:
+        raise ValueError("filter_first=True smooths the voxels, and "
+                         "method='cdt' a distance field: use method='auto'")
+    return bool(filter_first) and mc_stride > 1 and cutoff > 0
 
 
 def _marching_cubes(scalar_field, spacing, origin, isovalue=0.0):
@@ -67,9 +222,71 @@ def _marching_cubes(scalar_field, spacing, origin, isovalue=0.0):
     return ugrid.contour([isovalue], scalars='scalar_field')
 
 
+def _check_shape(voxel_data, shape, grid):
+    """Refuse voxels that would be read as another part than they are."""
+    if voxel_data.dtype == np.bool_:
+        shape = voxel_data.shape
+    elif voxel_data.ndim > 1:
+        raise TypeError(f"voxel_data must be a boolean array, not "
+                        f"{voxel_data.dtype}: give data.astype(bool), or "
+                        f"data > level")
+    if grid is None or shape is None:
+        return
+    want = tuple(int(n) for n in grid.res_vector)
+    if tuple(shape) != want:
+        raise ValueError(
+            f"voxel_data of shape {tuple(shape)} does not fit a grid of {want} "
+            f"voxels. Take both from the same part, part.grid and "
+            f"part._unpack_volume().")
+
+
+def _check_options(isovalue, lowpass_cutoff, lowpass_order, target_reduction,
+                   mc_stride):
+    """Refuse what would give a wrong part, or none, without a word."""
+    if not np.isfinite(isovalue):
+        raise ValueError(f"isovalue is a distance, not {isovalue}")
+    if not 0 <= lowpass_cutoff <= 0.5:
+        raise ValueError(f"lowpass_cutoff is from 0 (no filter) to 0.5, got "
+                         f"{lowpass_cutoff}")
+    if not 1 <= lowpass_order < np.inf:
+        raise ValueError(f"lowpass_order is a number from 1 on, got "
+                         f"{lowpass_order}")
+    if not 0 <= target_reduction < 1:
+        raise ValueError(f"target_reduction is the share of triangles to "
+                         f"remove, from 0 to less than 1, got "
+                         f"{target_reduction}")
+    if mc_stride < 1 or mc_stride != int(mc_stride):
+        raise ValueError(f"mc_stride is a whole number from 1 on, got "
+                         f"{mc_stride}")
+
+
+def _reduced(mesh, target_reduction):
+    """decimate(), and a warning when that cost the shape or fell short."""
+    small = decimate(mesh, target_reduction)
+    wanted = max(4, round(mesh.n_cells * (1 - target_reduction)))
+    change = small.volume / mesh.volume - 1 if mesh.volume else 0.0
+    said = []
+    if small.n_cells > 1.01 * wanted + 2:
+        said.append(f"{small.n_cells} triangles are left, not {wanted}: every "
+                    f"piece, cavity and hole keeps a few")
+    if abs(change) > 0.05:
+        said.append(f"the volume went from {mesh.volume:.4g} to "
+                    f"{small.volume:.4g}")
+    if said:
+        import warnings
+        warnings.warn(f"target_reduction={target_reduction:g} is too much for "
+                      f"this part: {', and '.join(said)}. Use a smaller one.",
+                      stacklevel=3)
+    return small
+
+
 class VoxelModel:
     # What the mesh in pv_surf was made with, see render_surface_mesh()
     _surf_cache = {}
+    # Box of the part itself, see _own_box()
+    _box = None
+    # Whether it is made of others, see CSGModel
+    _is_tree = False
 
     def __init__(self,
                  grid = None,
@@ -81,6 +298,8 @@ class VoxelModel:
                  pv_surf = None,
                  ):
         self.grid = grid
+        if voxel_data is not None:
+            _check_shape(voxel_data, _voxel_shape, grid)
         # Auto-pack bool arrays for 8x storage reduction (F-order: Z-slices contiguous)
         if voxel_data is not None and voxel_data.dtype == np.bool_:
             self._voxel_shape = voxel_data.shape
@@ -92,6 +311,87 @@ class VoxelModel:
         self.mesh_data    = mesh_data
         self.pv_vol       = pv_vol
         self.pv_surf      = pv_surf
+
+    @classmethod
+    def from_mesh(cls, mesh, voxel_size=None, grid=None):
+        """A part from a closed surface, such as an STL file, to edit or combine.
+
+        A voxel is filled when its center is inside.  Cavities stay empty, and
+        solids that overlap become one.  Detail finer than a voxel is lost.
+
+        Args:
+            mesh: PyVista PolyData, or the name of a .3mf file or of one
+                PyVista reads (.stl, .ply, .obj). In mm; a 3MF file says its
+                unit. It must be closed.
+            voxel_size: As for the primitives: one size or three, by default
+                the global one.
+            grid: A VoxelGrid to fill, in place of the box of the mesh with an
+                empty voxel all round.
+        """
+        if isinstance(mesh, (str, os.PathLike)):
+            name = os.fspath(mesh)
+            is_3mf = os.path.splitext(name)[1].lower() == '.3mf'
+            mesh = read_3mf(name) if is_3mf else pv.read(name)
+        if grid is None:
+            if mesh.n_cells == 0:
+                raise ValueError("The mesh has no triangles")
+            if not np.isfinite(mesh.points).all():
+                raise ValueError("Every point of the mesh must be finite; "
+                                 "this one has nan or infinite coordinates")
+            size = ENV.voxel_size if voxel_size is None else voxel_size
+            pad = inputs.voxel_size(size)
+            low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
+            high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
+            grid = VoxelGrid(*zip(low, high), voxel_size=size)
+            inner = 1
+        elif voxel_size is not None:
+            raise TypeError("A grid has its own voxel size: give one or the "
+                            "other")
+        else:
+            inner = 0
+        _check_fits(grid)
+        part = cls(grid=grid, voxel_data=fill(mesh, grid),
+                   _voxel_shape=tuple(int(n) for n in grid.res_vector))
+        edge = inner*grid.compute_size_vector()/grid.res_vector
+        part._box = grid.box() + (edge, -edge)
+        return part
+
+    def _set_box(self, low, high, voxel_size, room=0.0):
+        """Give a shape its box, and a grid around it.
+
+        The grid has a voxel more on each side, so that the zero-crossing of
+        the distance field never touches its border, and `room` besides.
+        """
+        size = inputs.voxel_size(
+            ENV.voxel_size if voxel_size is None else voxel_size)
+        self._box = np.array((low, high), dtype=float)
+        pad = float(size[0]) + room
+        self.grid = VoxelGrid(*zip(self._box[0] - pad, self._box[1] + pad),
+                              voxel_size=size)
+
+    def _own_box(self):
+        """Lowest and highest corner of the part, without the room around it.
+
+        No voxel outside is filled.  Of an array that is the whole grid.
+        """
+        return self.grid.box() if self._box is None else self._box
+
+    def _tree_grid(self):
+        """The grid that a boolean with this part has to take in."""
+        return self.grid
+
+    def _coarsest(self):
+        """The largest voxel_size of the parts this one is made of."""
+        return self.grid.voxel_size
+
+    def _data_stretch(self):
+        """How many times larger voxels that are data became, 0 without any.
+
+        A shape can be evaluated at any voxel; an array only be looked up.
+        """
+        shape = (type(self)._render_cython is not VoxelModel._render_cython
+                 or type(self)._render_numpy is not VoxelModel._render_numpy)
+        return 0.0 if shape else 1.0
 
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""
@@ -260,6 +560,7 @@ class VoxelModel:
             return self.voxel_data
         if self.grid is None:
             self.construct_grid()
+        _check_fits(self.grid)
         TIMING_START("render_volume")
         LOGGER.info(f"{self.__class__.__name__} -> render_volume")
         self.voxel_data = self.render_on_grid(self.grid)
@@ -376,7 +677,7 @@ class VoxelModel:
                                 lowpass_order=4,
                                 cache=True, only_largest_component=False,
                                 target_reduction=0.0, mc_stride=1,
-                                method='auto'):
+                                method='auto', filter_first=None):
         """Extract smooth surface mesh from binary voxel volume.
 
         Two methods available:
@@ -399,18 +700,26 @@ class VoxelModel:
                 Higher = sharper cutoff, more ringing near thin features.
             cache: If True, keep the mesh in self.pv_surf and return it again
                 when the same options are asked for. Other options make a
-                new mesh, which takes its place.
-            only_largest_component: If True, keep only the largest
-                connected component.
+                new mesh, which takes its place. So does a new array in
+                voxel_data; changing the array in place is not noticed, and
+                returns the old mesh.
+            only_largest_component: If True, keep only the piece that encloses
+                the most volume, with its cavities.
             target_reduction: Fraction of triangles to remove (0.0-0.95).
                 0.0 = no decimation (default), 0.9 = reduce to 10%.
                 Uses quadric error metric decimation (single pass).
             mc_stride: Subsample factor for SDF computation. stride=2
                 computes distance transform at half resolution (8x fewer
-                voxels). A wall needs about 2 * mc_stride voxels to come out
+                voxels). A wall needs about mc_stride + 1 voxels to come out
                 whole; a ThinWallWarning tells when part of the solid is
-                missing from the mesh.
+                missing from the mesh, a ClosedGapWarning when slots, holes or
+                channels are closed in it.
             method: 'auto', 'cdt', or 'fast_smooth'.
+            filter_first: With mc_stride above 1, smooth all voxels and then
+                keep every mc_stride-th (the default). False smooths only
+                those that are kept: thin walls and gaps can fall between
+                them. Method 'cdt' has no such choice, except for an offset
+                surface.
 
         Returns:
             PyVista PolyData surface mesh.
@@ -424,6 +733,10 @@ class VoxelModel:
             raise ValueError(
                 f"Unknown method {method!r}. "
                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
+        _check_options(isovalue, lowpass_cutoff, lowpass_order,
+                       target_reduction, mc_stride)
+        filter_first = _filters_first(filter_first, method, isovalue,
+                                      mc_stride, lowpass_cutoff)
         if method == 'auto':
             method = 'fast_smooth' if isovalue == 0.0 else 'cdt'
         if method == 'fast_smooth' and isovalue != 0.0:
@@ -442,20 +755,22 @@ class VoxelModel:
         # Everything that shapes the mesh. target_reduction does not: it is
         # applied to the cached mesh.
         options = (method, float(isovalue), float(lowpass_cutoff),
-                   lowpass_order, mc_stride, bool(only_largest_component))
+                   lowpass_order, mc_stride, bool(only_largest_component),
+                   filter_first)
         if cache and self.pv_surf is not None and (
                 supplied or (self._surf_cache['options'] == options
                              and self._surf_cache['voxels'] is self.voxel_data
                              and self._surf_cache['grid'] is self.grid)):
             # The mesh is no better the second time
             if not supplied and self._surf_cache['stats'] is not None:
-                warn_if_lost(self._surf_cache['stats'], self.grid, mc_stride)
+                check_mesh(self._surf_cache['stats'], self.grid, mc_stride,
+                           filter_first)
             if target_reduction > 0 and self.pv_surf.n_cells > 0:
                 _t0 = time.time()
                 n_before = self.pv_surf.n_cells
                 LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
                             f"target_reduction={target_reduction})...")
-                result = decimate(self.pv_surf, target_reduction)
+                result = _reduced(self.pv_surf, target_reduction)
                 LOGGER.info(f"\t...decimated to {result.n_cells} tris "
                             f"in {time.time()-_t0:.2f} s")
                 return result
@@ -472,7 +787,9 @@ class VoxelModel:
         if method == 'fast_smooth':
             # Try fully fused path (streaming, no intermediate SDF volume)
             from voxelcad._kernels import fused_mesh_export as _fused_me
-            if _fused_me is not None:
+            from voxelcad._kernels import fused_scale_convolve as _fused_sc
+            if _fused_me is not None and not (filter_first
+                                              and _fused_sc is None):
                 _t0 = time.time()
                 rx, ry, rz = self.grid.res_vector
                 vsv = self.grid.voxel_size_vector
@@ -482,10 +799,16 @@ class VoxelModel:
                 LOGGER.info(f"\tFused mesh export on ({rx},{ry},{rz}) "
                             f"stride={mc_stride} cutoff={lowpass_cutoff}...")
                 ox, oy, oz = self._world_origin()
+                field, weights = None, kern['int8']
+                if filter_first:
+                    field = _fused_sc(self.voxel_data, rx, ry, rz,
+                                      kern['int8_fine'], stride=mc_stride,
+                                      filter_first=True)
+                    weights = _AS_IT_IS
                 verts, faces = _fused_me(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
+                    self.voxel_data, rx, ry, rz, weights,
                     vsv[0], vsv[1], vsv[2],
-                    stride=mc_stride, isovalue=isovalue,
+                    stride=mc_stride, isovalue=isovalue, sdf_input=field,
                     ox=ox, oy=oy, oz=oz, stats=stats)
                 LOGGER.info(f"\t...fused mesh completed in "
                             f"{time.time()-_t0:.1f} s "
@@ -503,8 +826,6 @@ class VoxelModel:
             else:
                 # Fallback: 3-stage (scale+convolve -> MC below)
                 _t0 = time.time()
-                from voxelcad._kernels import (
-                    fused_scale_convolve as _fused_sc)
                 if _fused_sc is None:
                     from voxelcad._kernels import kernel_error
                     raise kernel_error(
@@ -518,8 +839,9 @@ class VoxelModel:
                 LOGGER.info(f"\tFused scale+convolve on ({rx},{ry},{rz}) "
                             f"stride={mc_stride} cutoff={lowpass_cutoff}...")
                 scalar_field = _fused_sc(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
-                    stride=mc_stride)
+                    self.voxel_data, rx, ry, rz,
+                    kern['int8_fine' if filter_first else 'int8'],
+                    stride=mc_stride, filter_first=filter_first)
                 # Strip padding for stride=1 (matches CDT path convention)
                 if mc_stride == 1:
                     scalar_field = scalar_field[1:-1, 1:-1, 1:-1].copy()
@@ -529,18 +851,20 @@ class VoxelModel:
                             f"dtype={scalar_field.dtype}")
         elif isovalue != 0.0:
             # Offset surface: a field of true distances that is zero on it
+            need_scipy()
             _t0 = time.time()
             from voxelcad._kernels import fused_scale_convolve as _fused_sc
             from voxelcad.utils.spectral import compute_butterworth_kernel
             kern = compute_butterworth_kernel(
-                order=lowpass_order, cutoff=lowpass_cutoff, radius=3)['int8']
+                order=lowpass_order, cutoff=lowpass_cutoff,
+                radius=3)['int8_fine' if filter_first else 'int8']
             V = self._unpack_volume()
             if _fused_sc is not None:
                 rx, ry, rz = self.grid.res_vector
                 own = _fused_sc(self.voxel_data, rx, ry, rz, kern,
-                                stride=mc_stride)
+                                stride=mc_stride, filter_first=filter_first)
             else:
-                own = smooth_samples(V, kern, mc_stride)
+                own = smooth_samples(V, kern, mc_stride, filter_first)
             # The surface of the part itself, as 'fast_smooth' makes it, with
             # the center of the first sample at 0
             spacing = self.grid.voxel_size_vector.astype('float64') * mc_stride
@@ -550,7 +874,7 @@ class VoxelModel:
             own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
             own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
                                    if len(own_faces) else 0.0)
-            warn_if_lost(own_stats, self.grid, mc_stride)
+            check_mesh(own_stats, self.grid, mc_stride, filter_first)
             scalar_field, room = offset_field(
                 own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,
                 own_surf.points, own_faces)
@@ -617,10 +941,11 @@ class VoxelModel:
                     raise kernel_error(
                         "render_surface_mesh() without scipy",
                         instead="Or install scipy: pip install scipy")
-                V = self._unpack_volume()
-                if mc_stride > 1:
-                    V = V[::mc_stride, ::mc_stride, ::mc_stride].copy()
-                    V = np.pad(V, 1, mode='constant', constant_values=False)
+                # With a border of empty samples, also at stride 1: a solid that
+                # reaches the end of the grid has its surface there
+                V = np.pad(self._unpack_volume()[
+                    ::mc_stride, ::mc_stride, ::mc_stride], 1)
+                border = 1
                 LOGGER.info(f"\tscipy CDT fallback on {V.shape} volume "
                             f"(stride={mc_stride})...")
                 scalar_field = (
@@ -695,15 +1020,21 @@ class VoxelModel:
             if stats is not None:
                 stats['volume'] = 0.0 if pv_surf.n_cells == 0 else mesh_volume(
                     pv_surf.points, pv_surf.faces.reshape(-1, 4)[:, 1:])
-        if stats is not None:
-            warn_if_lost(stats, self.grid, mc_stride)
         if only_largest_component and pv_surf.n_points > 0:
             _t0 = time.time()
             LOGGER.info(f"\textracting largest component "
                         f"({pv_surf.n_cells} tris)...")
-            pv_surf = pv_surf.extract_largest()
+            before = pv_surf
+            pv_surf = largest_piece(before)
+            if stats is not None:
+                stats.update(left_out_stats(
+                    before, pv_surf, self.voxel_data, self._voxel_shape,
+                    self.grid, mc_stride))
+            del before
             LOGGER.info(f"\t...extracted ({pv_surf.n_cells} tris) "
                         f"in {time.time()-_t0:.2f} s")
+        if stats is not None:
+            check_mesh(stats, self.grid, mc_stride, filter_first)
         # Cache the full-resolution mesh before decimation
         if cache:
             self.pv_surf = pv_surf
@@ -716,7 +1047,7 @@ class VoxelModel:
             n_before = pv_surf.n_cells
             LOGGER.info(f"\tdecimating mesh ({n_before} tris, "
                         f"target_reduction={target_reduction})...")
-            pv_surf = decimate(pv_surf, target_reduction)
+            pv_surf = _reduced(pv_surf, target_reduction)
             LOGGER.info(f"\t...decimated to {pv_surf.n_cells} tris "
                         f"in {time.time()-_t0:.2f} s")
         t1 = time.time()
@@ -889,9 +1220,19 @@ class VoxelModel:
         LOGGER.info(f"END plot, total time: {time.time()-t0:.1f} s")
 
     def export(self, filename, **kwargs):
+        """Write the surface of the part to a .stl or .3mf file.
+
+        Args:
+            filename: Text or a path; its ending, in small letters or
+                capitals, picks the format.
+            **kwargs: The options of render_surface_mesh(), but mc_stride is 2
+                if not given. For STL also compute_normals, True if not
+                given.
+        """
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")
-        basepath, ext = os.path.splitext(filename)
+        filename = os.fsdecode(filename)
+        ext = os.path.splitext(filename)[1].lower()
         if ext == ".stl":
             isovalue = kwargs.pop('isovalue', 0.0)
             lowpass_cutoff = kwargs.pop('lowpass_cutoff', 0.25)
@@ -902,15 +1243,28 @@ class VoxelModel:
             mc_stride = kwargs.pop('mc_stride', 2)
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
+            filter_first = kwargs.pop('filter_first', None)
+            if kwargs:
+                raise TypeError(f"export() has no option "
+                                f"{', '.join(map(repr, sorted(kwargs)))}")
+            if method not in ('auto', 'cdt', 'fast_smooth'):
+                raise ValueError(f"Unknown method {method!r}. "
+                                 f"Use 'auto', 'cdt', or 'fast_smooth'.")
+            _check_options(isovalue, lowpass_cutoff, lowpass_order,
+                           target_reduction, mc_stride)
+            filter_first = _filters_first(filter_first, method, isovalue,
+                                          mc_stride, lowpass_cutoff)
             # Lazy render guard — fused path needs packed voxel_data
             if self.voxel_data is None:
                 self.render_volume()
             # Fully fused STL: packed bits -> STL file (no intermediates)
             from voxelcad._kernels import fused_stl_export as _fused_stl
             from voxelcad._kernels import compute_sdf_cdt as _cdt_stl
+            from voxelcad._kernels import fused_scale_convolve as _smooth
             use_fused_packed = (
                 _fused_stl is not None
                 and method in ('auto', 'fast_smooth')
+                and not (filter_first and _smooth is None)
             )
             use_fused_cdt = (
                 _fused_stl is not None
@@ -928,8 +1282,14 @@ class VoxelModel:
                     order=lowpass_order, cutoff=lowpass_cutoff, radius=3)
                 vsv = self.grid.voxel_size_vector
                 ox, oy, oz = self._world_origin()
-                _sdf_arg = None
-                if use_fused_cdt:
+                _sdf_arg, weights = None, kern['int8']
+                if filter_first:
+                    LOGGER.info(f"\tsmooth all voxels + fused STL export...")
+                    _sdf_arg = _smooth(self.voxel_data, rx, ry, rz,
+                                       kern['int8_fine'], stride=mc_stride,
+                                       filter_first=True)
+                    weights = _AS_IT_IS
+                elif use_fused_cdt:
                     LOGGER.info(f"\tCDT + fused STL export...")
                     _sdf_arg = _cdt_stl(
                         self.voxel_data, rx, ry, rz, mc_stride)
@@ -937,7 +1297,7 @@ class VoxelModel:
                     LOGGER.info(f"\tfused STL export (no intermediate volumes)...")
                 stats = {} if isovalue == 0.0 else None
                 n_tris = _fused_stl(
-                    self.voxel_data, rx, ry, rz, kern['int8'],
+                    self.voxel_data, rx, ry, rz, weights,
                     vsv[0], vsv[1], vsv[2], filename,
                     stride=mc_stride, isovalue=isovalue,
                     compute_normals=int(compute_normals),
@@ -946,14 +1306,10 @@ class VoxelModel:
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
                 if stats is not None:
-                    warn_if_lost(stats, self.grid, mc_stride)
+                    check_mesh(stats, self.grid, mc_stride, filter_first)
                 if n_tris == 0:
-                    _warn_empty(filename)
+                    _warn_empty(filename, self)
             else:
-                if _fused_stl is None:
-                    LOGGER.warning(
-                        "fused_stl_export unavailable, falling back to "
-                        "render_surface_mesh + save")
                 surf_mesh = self.render_surface_mesh(
                     isovalue=isovalue,
                     lowpass_cutoff=lowpass_cutoff,
@@ -963,19 +1319,28 @@ class VoxelModel:
                     target_reduction=target_reduction,
                     mc_stride=mc_stride,
                     method=method,
+                    filter_first=filter_first,
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                if surf_mesh.n_cells > 0:
-                    surf_mesh.save(filename)
-                else:
-                    # VTK writes no file without triangles
-                    with open(filename, 'wb') as f:
-                        f.write(bytes(84))
-                    _warn_empty(filename)
+                save_stl(surf_mesh, filename)
+                if surf_mesh.n_cells == 0:
+                    _warn_empty(filename, self)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
+        elif ext == ".3mf":
+            # The format has no normals; the defaults are those of STL
+            kwargs.pop('compute_normals', None)
+            surf_mesh = self.render_surface_mesh(
+                **{'mc_stride': 2, **kwargs})
+            _t0 = time.time()
+            LOGGER.info(f"\tsaving 3MF ({surf_mesh.n_cells} tris)...")
+            save_3mf(surf_mesh, filename)
+            if surf_mesh.n_cells == 0:
+                _warn_empty(filename, self)
+            LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
-            raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
+            raise ValueError(f"export() writes .stl and .3mf files, by the "
+                             f"end of the name; got {filename!r}")
         LOGGER.info(f"END export, total time: {time.time()-t0:.1f} s")
 
     def test_points(self, X, Y, Z):
@@ -1023,16 +1388,12 @@ class VoxelModel:
         return I,J,K
 
     def translate(self, v):
-        v = np.asarray(v, dtype='float64')
-        M4 = np.eye(4)
+        v = inputs.three("The way to translate()", v,
+                         "three numbers, [x, y, z]")
+        M4, M4inv = np.eye(4), np.eye(4)
         M4[:3, 3] = v
-        M4inv = np.eye(4)
         M4inv[:3, 3] = -v
-        new_grid = VoxelGrid(xlim=self.grid.xlim + v[0],
-                             ylim=self.grid.ylim + v[1],
-                             zlim=self.grid.zlim + v[2],
-                             voxel_size=self.grid.voxel_size)
-        return TransformedModel(self, M4, M4inv, new_grid)
+        return self._transform(M4, M4inv)
 
     def rotate_x(self, degrees, **kwargs):
         return self.rotate([1.0,0,0], degrees, **kwargs)
@@ -1046,7 +1407,12 @@ class VoxelModel:
     def rotate(self, v, degrees, return_matrices=False):
         #REF: https://en.wikipedia.org/wiki/Rotation_matrix
         #    "Rotation matrix from axis and angle"
-        v = np.array(v)
+        v = inputs.three("The axis of rotate(axis, degrees)", v,
+                         "three numbers, such as [0, 0, 1]")
+        if not v.any():
+            raise ValueError("The axis of rotate(axis, degrees) must not be "
+                             "[0, 0, 0]: [0, 0, 1] turns around Z")
+        inputs.number("degrees", degrees)
         u = v/np.linalg.norm(v)
         ux,uy,uz = u
         theta = np.radians(degrees)
@@ -1072,105 +1438,168 @@ class VoxelModel:
             return m
 
     def scale(self, v):
-        v = v*np.ones(3,dtype="float32")
-        S    = np.array(((v[0],0,0),(0,v[1],0),(0,0,v[2])))
-        Sinv = np.array(((1.0/v[0],0,0),(0,1.0/v[1],0),(0,0,1.0/v[2])))
-        m = self.apply_transformation(S,Sinv)
+        wanted = "a number other than 0, or three of them, [x, y, z]"
+        name = "The factor of scale()"
+        v = inputs.three(name, v, wanted, single=True)
+        if not v.all():
+            raise ValueError(f"{name} must be {wanted}, got {v.tolist()}")
+        m = self.apply_transformation(np.diag(v), np.diag(1.0/v))
+        stretch = m._data_stretch()
+        if stretch > STRETCHED_DATA and np.abs(v).max() > 1:
+            inputs.warn(
+                f"This part holds voxels from a mesh or an array, and scaled "
+                f"up they are {stretch:.3g} times as large: their steps will "
+                f"show. Scale the mesh before from_mesh(), or start from a "
+                f"voxel_size {stretch:.3g} times smaller.")
         LOGGER.debug(f"scale: type={type(m).__name__}, grid={m.grid!r}")
         return m
 
     def apply_transformation(self, M, Minv):
-        """Return a lazy TransformedModel (deferred materialization).
+        """Return the part transformed, without rendering it.
 
         Args:
             M: 3x3 forward transform matrix
             Minv: 3x3 inverse transform matrix
         """
         # Embed 3x3 into 4x4 homogeneous
-        M4 = np.eye(4)
+        M4, M4inv = np.eye(4), np.eye(4)
         M4[:3, :3] = M
-        M4inv = np.eye(4)
         M4inv[:3, :3] = Minv
-        C = self.grid.compute_box_corner_vectors()
-        Ct = np.dot(C, M.T)
-        xlim = (Ct[:,0].min(), Ct[:,0].max())
-        ylim = (Ct[:,1].min(), Ct[:,1].max())
-        zlim = (Ct[:,2].min(), Ct[:,2].max())
-        new_grid = VoxelGrid(xlim, ylim, zlim,
-                             voxel_size=self.grid.voxel_size)
-        return TransformedModel(self, M4, M4inv, new_grid)
+        return self._transform(M4, M4inv)
 
-    def _ensure_rendered(self):
-        """Ensure voxel_data is populated (render if needed)."""
-        if self.voxel_data is None:
-            self.render_volume()
+    def _transform(self, M4, M4inv):
+        """The part moved by a 4x4 matrix, given with its inverse."""
+        return TransformedModel(self, M4, M4inv, self.grid.transformed(M4))
 
-    def _same_grid_op(self, other, np_op):
-        """Tier 1: byte-level boolean op for same-grid operands."""
-        self._ensure_rendered()
-        other._ensure_rendered()
-        packed = np_op(self.voxel_data, other.voxel_data)
-        return VoxelModel(grid=self.grid, voxel_data=packed,
-                          _voxel_shape=self._voxel_shape)
+    def _combine(self, op, sign, other):
+        """self op other, evaluated when it is needed."""
+        if not isinstance(other, VoxelModel):
+            raise TypeError(
+                f"part {sign} other: other must be a part as well, such as "
+                f"Cube(5) or a | b, got {other!r}")
+        _warn_if_mixed(self, other)
+        result = CSGModel(self, op, other)
+        if (self.voxel_data is not None and other.voxel_data is not None
+                and self.grid.same_grid(other.grid)):
+            # Same voxels on both sides: combine the bytes right away
+            result._set_rendered(self.grid, CSGModel._BYTEWISE_OP_MAP[op](
+                self.voxel_data, other.voxel_data))
+        return result
 
     def __or__(self, other):
-        if (self.voxel_data is not None and other.voxel_data is not None
-                and self.grid.same_grid(other.grid)):
-            return self._same_grid_op(other, np.bitwise_or)
-        return CSGModel(self, 'or', other, self.grid | other.grid)
+        return self._combine('or', '|', other)
 
     def __and__(self, other):
-        if (self.voxel_data is not None and other.voxel_data is not None
-                and self.grid.same_grid(other.grid)):
-            return self._same_grid_op(other, np.bitwise_and)
-        grid = self.grid & other.grid
-        if not self.grid.overlaps(other.grid):
-            # Nothing in common, and the box around both could be huge
-            shape = tuple(int(r) for r in grid.res_vector)
-            return VoxelModel(grid=grid, voxel_data=np.zeros(shape, bool))
-        return CSGModel(self, 'and', other, grid)
+        return self._combine('and', '&', other)
 
     def __xor__(self, other):
-        if (self.voxel_data is not None and other.voxel_data is not None
-                and self.grid.same_grid(other.grid)):
-            return self._same_grid_op(other, np.bitwise_xor)
-        return CSGModel(self, 'xor', other, self.grid | other.grid)
+        return self._combine('xor', '^', other)
 
     def __sub__(self, other):
-        _sub_op = lambda a, b: np.bitwise_and(a, np.bitwise_not(b))
-        if (self.voxel_data is not None and other.voxel_data is not None
-                and self.grid.same_grid(other.grid)):
-            packed = _sub_op(self.voxel_data, other.voxel_data)
-            return VoxelModel(grid=self.grid, voxel_data=packed,
-                              _voxel_shape=self._voxel_shape)
-        return CSGModel(self, 'sub', other, self.grid)
+        return self._combine('sub', '-', other)
 
     def __invert__(self):
-        self._ensure_rendered()
-        packed = np.bitwise_not(self.voxel_data)
-        return VoxelModel(grid=self.grid, voxel_data=packed,
-                          _voxel_shape=self._voxel_shape)
+        """What the box of the part holds besides the part."""
+        from voxelcad.cube import Cube
+        low, high = self._own_box()
+        if not np.all(low < high):
+            return self - self
+        block = Cube(high - low, center=True)
+        block._set_box((low - high)/2, (high - low)/2, self.grid.voxel_size)
+        there, back = np.eye(4), np.eye(4)
+        there[:3, 3] = (low + high)/2
+        back[:3, 3] = -there[:3, 3]
+        # On the grid of the part, so that its voxels stay the same ones
+        result = TransformedModel(block, there, back, self.grid) - self
+        result.render_volume()
+        return result
+
+
+def _on_part_of_grid(model, grid):
+    """model.render_on_grid(), evaluated only where the model is.
+
+    Of three hundred holes in a plate, each then takes its own few voxels and
+    not those of the plate.  The grid must be widened().
+    """
+    part = grid.around(*model._own_box(), room=1)
+    packed = _evaluate(model, part)
+    if part is grid:
+        return packed
+    nx, ny, nz = grid.res_vector.astype(int)
+    px, py, pz = part.res_vector.astype(int)
+    _, (x, y, z) = part._part_of
+    whole = np.zeros(nx//8*ny*nz, dtype=np.uint8)
+    whole.reshape(nz, ny, nx//8)[z:z + pz, y:y + py, x//8:(x + px)//8] = (
+        packed.reshape(pz, py, px//8))
+    return whole
+
+
+def _without_added_columns(packed, grid, wanted):
+    """The packed voxels of a widened() grid on the one it was made from."""
+    if grid is wanted:
+        return packed
+    nx, ny, nz = grid.res_vector.astype(int)
+    keep = int(wanted.res_vector[0])
+    rows = packed.reshape(nz, ny, nx//8)
+    # 64 slices at a time, whole bytes for any size
+    return np.concatenate([
+        np.packbits(np.unpackbits(rows[z:z + 64], axis=2)[:, :, :keep])
+        for z in range(0, nz, 64)])
 
 
 class CSGModel(VoxelModel):
     """Lazy boolean combination — defers materialization until consumption.
 
     At render time, all leaves render on a common grid via render_on_grid(),
-    then results are combined with byte-level bitwise ops.
+    and are combined with byte-level bitwise ops.
+
+    The voxels are those of the box around all leaves, at the finest voxel
+    size; `grid` is the block of them that the result can fill, with some room.
+    A large cutter therefore costs no memory.  A transform goes down to the
+    leaves: shapes are evaluated in their new place, not resampled.
     """
 
     _BYTEWISE_OP_MAP = {
         'or':  np.bitwise_or,
         'and': np.bitwise_and,
         'xor': np.bitwise_xor,
-        'sub': lambda a, b: np.bitwise_and(a, np.bitwise_not(b)),
+        'sub': _without,
     }
 
-    def __init__(self, left, op, right, grid):
-        super().__init__(grid=grid)
+    def __init__(self, left, op, right):
         self.left = left
         self.op = op
         self.right = right
+        self._all_voxels = left._tree_grid() | right._tree_grid()
+        self._box = _box_of(op, left._own_box(), right._own_box())
+        self._coarsest_size = np.maximum(left._coarsest(), right._coarsest())
+        self._rendered = None
+        super().__init__(grid=self._all_voxels.around(*self._box))
+
+    def _set_rendered(self, grid, packed):
+        self.grid = grid
+        self.voxel_data = self._rendered = packed
+        self._voxel_shape = tuple(int(r) for r in grid.res_vector)
+
+    @property
+    def _is_tree(self):
+        """False once voxel_data was replaced by hand: then it is the part."""
+        return self.voxel_data is None or self.voxel_data is self._rendered
+
+    def _tree_grid(self):
+        return self._all_voxels if self._is_tree else self.grid
+
+    def _own_box(self):
+        return self._box if self._is_tree else self.grid.box()
+
+    def _coarsest(self):
+        return self._coarsest_size if self._is_tree else self.grid.voxel_size
+
+    def _data_stretch(self):
+        if not self._is_tree:
+            return 1.0
+        return max(leaf.model._data_stretch()
+                   for leaf in self._plan_execution().leaves)
 
     def _collect_leaves(self, leaves, ops):
         """Recursively collect leaf models and operations (postfix order).
@@ -1187,13 +1616,13 @@ class CSGModel(VoxelModel):
         sum landed on a stale leaf rather than the intended op result.
         See upstream issue #3.
         """
-        if isinstance(self.left, CSGModel):
+        if self.left._is_tree:
             left_ref = self.left._collect_leaves(leaves, ops)
         else:
             left_ref = len(leaves)
             leaves.append(LeafNode(self.left, self.left.grid))
 
-        if isinstance(self.right, CSGModel):
+        if self.right._is_tree:
             right_ref = self.right._collect_leaves(leaves, ops)
         else:
             right_ref = len(leaves)
@@ -1204,16 +1633,9 @@ class CSGModel(VoxelModel):
         return -(op_idx + 1)
 
     def _plan_execution(self):
-        """Build execution plan: collect leaves, compute common grid."""
-        plan = ExecutionPlan()
+        """Build execution plan: leaves, operations, and the grid for them."""
+        plan = ExecutionPlan(common_grid=self.grid)
         self._collect_leaves(plan.leaves, plan.operations)
-        if not plan.leaves:
-            return plan
-        # Common grid = union of all leaf grids
-        union_grid = plan.leaves[0].grid
-        for leaf in plan.leaves[1:]:
-            union_grid = union_grid | leaf.grid
-        plan.common_grid = union_grid
         return plan
 
     def render_volume(self):
@@ -1222,38 +1644,43 @@ class CSGModel(VoxelModel):
             return self.voxel_data
 
         plan = self._plan_execution()
-        common_grid = plan.common_grid or self.grid
+        _check_fits(plan.common_grid, plan.volumes_at_once())
 
         TIMING_START("render_volume_csg")
+        grid = plan.common_grid.widened()
+        results = {}
 
-        # Render all leaves onto common grid
-        rendered = []
-        for leaf in plan.leaves:
-            if isinstance(leaf.model, TransformedModel):
-                packed = leaf.model.source.render_on_grid(common_grid, leaf.model.M4inv)
-            else:
-                packed = leaf.model.render_on_grid(common_grid)
-            rendered.append(packed)
+        def operand(ref):
+            """A leaf is rendered when it is needed, a result then dropped."""
+            return (results.pop(ref) if ref < 0
+                    else _on_part_of_grid(plan.leaves[ref].model, grid))
 
-        # Postfix combination with byte-level ops.
-        # Operand refs: >=0 → leaf index; <0 → op result, position = N + (-ref - 1).
-        n_leaves = len(rendered)
-        stack = list(rendered)
+        for k, (op, left, right) in enumerate(plan.operations):
+            results[-(k + 1)] = self._BYTEWISE_OP_MAP[op](
+                operand(left), operand(right))
 
-        def _resolve(ref):
-            return ref if ref >= 0 else n_leaves + (-ref - 1)
-
-        for op, left_ref, right_ref in plan.operations:
-            result = self._BYTEWISE_OP_MAP[op](
-                stack[_resolve(left_ref)], stack[_resolve(right_ref)]
-            )
-            stack.append(result)
-
-        self.voxel_data = stack[-1]
-        self._voxel_shape = tuple(int(r) for r in common_grid.res_vector)
-        self.grid = common_grid
+        self._set_rendered(plan.common_grid, _without_added_columns(
+            results.popitem()[1], grid, plan.common_grid))
         TIMING_END("render_volume_csg")
         return self.voxel_data
+
+    def _transform(self, M4, M4inv):
+        """The same operations on transformed leaves."""
+        if not self._is_tree:
+            return super()._transform(M4, M4inv)
+        plan = self._plan_execution()
+        # A part that is used twice stays one part
+        moved = {id(leaf.model): leaf.model._transform(M4, M4inv)
+                 for leaf in plan.leaves}
+        results = {}
+
+        def operand(ref):
+            return (results.pop(ref) if ref < 0
+                    else moved[id(plan.leaves[ref].model)])
+
+        for k, (op, left, right) in enumerate(plan.operations):
+            results[-(k + 1)] = CSGModel(operand(left), op, operand(right))
+        return results.popitem()[1]
 
 
 class TransformedModel(VoxelModel):
@@ -1273,48 +1700,27 @@ class TransformedModel(VoxelModel):
         """Delegate to source with inverse transform."""
         if self.voxel_data is not None:
             return self.voxel_data
+        _check_fits(self.grid)
         self.voxel_data = self.source.render_on_grid(self.grid, self.M4inv)
         self._voxel_shape = tuple(int(r) for r in self.grid.res_vector)
         return self.voxel_data
 
-    def _transform_corners(self, source, M4):
-        """Compute new bounding grid from transformed source corners."""
-        C = source.grid.compute_box_corner_vectors()
-        Ch = np.hstack([C, np.ones((C.shape[0], 1))])
-        Ct = (M4 @ Ch.T).T[:, :3]
-        xlim = (Ct[:,0].min(), Ct[:,0].max())
-        ylim = (Ct[:,1].min(), Ct[:,1].max())
-        zlim = (Ct[:,2].min(), Ct[:,2].max())
-        return VoxelGrid(xlim, ylim, zlim,
-                         voxel_size=source.grid.voxel_size)
+    def _own_box(self):
+        return box_after(self.source._own_box(), self.M4)
 
-    def apply_transformation(self, M, Minv):
-        """Compose: convert 3x3 to 4x4, then compose with existing."""
-        M4_new = np.eye(4)
-        M4_new[:3, :3] = M
-        M4inv_new = np.eye(4)
-        M4inv_new[:3, :3] = Minv
-        composed_M4 = M4_new @ self.M4
-        composed_M4inv = self.M4inv @ M4inv_new
-        new_grid = self._transform_corners(self.source, composed_M4)
-        return TransformedModel(self.source, composed_M4, composed_M4inv, new_grid)
+    def _data_stretch(self):
+        return (self.source._data_stretch()
+                * float(np.linalg.norm(self.M4[:3, :3], 2)))
 
-    def translate(self, v):
-        """Compose translation into the transform chain."""
-        T = np.eye(4)
-        T[:3, 3] = v
-        Tinv = np.eye(4)
-        Tinv[:3, 3] = -np.array(v)
-        composed_M4 = T @ self.M4
-        composed_M4inv = self.M4inv @ Tinv
-        new_grid = self._transform_corners(self.source, composed_M4)
-        return TransformedModel(self.source, composed_M4, composed_M4inv, new_grid)
+    def _transform(self, M4, M4inv):
+        """Compose with the matrix that is there: the source stays the same."""
+        M4, M4inv = M4 @ self.M4, self.M4inv @ M4inv
+        return TransformedModel(self.source, M4, M4inv,
+                                self.source.grid.transformed(M4))
 
 
 def union_all(models):
     u = models[0]
-    print(f"union_all #{0}: u.grid.sv: {u.grid.compute_size_vector()}")
-    for i,m in enumerate(models[1:]):
+    for m in models[1:]:
         u |= m
-        print(f"union_all #{i+1}: u.grid.sv: {u.grid.compute_size_vector()}")
     return u

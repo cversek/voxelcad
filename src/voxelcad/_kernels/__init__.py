@@ -14,6 +14,9 @@ Users read the state with voxelcad.ENV.kernel_status().
 from voxelcad._kernels import _build_help
 
 try:
+    # Another version may have the same functions with other arguments, and
+    # would fail in the middle of an export
+    _build_help.check_kernels()
     from ._fused_parallel import (
         evaluate_and_pack_cube,
         evaluate_and_pack_sphere,
@@ -28,10 +31,12 @@ try:
         sweep_mc_mesh,
         fused_stl_export,
         fused_mesh_export,
+        connected_labels,
         lowest_along_axis,
         _detect_p_cores,
         _get_optimal_threads,
     )
+    from ._decimate import collapse_edges
     CYTHON_AVAILABLE = True
     KERNEL_IMPORT_ERROR = None
 except Exception as exc:
@@ -39,8 +44,8 @@ except Exception as exc:
     # or RuntimeError. The reason is kept for kernel_error() and ENV.
     CYTHON_AVAILABLE = False
     KERNEL_IMPORT_ERROR = _build_help.explain_import_error(exc)
-    # Kernel function references: None when unavailable. All of them, since an
-    # outdated kernel fails halfway through the import above.
+    # Kernel function references: None when unavailable. All of them, since a
+    # kernel that lacks one fails halfway through the import above.
     evaluate_and_pack_cube = None
     evaluate_and_pack_sphere = None
     evaluate_and_pack_cylinder = None
@@ -54,6 +59,8 @@ except Exception as exc:
     sweep_mc_mesh = None
     fused_stl_export = None
     fused_mesh_export = None
+    connected_labels = None
+    collapse_edges = None
     lowest_along_axis = None
 
 
@@ -134,4 +141,6 @@ __all__ = [
     'sweep_mc_mesh',
     'fused_stl_export',
     'fused_mesh_export',
+    'connected_labels',
+    'collapse_edges',
 ]

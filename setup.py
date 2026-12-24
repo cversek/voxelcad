@@ -13,8 +13,10 @@ export raises an error that says how to build the kernel. An explicit
 (working with Craig Wm. Versek <cversek@gmail.com>)
 """
 
+import glob
 import os
 import platform
+import runpy
 import subprocess
 import tempfile
 
@@ -22,7 +24,11 @@ from setuptools import setup, Extension
 from setuptools.command.build_ext import build_ext
 from setuptools.errors import CompileError
 
-KERNEL = "voxelcad._kernels._fused_parallel"
+# Each .pyx in there becomes a module of the same name
+KERNEL_DIR = "src/voxelcad/_kernels"
+# The package itself cannot be imported here, it needs numpy and more
+source_stamp = runpy.run_path(
+    os.path.join(KERNEL_DIR, "_build_help.py"))['source_stamp']
 
 OPENMP_PROBE = """
 #include <omp.h>
@@ -35,6 +41,24 @@ int main(void) {
 """
 PLAIN_PROBE = "int main(void) { return 0; }\n"
 PYTHON_PROBE = "#include <Python.h>\n" + PLAIN_PROBE
+
+# Added to the copy of the .pyx that is compiled. A C string, since Cython
+# compresses its own ones and is_current() looks for the stamp in the file.
+STAMP_LINES = """
+cdef extern from *:
+    '''
+    static const char voxelcad_source_stamp[] = "{stamp}";
+    #ifdef _OPENMP
+    static const int voxelcad_openmp = 1;
+    #else
+    static const int voxelcad_openmp = 0;
+    #endif
+    '''
+    const char voxelcad_source_stamp[]
+    const int voxelcad_openmp
+OPENMP = bool(voxelcad_openmp)
+SOURCE_STAMP = voxelcad_source_stamp.decode("ascii")
+"""
 
 NO_OPENMP = {'compile': [], 'link': [], 'include': [], 'library': []}
 
@@ -81,21 +105,55 @@ class BuildKernel(build_ext):
             ext.optional = not required
         # A kernel left in build/ may be the broken one that a reinstall is to
         # replace, and "up to date" only compares file times
-        self.force = self.force or not required
+        self.force = (self.force or not required
+                      or not all(map(self.is_current, self.extensions)))
+        declared = [ext.sources for ext in self.extensions]
+        kernels = ', '.join(ext.name for ext in self.extensions)
         try:
             self.prepare_extensions()
         except Exception as exc:
             if required:
-                raise CompileError(f"cannot build {KERNEL}: {exc}")
-            self.warn(f"cannot build {KERNEL}: {exc}")
+                raise CompileError(f"cannot build {kernels}: {exc}")
+            self.warn(f"cannot build {kernels}: {exc}")
         else:
             super().build_extensions()
+        # Commands that run after this one list the sources of the package
+        for ext, sources in zip(self.extensions, declared):
+            ext.sources = sources
         for ext in self.extensions:
-            if not os.path.exists(self.get_ext_fullpath(ext.name)):
+            if not self.is_current(ext):
                 self.warn(
                     f"VoxelCAD is installed WITHOUT its compiled kernel "
                     f"({ext.name}), see the messages above. Rendering will be "
                     f"slow and the default smoothing export will not work.")
+                # One of another source would only be refused at the import, with
+                # that for a reason and not what went wrong here
+                if os.path.exists(self.get_ext_fullpath(ext.name)):
+                    os.remove(self.get_ext_fullpath(ext.name))
+
+    def is_current(self, ext):
+        """True if the kernel is built, and from the source as it is now."""
+        try:
+            with open(self.get_ext_fullpath(ext.name), 'rb') as f:
+                return source_stamp(ext.sources[0]).encode() in f.read()
+        except OSError:
+            return False
+
+    def write_stamped_source(self, source):
+        """Copy the .pyx to the build folder, with its stamp added.
+
+        The kernel then has a SOURCE_STAMP, which voxelcad compares with the
+        .pyx next to it when it is imported (_build_help.is_stale).
+        """
+        path = os.path.join(self.build_temp, os.path.basename(source))
+        lines = STAMP_LINES.format(stamp=source_stamp(source))
+        with open(source, 'rb') as f:
+            text = f.read() + lines.encode()
+        os.makedirs(self.build_temp, exist_ok=True)
+        if self.force or not os.path.exists(path):
+            with open(path, 'wb') as f:
+                f.write(text)
+        return path
 
     def prepare_extensions(self):
         """Fill in what depends on this machine: flags, headers, C sources."""
@@ -111,6 +169,7 @@ class BuildKernel(build_ext):
             raise RuntimeError(
                 f"{exc} (install it first: pip install numpy Cython)")
         for ext in self.extensions:
+            ext.sources = [self.write_stamped_source(ext.sources[0])]
             ext.include_dirs += [np.get_include()] + omp['include']
             ext.library_dirs += omp['library']
             ext.extra_compile_args += omp['compile']
@@ -156,12 +215,13 @@ class BuildKernel(build_ext):
 setup(
     ext_modules=[
         Extension(
-            KERNEL,
-            ["src/voxelcad/_kernels/_fused_parallel.pyx"],
+            "voxelcad._kernels." + os.path.basename(source)[:-len(".pyx")],
+            [source],
             extra_compile_args=['-O3'],
             # Suppress NumPy 2.0 deprecation warnings
             define_macros=[('NPY_NO_DEPRECATED_API', 'NPY_1_7_API_VERSION')],
-        ),
+        )
+        for source in sorted(glob.glob(os.path.join(KERNEL_DIR, "*.pyx")))
     ],
     cmdclass={'build_ext': BuildKernel},
 )

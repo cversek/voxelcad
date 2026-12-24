@@ -3,7 +3,10 @@
 What is measured
 ----------------
 The *local thickness* at a voxel is the diameter of the largest ball that lies
-inside the solid and contains the voxel.  It is not the distance to the
+inside the solid and contains the voxel, rounded down to a size that a wall can
+have: whole voxels.  A ball has room up to the middle of the nearest empty
+voxel, so it can be nearly a voxel wider than the size it counts as, and all of
+it counts.  Local thickness is not the distance to the
 surface: that is small at the skin of any wall, however thick the wall is.
 
 The ball of diameter d is a set of voxels: those whose centres lie within d/2
@@ -13,8 +16,8 @@ between two, and the ball is at least d wide, counted in whole voxels.  So
 - a wall n voxels thick along an axis measures exactly n voxels, odd or even;
 - thicknesses are whole numbers of voxels.  Oblique walls are right to about
   one voxel, small round parts can read 1.6 voxels low (tested, not proved);
-- a sharp edge is thin.  No ball reaches into the corner of a cube, so a few
-  voxels there measure less than the cube.
+- a sharp edge is thin.  No large ball reaches into the corner of a cube: the
+  last voxel there measures 3 voxels at most, however large the cube.
 
 Removing thin walls keeps the voxels with a local thickness of `min_wall` or
 more.  That is a union of morphological openings, one for each ball at least
@@ -29,6 +32,7 @@ because it samples too few voxels, are what voxelcad.ThinWallWarning is about.
 """
 import itertools
 import math
+import warnings
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -67,6 +71,9 @@ def _load(voxels, voxel_size, name="voxels"):
     if V.ndim != 3:
         raise ValueError(f"{name} must be a 3D boolean array or a VoxelModel, "
                          f"got an array of shape {V.shape}")
+    if V.dtype.kind in 'fc' and not np.isfinite(V).all():
+        raise ValueError(f"{name} has values that are nan or infinite, which "
+                         f"are neither solid nor empty")
     if voxel_size is None:
         raise ValueError("voxel_size is needed with an array")
     return V.astype(bool, copy=False), _voxel_size(voxel_size)
@@ -282,8 +289,9 @@ def _covered(balls, a):
 def _largest(room, centres):
     """For _covered(): the largest ball around each of these centres.
 
-    Also when only a smaller one was asked for, because a smaller ball reaches
-    all of it by moving about inside.
+    Also when only a smaller one was asked for: whatever this one covers lies
+    in a ball of at least that size.  So a part that is opened for one size
+    keeps what it keeps for a larger one.
     """
     if not centres.any():
         return None
@@ -495,7 +503,8 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
         sub_spec_before, sub_spec_after: solid below min_wall, of the input
             and, measured again, of the result
-        retained_fraction: solid that is left
+        retained_fraction: solid that is left. Look at it even if one piece is
+            left: a lattice can go altogether and leave its solid base
         largest_component_before, largest_component_fraction: the largest
             connected piece as a share of the solid, of the input and of the
             result. If it drops, the opening has cut the part into pieces.
@@ -520,18 +529,33 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
 # --- the void ---------------------------------------------------------------
 
+def _holds(grid, other, h):
+    """Whether a grid reaches as far as another one, to half a voxel."""
+    (low, high), (low2, high2) = grid.box(), other.box()
+    return np.all(low2 >= low - h / 2) and np.all(high2 <= high + h / 2)
+
+
 def _load_porous(solid, envelope, voxel_size):
-    """Return (solid, interior void, voxel size)."""
+    """Return (solid, interior void, voxel size, own).
+
+    own cuts the voxels of the solid out of the arrays: those of a boolean
+    leave out empty space that its operands reach into.
+    """
     S, h = _load(solid, voxel_size, "solid")
+    own = np.s_[:, :, :]
     if _is_model(solid) and _is_model(envelope):
         ours, theirs = solid.grid, envelope.grid
-        for lim, other, d in zip((ours.xlim, ours.ylim, ours.zlim),
-                                 (theirs.xlim, theirs.ylim, theirs.zlim), h):
-            if other[0] < lim[0] - d / 2 or other[1] > lim[1] + d / 2:
+        if not _holds(ours, theirs, h):
+            whole, start = ours._part_of or (ours, None)
+            if not _holds(whole, theirs, h):
                 raise ValueError(
                     "The envelope is larger than the grid of the solid, so "
                     "part of the void would not be seen. Make the solid on a "
                     "grid that holds the envelope, or pass two arrays.")
+            ours, inner = whole, S
+            own = tuple(slice(a, a + n) for a, n in zip(start, S.shape))
+            S = np.zeros(whole.res_vector.astype(int), dtype=bool)
+            S[own] = inner
         packed = envelope.render_on_grid(ours)
         E = np.unpackbits(packed)[:S.size].reshape(S.shape, order='F')
         E = E.astype(bool)
@@ -540,17 +564,25 @@ def _load_porous(solid, envelope, voxel_size):
     if E.shape != S.shape:
         raise ValueError(f"solid and envelope must have the same shape, got "
                          f"{S.shape} and {E.shape}")
-    return S, E & ~S, h
+    if not E.any():
+        raise ValueError("The envelope is empty")
+    void = E & ~S
+    if not void.any():
+        warnings.warn("There is no void in the envelope to look at: the part "
+                      "has no pores, or the envelope lies inside it",
+                      stacklevel=3)
+    return S, void, h, own
 
 
 def _reached(S, h, size, label):
-    """Voxels that a ball of diameter `size` covers, coming from outside.
+    """(reached, fits): voxels that a ball of diameter `size` covers.
 
-    The ball starts outside the grid, moves from voxel to voxel along the axes
-    and never overlaps the solid.
+    reached  coming from outside. The ball starts outside the grid, moves from
+             voxel to voxel along the axes and never overlaps the solid;
+    fits     wherever it has room, whether it can get there or not.
     """
     if size > max(n * v for n, v in zip(S.shape, h)) * (1 + SAME_SIZE):
-        return np.zeros_like(S)
+        return np.zeros_like(S), np.zeros_like(S)
     a, dtype = _weights(h)
     # Balls are looked at up to a fixed size, `reach`, the same for a whole
     # range of balls.  Then the places and the balls of a larger one are among
@@ -569,6 +601,7 @@ def _reached(S, h, size, label):
     most = reach + 2
     pad = [int(np.ceil(most / 2 * h.max() / v)) + 2 for v in h]
     free = ~np.pad(S, [(p, p) for p in pad])
+    shut_in = []        # the balls that have room and no way in
 
     def balls():
         for half, room in _rooms(free, a, dtype, most**2 * max(a),
@@ -576,16 +609,21 @@ def _reached(S, h, size, label):
             labels, _ = label(room > _ball(sizes[i], half, h, a)[1])
             # The corner of the padding is outside, with room for every ball
             outside = labels == labels[0, 0, 0]
+            shut_in.append((half, _largest(room, (labels > 0) & ~outside)))
             del labels
             yield half, _largest(room, outside)
 
-    reached = _covered(balls(), a)[
-        tuple(slice(p, p + n) for p, n in zip(pad, S.shape))]
+    inner = tuple(slice(p, p + n) for p, n in zip(pad, S.shape))
+    fits = reached = _covered(balls(), a)[inner]
+    elsewhere = _covered(shut_in, a)
+    if elsewhere is not None:
+        fits = reached | elsewhere[inner]
     if reach > FIRST_REACH:
         # The same from one range to the next: what the largest ball of the
-        # range before cannot reach, this one cannot either
-        reached = reached & _reached(S, h, smaller, label)
-    return reached
+        # range before cannot reach or cover, this one cannot either
+        before = _reached(S, h, smaller, label)
+        reached, fits = reached & before[0], fits & before[1]
+    return reached, fits
 
 
 def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
@@ -597,6 +635,14 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
     narrow, is trapped. A throat of exactly plaster_dia lets it pass, one a
     voxel narrower does not. Void that is narrower than the ball is trapped
     too, also the last bit of a sharp inner corner.
+
+    So there are two kinds of trapped void. Where the ball has room but no way
+    in it is *blocked*: that is a pocket the plaster leaves empty, and what
+    makes a casting fail. Where the ball never fits it is *narrow*: every
+    lattice has some of that in its corners.
+
+    A voxel is solid at its middle. Detail of about one voxel is not judged
+    reliably: the ball may pass a corner it would touch.
 
     The same question tells whether a liquid carrying particles of that size
     fills a porous part. It is about geometry only, not about fill time or
@@ -616,21 +662,29 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
 
     Returns:
         dict with trapped_pct and accessible_pct, which add up to 100 (0 and
-        100 when there is no void), and with return_map `trapped`, a boolean
-        array. Low trapped_pct means castable.
+        100 when there is no void), and blocked_pct and narrow_pct, which add
+        up to trapped_pct. With return_map also `trapped` and `blocked`,
+        boolean arrays of the voxels of the solid. A blocked_pct of 0 means
+        that no pocket stays empty; a high narrow_pct, that much of the void is
+        finer than the plaster.
     """
     plaster_dia = _length(plaster_dia, "plaster_dia")
     label = _label()
-    S, void, h = _load_porous(solid, envelope, voxel_size)
-    trapped = np.zeros_like(S)
-    pct = 0.0
+    S, void, h, own = _load_porous(solid, envelope, voxel_size)
+    trapped, blocked = np.zeros_like(S), np.zeros_like(S)
+    pct = blocked_pct = 0.0
     if void.any():
         box = _bounding_box(S | void)
-        trapped[box] = void[box] & ~_reached(S[box], h, plaster_dia, label)
-        pct = 100.0 * np.count_nonzero(trapped) / np.count_nonzero(void)
-    result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct)}
+        reached, fits = _reached(S[box], h, plaster_dia, label)
+        trapped[box] = void[box] & ~reached
+        blocked[box] = trapped[box] & fits
+        pct, blocked_pct = (100.0 * np.count_nonzero(m) / np.count_nonzero(void)
+                            for m in (trapped, blocked))
+    result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct),
+              'blocked_pct': float(blocked_pct),
+              'narrow_pct': float(pct) - float(blocked_pct)}
     if return_map:
-        result['trapped'] = trapped
+        result['trapped'], result['blocked'] = trapped[own], blocked[own]
     return result
 
 
@@ -650,7 +704,7 @@ def pore_stats(solid, envelope, voxel_size=None):
         void is in pores this size or smaller) and `max` (largest pore); all 0
         when there is no void.
     """
-    _, void, h = _load_porous(solid, envelope, voxel_size)
+    _, void, h, _ = _load_porous(solid, envelope, voxel_size)
     sizes = np.sort(_local_thickness(void, h)[void])
     if len(sizes) == 0:
         return {'median': 0.0, 'p5': 0.0, 'max': 0.0}
@@ -665,13 +719,16 @@ def pore_stats(solid, envelope, voxel_size=None):
 
 # --- a vendor's rules -------------------------------------------------------
 
-#: Material thinner than a size counts as an edge while it stays this close, as
-#: a share of that size, to material that is not.  A right-angled corner keeps
-#: within 0.37; a wall goes on.  With half a voxel of slack for the counting,
-#: wedges down to 35 degrees pass as edges.
-EDGE_REACH = 0.5
-#: A wire is longer than it is wide by more than this; anything else is a wall.
-WIRE_SLIMNESS = 0.2
+#: How exactly a length is known where the mesh is flat, in mm: what is written
+#: as 0.60 in a drawing comes out of a file as 0.5999998.
+SAME_LENGTH = 1e-4
+#: Rays right through the part that look for shells that cross.
+SHELL_STARTS = 5000
+#: Flat places narrower than this share of the least limit are no features: 0.015 mm
+#: for silver.  Decimation leaves such folds.
+DETAIL = 0.05
+#: Places too thin for a wall and for a wire that are told apart.
+MOST_FAILURES = 20_000
 
 
 @dataclass(frozen=True)
@@ -681,7 +738,8 @@ class VendorRules:
     min_wire_supported is for a wire held at two ends or more, and
     min_wire_unsupported for one that sticks out.  max_file_mb counts MB of
     1000000 bytes.  shrink_pct is for your own allowance: lint() does not
-    look at it.  source says where the numbers were read, and when.
+    look at it.  source says where the numbers were read, and when.  bbox_min
+    is the least size a part must have, None for no such rule.
     """
     name: str
     min_wall: float
@@ -693,6 +751,7 @@ class VendorRules:
     max_file_mb: float
     shrink_pct: float = 0.0
     source: str = ""
+    bbox_min: tuple = None
 
 
 #: For the natural finish.  The polished ones need walls of 0.8 mm:
@@ -704,7 +763,8 @@ SHAPEWAYS_STERLING_SILVER = VendorRules(
     min_wall=0.6, min_wire_unsupported=1.0, min_wire_supported=0.8,
     clearance=0.3, bbox_max=(89.0, 89.0, 100.0), max_parts=2,
     max_file_mb=50.0, shrink_pct=3.0,
-    source="https://www.shapeways.com/materials/silver-925, 2026-12-23")
+    source="https://www.shapeways.com/materials/silver-925, 2026-12-23",
+    bbox_min=(2.4, 2.4, 0.6))
 
 
 @dataclass(frozen=True)
@@ -751,218 +811,191 @@ class Report:
                           f"RESULT: {result}"])
 
 
-def _voxelize(mesh, h):
-    """Voxels whose centres a closed mesh encloses, with an empty border."""
-    from vtkmodules.util.numpy_support import vtk_to_numpy
-    from vtkmodules.vtkImagingStencil import (vtkImageStencilToImage,
-                                              vtkPolyDataToImageStencil)
-    low, high = np.reshape(mesh.bounds, (3, 2)).T
-    # Lengths in a part are often whole numbers of voxels.  A quarter of a
-    # voxel in, no centre then lies on a surface, where it could go either way.
-    origin = low - 0.75 * h
-    shape = np.ceil((high - origin) / h).astype(int) + 2
-    stencil = vtkPolyDataToImageStencil()
-    stencil.SetInputData(mesh)
-    stencil.SetOutputSpacing(*h)
-    stencil.SetOutputOrigin(*origin)
-    stencil.SetOutputWholeExtent(*np.column_stack(
-        [np.zeros(3, int), shape - 1]).ravel().tolist())
-    image = vtkImageStencilToImage()
-    image.SetInputConnection(stencil.GetOutputPort())
-    image.SetInsideValue(1)
-    image.SetOutsideValue(0)
-    image.SetOutputScalarTypeToUnsignedChar()
-    image.Update()
-    values = vtk_to_numpy(image.GetOutput().GetPointData().GetScalars())
-    return values.reshape(shape, order='F').astype(bool)
-
-
-def _too_thin(V, h, limit):
-    """Where V is thinner than limit, sharp edges apart.
-
-    Returns (where, T): a boolean array, and the local thickness up to limit.
-    """
-    from scipy.ndimage import distance_transform_edt
-    T = _local_thickness(V, h, top=limit)
-    where = np.zeros_like(V)
-    sizes = [float(s) for s in np.unique(T) if s > 0]
-    if sizes and sizes[-1] < limit * (1 - SAME_SIZE):
-        sizes.append(limit)             # it is thinner everywhere
-    for size in sizes[1:]:
-        kept = T >= size
-        if not kept.any():
-            where |= V
-            break
-        where |= V & (distance_transform_edt(~kept, sampling=h) >
-                      EDGE_REACH * size + 0.5 * h.max())
-    return where, T
-
-
-def _least(where, T, h, limit):
-    """The least thickness at these places.  Their own rims are thinner still,
-    so each place counts as the thickest spot within the reach of an edge."""
-    from scipy.ndimage import maximum_filter
-    reach = [2 * int(np.ceil(EDGE_REACH * limit / v)) + 1 for v in h]
-    return float(maximum_filter(T, reach)[where].min())
-
-
-def _is_wire(points, sizes, tree):
-    """Do the thin voxels around these points spread along a line only?"""
-    slim = []
-    for at, near in zip(points, tree.query_ball_point(points, 1.5 * sizes)):
-        if len(near) > 3:
-            spread = np.linalg.eigvalsh(np.cov(tree.data[near].T))
-            slim.append(spread[1] / spread[2])
-    return bool(slim) and float(np.median(slim)) < WIRE_SLIMNESS
-
-
-def _thin_features(V, h, limit):
-    """Thin places of V as (kind, thickness): 'wall', 'supported wire' or
-    'unsupported wire'."""
-    from scipy.ndimage import binary_dilation, label
-    from scipy.spatial import cKDTree
-    where, T = _too_thin(V, h, limit)
-    if not where.any():
-        return []
-    touching = np.ones((3, 3, 3), bool)
-    kept = T >= limit * (1 - SAME_SIZE)
-    tree = cKDTree(np.argwhere(V & ~kept) * h)
-    labels, n = label(where, touching)
-    grow = [int(np.ceil(EDGE_REACH * limit / v)) + 2 for v in h]
-    features = []
-    for i in range(1, n + 1):
-        box = tuple(slice(max(0, s.start - g), s.stop + g)
-                    for s, g in zip(_bounding_box(labels == i), grow))
-        mine = labels[box] == i
-        at = np.argwhere(mine)
-        at = at[::max(1, len(at) // 100)] + [s.start for s in box]
-        if _is_wire(at * h, T[tuple(at.T)].astype(float), tree):
-            # Held where it runs into thicker material
-            ends = binary_dilation(mine, touching, max(grow)) & kept[box]
-            ends = binary_dilation(ends, touching, 2)       # one, if in crumbs
-            kind = ('supported wire' if label(ends, touching)[1] > 1
-                    else 'unsupported wire')
-        else:
-            kind = 'wall'
-        features.append((kind, _least(mine, T[box], h, limit)))
-    return features
+def _shells(n_points, faces):
+    """The number of the connected shell each triangle belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    links = coo_matrix((np.ones(2 * len(faces), bool),
+                        (faces[:, :2].ravel(), faces[:, 1:].ravel())),
+                       (n_points, n_points))
+    return connected_components(links, directed=False)[1][faces[:, 0]]
 
 
 def _count_parts(points, faces):
     """Closed shells of a mesh, without those that enclose a cavity."""
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    n = len(points)
-    links = coo_matrix((np.ones(2 * len(faces), bool),
-                        (faces[:, :2].ravel(), faces[:, 1:].ravel())), (n, n))
-    shell = connected_components(links, directed=False)[1][faces[:, 0]]
+    shell = _shells(len(points), faces)
     a, b, c = (points[faces[:, k]].astype(np.float64) for k in range(3))
     volume = np.bincount(shell, np.einsum('ij,ij->i', a, np.cross(b, c)))
     volume = volume[np.unique(shell)] * np.sign(volume.sum())
     return int(np.count_nonzero(volume > 0))
 
 
-def _length_check(rule, thickness, limit, h, none=None):
-    """Compare a thickness, None for `limit or more`, with a limit."""
-    wanted = f">= {limit:.2f} mm"
-    if thickness is None:
-        return Check(rule, None, limit, True,
-                     none or f"{limit:.2f} mm or more", wanted)
-    # A thickness is right to about one voxel
-    passed = (True if round(thickness, 2) >= limit else
-              None if thickness > limit - 1.01 * h.max() else False)
-    return Check(rule, thickness, limit, passed,
-                 f"{thickness:.2f} mm +- {h.max():.2g}", wanted)
+def _length_check(rule, chords, limit, enough=None):
+    """Compare the thinnest places with a limit.
+
+    enough is for a rule with two limits: from there on it holds in any case,
+    and between the two only a person can tell.
+    """
+    enough = limit if enough is None else enough
+    wanted = f">= {limit:.2f} mm" + (
+        f", free {enough:.2f}" if enough > limit else "")
+    if not len(chords):
+        return Check(rule, None, limit, True, "none this thin", wanted)
+    length, slack = chords.length, chords.slack
+    k = int(np.argmin(length))
+    least, off = float(length[k]), float(slack[k])
+    passed = True
+    if np.any(length < enough + slack - SAME_LENGTH):
+        passed = None
+    if np.any(length < limit - slack - SAME_LENGTH):
+        passed = False
+    # 0.598 is not to be printed as 0.60 and then fail
+    misleads = round(least, 2) >= limit > least + SAME_LENGTH
+    digits = 3 if misleads else 2
+    found = f"{least:.{digits}f} mm" if least >= 0.01 else f"{least:.1g} mm"
+    if passed is None and limit <= least and enough > limit:
+        found += ", both ends held?"
+    elif off >= 0.0005:
+        found += f" +- {off:.1g}"
+    return Check(rule, least, limit, passed, found, wanted)
 
 
-def lint(part, rules, voxel_size=None):
+def _shells_check(surface, odd):
+    """Do all shells face outwards, and none cross?  Returns what is wrong."""
+    if not surface.alike:
+        return "some face the wrong way"
+    shell = _shells(len(surface.points), surface.faces)
+    starts = surface.corners.mean(axis=1)
+    # Large triangles first: a start near a corner may lie in the next face
+    sure = np.flatnonzero(~surface.fold)
+    order = sure[np.argsort(-surface.longest[sure], kind='stable')]
+    _, first = np.unique(shell[order], return_index=True)
+    some = np.unique(np.concatenate([order[first],
+                                     sure[::len(sure) // SHELL_STARTS + 1]]))
+    cross = "shells cross" if shell.max() > shell.min() else "it crosses itself"
+    wrong = surface.inside_out(starts[some], surface.normals[some])
+    if wrong.any():
+        each = np.bincount(shell[some]), np.bincount(shell[some], wrong)
+        whole = np.any((each[0] > 0) & (each[1] == each[0]))
+        return "a shell is inside out" if whole else cross
+    if surface.shells_cross(shell):
+        return "shells cross"
+    odd = odd[::len(odd) // SHELL_STARTS + 1]
+    if len(odd) and surface.inside_out(odd[:, :3], odd[:, 3:]).any():
+        return cross
+    return None
+
+
+def lint(part, rules):
     """Check a part against a vendor's rules, and change nothing.
 
     Args:
         part: The mesh to upload (PyVista PolyData, in mm), or a VoxelModel,
             which is checked with the mesh of render_surface_mesh().
         rules: VendorRules, such as SHAPEWAYS_STERLING_SILVER.
-        voxel_size: For a mesh: the voxels its thickness is measured on.
-            Default: a sixth of the thinnest wall. A model is measured on its
-            own voxels.
 
     Returns:
         Report, one Check per rule:
 
         size         the box around the part, which may lie in the vendor's box
                      any way round along the axes
+        least size   the same against the smallest box, if there is one
         closed       no open or non-manifold edge
+        shells       all face outwards, and none cross or overlap
         min wall     the thinnest wall. Sharp edges don't count.
-        supported wire, unsupported wire
-                     the thinnest wire held at two ends or more, and the
-                     thinnest that is not
+        wire         the thinnest wire. Under the limit for a supported wire it
+                     fails. Up to the limit for an unsupported one it is left
+                     open, "LOOK": whether both ends are held is for you to see.
         clearance    the narrowest gap, slot or hole
         parts        separate bodies
         file size    of the binary STL file
 
-        A thickness is right to about one voxel, so what is less than that
-        under the limit gets passed=None, "LOOK". So does everything that needs
-        voxels where the mesh isn't closed. What is a wire and what a wall, and
-        which ends hold it, is a guess from the shape.
+    Thickness is measured with rays from one side of the mesh to the other, and
+    is as exact as the mesh. Every triangle sends some, and large ones are cut
+    up first, so that any round patch of surface as wide as the limit holds a
+    start. They are cut into about 2 million at most. On more than 17000 mm^2
+    of flat surface the patch for a clearance of 0.3 mm is wider: 0.5 mm on the
+    largest block the silver preset allows.
+
+    passed=None, "LOOK", is for what can't be decided: a thickness closer to the
+    limit than the facets of the mesh allow, and any thickness where the mesh
+    isn't closed or its shells are wrong.
     """
     from voxelcad.mesh_repair import _welded, closure_report, stl_bytes
     _label()
-    if _is_model(part):
-        V, h = _load(part, voxel_size)
-        mesh = part.render_surface_mesh()
-    else:
-        h = _voxel_size(rules.min_wall / 6 if voxel_size is None
-                        else voxel_size)
-        V, mesh = None, part
+    mesh = part.render_surface_mesh() if _is_model(part) else part
     n_triangles = mesh.triangulate().n_cells if mesh.n_cells else 0
     if n_triangles == 0:
         raise ValueError("The part is empty: there is nothing to check")
     mesh, faces = _welded(mesh)
     closed = closure_report(mesh)
-    if V is None and closed['watertight']:
-        V = _voxelize(mesh, h)
 
     size = np.reshape(mesh.bounds, (3, 2)) @ [-1.0, 1.0]
-    text = " x ".join(f"{x:.1f}" for x in size) + " mm"
-    checks = [Check(
-        'size', tuple(float(x) for x in size), tuple(rules.bbox_max),
-        bool(np.all(np.sort(size) <= np.sort(rules.bbox_max) * (1 + 1e-6))),
-        text, "<= " + " x ".join(f"{x:g}" for x in rules.bbox_max) + " mm")]
+    text = " x ".join(f"{x:.1f}" if x >= 0.1 else f"{x:.1g}"
+                      for x in size) + " mm"
+    checks = []
+    for rule, box, sense in (('size', rules.bbox_max, 1),
+                             ('least size', rules.bbox_min, -1)):
+        if box is not None:
+            fits = np.sort(size) * sense <= np.sort(box) * (sense + 1e-6)
+            checks.append(Check(
+                rule, tuple(float(x) for x in size), tuple(box),
+                bool(np.all(fits)), text, ("<= " if sense > 0 else ">= ")
+                + " x ".join(f"{x:g}" for x in box) + " mm"))
     bad = closed['open_edges'] + closed['nonmanifold_edges']
     checks.append(Check('closed', bad, 0, closed['watertight'],
                         f"{bad} faulty edges", "none"))
-    limits = {'min wall': ('wall', rules.min_wall),
-              'supported wire': ('supported wire', rules.min_wire_supported),
-              'unsupported wire': ('unsupported wire',
-                                   rules.min_wire_unsupported)}
-    if V is not None:
-        V = V[_bounding_box(V)] if V.any() else V
-        features = _thin_features(
-            np.pad(V, 1), h, max(limit for _, limit in limits.values()))
-        for rule, (kind, limit) in limits.items():
-            found = [t for k, t in features if k == kind]
-            checks.append(_length_check(
-                rule, min(found, default=None), limit, h,
-                None if kind == 'wall' else "none this thin"))
-        room = [int(np.ceil(rules.clearance / v)) + 2 for v in h]
-        where, T = _too_thin(~np.pad(V, [(r, r) for r in room]), h,
-                             rules.clearance)
-        gap = _least(where, T, h, rules.clearance) if where.any() else None
-        checks.append(_length_check('clearance', gap, rules.clearance, h))
+    wires = sorted((rules.min_wire_supported, rules.min_wire_unsupported))
+    trouble = "the mesh is not closed"
+    if closed['watertight']:
+        trouble, walls, wire, gaps = _measure(mesh, faces, rules, wires)
+        checks.append(Check('shells', trouble, None, None if trouble else True,
+                            trouble or "sound", "facing out, apart"))
+    if trouble is None:
+        checks += [_length_check('min wall', walls, rules.min_wall),
+                   _length_check('wire', wire, *wires),
+                   _length_check('clearance', gaps, rules.clearance)]
     else:
-        for rule, limit in [*((r, x) for r, (_, x) in limits.items()),
-                            ('clearance', rules.clearance)]:
-            checks.append(Check(rule, None, limit, None, "the mesh is not closed",
+        for rule, limit in (('min wall', rules.min_wall), ('wire', wires[0]),
+                            ('clearance', rules.clearance)):
+            checks.append(Check(rule, None, limit, None, "not measured",
                                 f">= {limit:.2f} mm"))
     n = _count_parts(np.asarray(mesh.points), faces)
-    checks.append(Check('parts', n, rules.max_parts, n <= rules.max_parts,
-                        f"{n}", f"<= {rules.max_parts}"))
+    # Bodies that overlap may be one part
+    checks.append(Check('parts', n, rules.max_parts, n <= rules.max_parts or (
+        None if trouble and "cross" in trouble else False),
+        f"{n}", f"<= {rules.max_parts}"))
     megabytes = stl_bytes(n_triangles) / 1e6
     checks.append(Check(
         'file size', megabytes, rules.max_file_mb,
         megabytes <= rules.max_file_mb, f"{megabytes:.1f} MB",
         f"<= {rules.max_file_mb:g} MB"))
     return Report(rules, tuple(checks))
+
+
+def _measure(mesh, faces, rules, wires):
+    """(what is wrong with the shells, chords through walls, through wires and
+    through gaps)"""
+    from voxelcad._mesh_rays import (Surface, are_wires, thin_places,
+                                     widths_of_wires)
+    least = min((x for x in (rules.min_wall, *wires, rules.clearance) if x > 0),
+                default=0.0)
+    surface = Surface(mesh, faces, detail=DETAIL * least)
+    if surface.skin > 0.02 * least > 0:
+        return "too far from the origin", None, None, None
+    solid, odd = thin_places(surface, [rules.min_wall, *wires])
+    gaps, odd_too = thin_places(surface, [rules.clearance], outside=True)
+    trouble = _shells_check(surface, np.vstack([odd, odd_too]))
+    if trouble:
+        return trouble, None, None, None
+    # Wire or wall, this fails.  Where it is much, a part of it tells enough.
+    thin = np.flatnonzero(solid.length < min(rules.min_wall, *wires))
+    if len(thin) > MOST_FAILURES:
+        thin = thin[np.argsort(solid.length[thin], kind='stable')]
+        solid = solid[np.setdiff1d(np.arange(len(solid)), np.delete(
+            thin, slice(None, None, len(thin) // MOST_FAILURES + 1)))]
+    wire = are_wires(surface, solid, max(wires))
+    return trouble, solid[~wire], widths_of_wires(surface, solid[wire]), gaps
 
 
 def fit_to_byte_budget(mesh, max_mb):

@@ -28,7 +28,8 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
     order : int
         Butterworth filter order (2, 4, 8, etc.).
     cutoff : float
-        Cutoff frequency in cycles/voxel (0 < cutoff < 0.5).
+        Cutoff frequency in cycles/voxel, up to 0.5. 0 is no filter: a single
+        weight.
     radius : int
         Half-width of the output kernel. The full kernel shape is
         (2*radius+1)^3. Must be large enough to capture the impulse
@@ -42,6 +43,11 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
         'int8' : np.ndarray, same shape, dtype int8
             Quantized kernel: round(float32 * 256).clip(-128, 127).
             For use with int8 SDF input and int16 accumulators.
+        'int8_fine' : np.ndarray, same shape, dtype int8
+            The same weights with the largest at 127. Many weights are under
+            1/512 and are 0 in 'int8'; here they count. The sum differs with
+            the filter: for fused_scale_convolve(filter_first=True), which
+            divides by it.
         'energy_captured' : float
             Fraction of total impulse response energy within the kernel.
     """
@@ -63,8 +69,13 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
     freq_mag = np.sqrt(FX**2 + FY**2 + FZ**2)
     del FX, FY, FZ
     exponent = 2 * order
-    H = (1.0 / (1.0 + (freq_mag / cutoff) ** exponent)).astype(np.float32)
-    D *= H
+    if cutoff > 0:
+        H = 1.0 / (1.0 + (freq_mag / cutoff) ** exponent)
+    elif cutoff == 0:
+        H = np.ones_like(freq_mag)
+    else:
+        raise ValueError(f"cutoff must not be negative, got {cutoff}")
+    D *= H.astype(np.float32)
     impulse_response = irfftn(D, s=(n, n, n)).astype(np.float32)
     del D, H
 
@@ -88,6 +99,9 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
         np.round(kernel_f32 * 256).astype(np.int16),
         -128, 127
     ).astype(np.int8)
+    largest = float(np.abs(kernel_f32).max())
+    fine_i8 = np.round(kernel_f32 * (127 / largest if largest > 0 else 0)
+                       ).astype(np.int8)
     # An odd sum: weights of samples that are +1 or -1 then never add up to 0.
     # A field of exactly 0 at a sample can leave the surface open there.
     if int(kernel_i8.sum()) % 2 == 0:
@@ -96,6 +110,7 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
     return {
         'float32': kernel_f32,
         'int8': kernel_i8,
+        'int8_fine': fine_i8,
         'energy_captured': energy_captured,
     }
 
