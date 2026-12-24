@@ -163,7 +163,9 @@ def _winds_around(point, corners):
 
 
 def largest_piece(mesh):
-    """The largest solid of a mesh, by volume, with its cavities.
+    """The piece of a mesh that encloses the most volume, with its cavities.
+
+    They count in: a thin shell around a loose ball is the larger piece.
 
     A cavity is a closed surface of its own, which faces inward.  It belongs to
     the smallest solid around it: a hollow ball that lies loose in a larger one
