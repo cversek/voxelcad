@@ -1,0 +1,168 @@
+"""Texture a surface by moving the points of its mesh.
+
+Fine texture made as voxels, by a union with small solids, seldom survives
+meshing: what is only a few voxels wide comes out as lace.  Here the finished
+mesh keeps its triangles and each point moves along its normal, by a height
+read from a repeating pattern of flat facets.  No triangle is added or lost,
+so a closed mesh stays closed, whatever the pattern.
+
+Texture last but for decimation: flat facets decimate well, and
+`voxelcad.mesh_repair` says whether the result is still closed.
+"""
+import warnings
+from typing import NamedTuple
+
+import numpy as np
+
+from voxelcad.mesh_repair import _welded
+
+#: A facet needs about this many edges across a period to come out
+EDGES_PER_PERIOD = 4
+
+
+class Tier(NamedTuple):
+    """One layer of texture.  Lengths are in the units of the part.
+
+    period: the distance after which the pattern repeats.
+    amplitude: the height of a peak over the untextured surface.
+    phase: shift along each axis, as a fraction of a period.  A finer tier at
+        phase 0.5 puts its pattern on the facets of a coarser one.
+    sign: +1 raises the pattern out of the surface, -1 cuts it in.
+    """
+    period: float
+    amplitude: float
+    phase: float = 0.0
+    sign: int = 1
+
+
+def _wave(u):
+    """Straight up and down between 0 at whole numbers and 1 half-way."""
+    return 1.0 - np.abs(2.0 * (u - np.floor(u)) - 1.0)
+
+
+def _pyramid(u, v):
+    """Square pyramids side by side."""
+    return np.minimum(_wave(u), _wave(v))
+
+
+def _octahedron(u, v):
+    """Peaks and pits by turns, like the upper half of packed octahedra."""
+    return 0.5 * (_wave(u) + _wave(v))
+
+
+def _cube_corner(u, v):
+    """The corners of stacked cubes seen along their diagonal.
+
+    Like corners lie one period apart, in rows 60 degrees to each other.  The
+    faces are at right angles, as in real cubes, when the amplitude is 0.816
+    of the period.
+
+    The cube coordinates of a point in the plane sum to zero.  Along the
+    diagonal all three grow alike, and the stack ends where their whole parts
+    sum to zero too: after as many steps up as the fractions sum to.
+    """
+    a = 2.0 * u / 3.0 ** 0.5
+    part = np.stack([a, v - 0.5 * a, -v - 0.5 * a])
+    part = part - np.floor(part)
+    steps = np.rint(part.sum(axis=0)).astype(int) % 3
+    left = np.sort(1.0 - part, axis=0)
+    height = np.where(steps == 0, 0.0, np.take_along_axis(
+        left, np.maximum(steps - 1, 0)[None], axis=0)[0])
+    return 1.5 * height             # the highest is 2/3
+
+
+PRIMITIVES = {'cube_corner': _cube_corner, 'pyramid': _pyramid,
+              'octahedron': _octahedron}
+
+
+def _point_normals(points, faces):
+    """Unit normals of the points, each triangle counting by its area."""
+    a, b, c = (points[faces[:, k]] for k in range(3))
+    across = np.cross(b - a, c - a)
+    normals = np.zeros_like(points)
+    for k in range(3):
+        np.add.at(normals, faces[:, k], across)
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    return normals / np.where(length == 0, 1.0, length)
+
+
+def _height(points, normals, tier, pattern):
+    """Height of the pattern at each point, 0 to the amplitude.
+
+    The pattern is flat, so it is laid on the surface along each of the three
+    axes, and the three are mixed by how squarely the surface faces the axis.
+    """
+    if not tier.period > 0:
+        raise ValueError(f"The period must be positive, not {tier.period}")
+    if not tier.amplitude >= 0:
+        raise ValueError(f"The amplitude must not be negative "
+                         f"({tier.amplitude}); sign=-1 cuts the pattern in")
+    if tier.sign not in (1, -1):
+        raise ValueError(f"The sign is +1 or -1, not {tier.sign}")
+    at = points / tier.period + tier.phase
+    share = normals ** 8
+    share = share / np.maximum(share.sum(axis=1, keepdims=True), 1e-300)
+    height = sum(share[:, k] * pattern(at[:, (k + 1) % 3], at[:, (k + 2) % 3])
+                 for k in range(3))
+    return tier.amplitude * height
+
+
+def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
+    """Move the points of a mesh along its normals by a pattern of facets.
+
+    Args:
+        mesh: PyVista PolyData, such as render_surface_mesh() returns.  Its
+            triangles stay the same, and it stays closed if it is.
+        tiers: One Tier or several; their heights add up.
+        primitive: 'cube_corner', 'pyramid' or 'octahedron' (peaks and pits by
+            turns).
+        in_place: Change `mesh` itself and return it.
+
+    Returns:
+        PyVista PolyData with the same points in the same order, moved, and
+        the data that came with the mesh.  No point moves further than the sum
+        of the amplitudes.
+
+    Warns:
+        UserWarning if the triangles are too large for a period: the facets
+        then come out blurred or as a pattern of their own.  Render the mesh
+        from smaller voxels, and decimate after texturing, not before.
+    """
+    if primitive not in PRIMITIVES:
+        raise ValueError(f"Unknown primitive {primitive!r}. Use "
+                         f"{', '.join(map(repr, sorted(PRIMITIVES)))}.")
+    tiers = [tiers] if isinstance(tiers, Tier) else [Tier(*t) for t in tiers]
+    result = mesh.triangulate().copy()      # which shares its points else
+    # Points that coincide must move together, or the surface tears: find the
+    # moves on a mesh where they are one point
+    marked = result.copy()
+    marked.clear_data()
+    marked.cell_data['number'] = np.arange(marked.n_cells)
+    welded, faces = _welded(marked)
+    points = np.asarray(welded.points, dtype=np.float64)
+    normals = _point_normals(points, faces)
+    move = np.zeros(len(points))
+    for tier in tiers:
+        move += tier.sign * _height(points, normals, tier,
+                                    PRIMITIVES[primitive])
+    if len(faces) and tiers:
+        edge = np.median(np.linalg.norm(
+            points[faces[:, 0]] - points[faces[:, 1]], axis=1))
+        finest = min(tier.period for tier in tiers)
+        if edge * EDGES_PER_PERIOD > finest:
+            warnings.warn(
+                f"The triangles are too large for this texture: a period of "
+                f"{finest:g} is {finest / edge:.1f} of their edges, and "
+                f"facets need {EDGES_PER_PERIOD} or more. Use a smaller "
+                f"voxel_size, or a longer period.", stacklevel=2)
+    if len(faces):
+        # Back to the points of the mesh given, through the triangles that
+        # merging left, which keep the order of their corners
+        given = result.faces.reshape(-1, 4)[welded.cell_data['number'], 1:]
+        moved = np.array(result.points, dtype=np.float64)
+        moved[given] = (points + move[:, None] * normals)[faces]
+        result.points = moved.astype(result.points.dtype)
+    if in_place:
+        mesh.copy_from(result)
+        return mesh
+    return result

@@ -1,0 +1,260 @@
+"""Texture by moving the points of a mesh (mesh_texture)."""
+import warnings
+
+import numpy as np
+import pytest
+
+import voxelcad.mesh_texture as mt
+from voxelcad import Cube, GyroidCube, Sphere
+from voxelcad.mesh_repair import closure_report, watertight_to_budget
+from voxelcad.mesh_texture import Tier, displace_texture
+
+pv = pytest.importorskip("pyvista")
+TIER = Tier(period=1.0, amplitude=0.4)
+
+
+@pytest.fixture(scope='module')
+def meshes():
+    return {
+        'cube': Cube(4, voxel_size=0.1, center=True).render_surface_mesh(),
+        'sphere': Sphere(r=2, voxel_size=0.1).render_surface_mesh(),
+        'gyroid': GyroidCube(5, lattice_param=0.3, thresh1=-0.5, thresh2=0.5,
+                             voxel_size=0.1).render_surface_mesh()}
+
+
+SHAPES = ['cube', 'sphere', 'gyroid']
+each_shape = pytest.mark.parametrize('shape', SHAPES)
+each_pattern = pytest.mark.parametrize('pattern', sorted(mt.PRIMITIVES))
+
+
+def triangles(mesh):
+    return mesh.faces.reshape(-1, 4)[:, 1:]
+
+
+def euler(mesh):
+    f = triangles(mesh)
+    edges = np.unique(np.sort(np.vstack(
+        [f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1), axis=0)
+    return len(np.unique(f)) - len(edges) + len(f)
+
+
+# --- the patterns ---
+
+U, V = np.meshgrid(np.linspace(-3, 3, 1201), np.linspace(-3, 3, 1201),
+                   indexing='ij')
+
+
+@each_pattern
+def test_a_pattern_runs_from_0_to_1_without_a_step(pattern):
+    height = mt.PRIMITIVES[pattern](U, V)
+    assert height.min() == pytest.approx(0, abs=0.01)
+    assert height.max() == pytest.approx(1, abs=0.01)
+    for axis in (0, 1):
+        assert np.abs(np.diff(height, axis=axis)).max() < 0.012
+
+
+@pytest.mark.parametrize('pattern,step', [
+    ('pyramid', (1, 0)), ('pyramid', (0, 1)), ('octahedron', (1, 0)),
+    ('octahedron', (0, 1)), ('cube_corner', (0, 1)),
+    ('cube_corner', (3 ** 0.5 / 2, 0.5))])
+def test_a_pattern_repeats_after_one_period(pattern, step):
+    f = mt.PRIMITIVES[pattern]
+    np.testing.assert_allclose(f(U + step[0], V + step[1]), f(U, V), atol=1e-9)
+    half = f(U + step[0] / 2, V + step[1] / 2)
+    assert np.abs(half - f(U, V)).max() > 0.4, "and not sooner"
+
+
+def test_pyramids_meet_in_a_square_grid_and_octahedra_in_points():
+    line = np.linspace(-2, 2, 81)
+    assert np.all(mt._pyramid(line, 0 * line) == 0)
+    assert mt._pyramid(0.5, 0.5) == mt._octahedron(0.5, 0.5) == 1
+    assert mt._octahedron(0.5, 0.0) == 0.5 and mt._octahedron(0.0, 0.0) == 0
+
+
+def test_a_surface_carries_the_pattern_of_the_axis_it_faces():
+    """20 degrees off an axis the other two hardly show; half-way, both do."""
+    at = np.array([[0.3, 0.5, 0.0], [0.3, 0.5, 0.0]])
+    tilt = np.radians([20, 45])
+    normals = np.column_stack([np.sin(tilt), 0 * tilt, np.cos(tilt)])
+    along_z, along_x = mt._pyramid(0.3, 0.5), mt._pyramid(0.5, 0.0)
+    height = mt._height(at, normals, Tier(1.0, 1.0), mt._pyramid)
+    assert height[0] == pytest.approx(along_z, abs=0.001)
+    assert height[1] == pytest.approx((along_z + along_x) / 2)
+
+
+def test_a_normal_counts_each_triangle_by_its_area():
+    points = np.array([[0, 0, 0], [3, 0, 0], [0, 1, 0], [0, 0, 1.0]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3]])
+    normal = mt._point_normals(points, faces)[0]
+    np.testing.assert_allclose(normal, np.array([1, 3, 3]) / 19 ** 0.5)
+
+
+def test_cube_corners_have_three_faces_at_right_angles():
+    """At the amplitude the docstring gives, 0.816 of the period."""
+    u, v = np.random.default_rng(3).uniform(-3, 3, (2, 4000))
+    f, d, k = mt._cube_corner, 1e-6, (2 / 3) ** 0.5
+    slope = np.array([(f(u + d, v) - f(u - d, v)) / (2 * d),
+                      (f(u, v + d) - f(u, v - d)) / (2 * d)]) * k
+    normals = np.column_stack([-slope[0], -slope[1], np.ones(len(u))])
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    faces, counts = np.unique(np.round(normals, 4) + 0.0, axis=0,
+                              return_counts=True)
+    faces = faces[counts > 100]
+    assert len(faces) == 3
+    np.testing.assert_allclose(faces @ faces.T, np.eye(3), atol=1e-3)
+
+
+# --- the issue's invariants ---
+
+@each_shape
+@each_pattern
+def test_the_triangles_stay_and_a_closed_mesh_stays_closed(
+        meshes, shape, pattern):
+    mesh = meshes[shape]
+    done = displace_texture(mesh, [TIER, Tier(0.5, 0.2, 0.5, -1)], pattern)
+    assert closure_report(done)['watertight']
+    np.testing.assert_array_equal(triangles(done), triangles(mesh))
+    assert euler(done) == euler(mesh)
+
+
+def test_an_open_mesh_stays_as_open_as_it_was(meshes):
+    mesh = meshes['sphere'].copy()
+    mesh = pv.PolyData(mesh.points, mesh.faces.reshape(-1, 4)[5:])
+    before = closure_report(mesh)['open_edges']
+    assert before > 0
+    assert closure_report(displace_texture(mesh, TIER))['open_edges'] == before
+
+
+@each_shape
+@each_pattern
+def test_the_area_grows_with_the_amplitude(meshes, shape, pattern):
+    mesh = meshes[shape]
+    areas = [displace_texture(mesh, Tier(1.0, a), pattern).area
+             for a in (0, 0.1, 0.2, 0.4)]
+    assert areas[0] == pytest.approx(mesh.area, rel=1e-5)
+    assert areas == sorted(areas) and areas[-1] > 1.1 * mesh.area
+
+
+def test_cutting_deep_into_a_small_ball_makes_it_smaller():
+    """Why the docstring does not promise that the area always grows."""
+    ball = Sphere(r=1, voxel_size=0.1).render_surface_mesh()
+    done = displace_texture(ball, Tier(3.0, 0.8, 0.5, sign=-1), 'octahedron')
+    assert done.area < ball.area
+
+
+@each_pattern
+def test_no_point_moves_further_than_the_amplitudes(meshes, pattern):
+    mesh = meshes['gyroid']
+    tiers = [TIER, Tier(0.5, 0.2, phase=0.25)]
+    moved = np.linalg.norm(
+        displace_texture(mesh, tiers, pattern).points - mesh.points, axis=1)
+    assert 0.35 < moved.max() <= 0.6 + 1e-5
+
+
+# --- what the tiers mean ---
+
+def test_the_texture_stands_out_and_a_negative_sign_cuts_in(meshes):
+    mesh = meshes['sphere']
+    radius = np.linalg.norm(mesh.points, axis=1)
+    out = np.linalg.norm(displace_texture(mesh, TIER).points, axis=1)
+    cut = np.linalg.norm(
+        displace_texture(mesh, TIER._replace(sign=-1)).points, axis=1)
+    assert (out >= radius - 1e-5).all() and out.max() > 2.3
+    assert (cut <= radius + 1e-5).all() and cut.min() < 1.7
+
+
+def test_a_flat_face_carries_the_pattern_itself(meshes):
+    """Along +z the pattern lies in x and y, at the period and phase given."""
+    mesh = meshes['cube']
+    top = (mesh.points[:, 2] > 1.9) & (
+        np.abs(mesh.points[:, :2]).max(axis=1) < 1.5)
+    assert top.sum() > 500
+    done = displace_texture(mesh, Tier(0.8, 0.3, phase=0.25), 'pyramid')
+    x, y = mesh.points[top, 0], mesh.points[top, 1]
+    want = 0.3 * mt._pyramid(x / 0.8 + 0.25, y / 0.8 + 0.25)
+    np.testing.assert_allclose(
+        done.points[top, 2] - mesh.points[top, 2], want, atol=2e-3)
+
+
+def test_tiers_add_up(meshes):
+    mesh, a, b = meshes['cube'], TIER, Tier(0.5, 0.1, 0.5, -1)
+    both = displace_texture(mesh, [a, b]).points - mesh.points
+    apart = (displace_texture(mesh, a).points
+             + displace_texture(mesh, [b]).points - 2 * mesh.points)
+    np.testing.assert_allclose(both, apart, atol=1e-5)
+
+
+# --- the mesh that goes in ---
+
+def test_a_mesh_read_from_a_file_does_not_tear(tmp_path, meshes):
+    """An STL file gives each triangle points of its own, and in a mesh like
+    that, the three normals at a corner would pull it apart."""
+    points = meshes['cube'].points[triangles(meshes['cube'])].reshape(-1, 3)
+    apart = pv.PolyData(points, np.column_stack(
+        [np.full(len(points) // 3, 3), np.arange(len(points)).reshape(-1, 3)]))
+    assert closure_report(displace_texture(apart, TIER))['watertight']
+
+
+def test_the_points_keep_their_order_and_their_data(meshes):
+    mesh = meshes['sphere'].copy()
+    mesh.point_data['height'] = mesh.points[:, 2]
+    mesh.cell_data['number'] = np.arange(mesh.n_cells)[::-1]
+    done = displace_texture(mesh, TIER)
+    np.testing.assert_array_equal(done.point_data['height'], mesh.points[:, 2])
+    np.testing.assert_array_equal(done.cell_data['number'],
+                                  mesh.cell_data['number'])
+    assert (np.sum(done.points * mesh.points, axis=1) > 0).all()
+
+
+def test_a_triangle_of_no_width_does_no_harm(meshes):
+    """Merging drops it, so the triangles after it change their numbers."""
+    mesh = meshes['sphere']
+    faces = mesh.faces.reshape(-1, 4)
+    flat = [[3, faces[0, 1], faces[0, 1], faces[0, 2]]]
+    done = displace_texture(
+        pv.PolyData(mesh.points, np.vstack([faces[:9], flat, faces[9:]])), TIER)
+    np.testing.assert_allclose(done.points, displace_texture(mesh, TIER).points,
+                               atol=1e-6)
+
+
+def test_the_mesh_is_changed_only_when_asked(meshes):
+    mesh = meshes['sphere'].copy()
+    before = mesh.copy()
+    done = displace_texture(mesh, TIER)
+    assert mesh == before and done is not mesh
+    assert displace_texture(mesh, TIER, in_place=True) is mesh
+    np.testing.assert_array_equal(mesh.points, done.points)
+
+
+def test_no_tiers_and_no_triangles_are_no_error(meshes):
+    np.testing.assert_array_equal(
+        displace_texture(meshes['cube'], []).points, meshes['cube'].points)
+    assert displace_texture(pv.PolyData(), TIER).n_cells == 0
+
+
+def test_triangles_too_large_for_the_period_are_told(meshes):
+    with pytest.warns(UserWarning, match='too large for this texture'):
+        displace_texture(meshes['cube'], [TIER, Tier(0.15, 0.1)])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        displace_texture(meshes['cube'], TIER)
+
+
+@pytest.mark.parametrize('tier', [Tier(0, 1), Tier(-1, 1), Tier(1, -0.1),
+                                  Tier(1, 1, 0, 2), Tier(float('nan'), 1),
+                                  Tier(1, float('nan'))])
+def test_a_tier_that_makes_no_sense_is_refused(meshes, tier):
+    with pytest.raises(ValueError):
+        displace_texture(meshes['cube'], tier)
+
+
+def test_an_unknown_primitive_is_named_with_those_there_are(meshes):
+    with pytest.raises(ValueError, match="'waffle'.*'cube_corner'"):
+        displace_texture(meshes['cube'], TIER, 'waffle')
+
+
+def test_a_textured_mesh_decimates_and_stays_closed(meshes):
+    done = displace_texture(meshes['cube'], TIER, 'pyramid')
+    small = done.decimate(0.8)
+    assert closure_report(small)['watertight']
+    assert small.area == pytest.approx(done.area, rel=0.03)
