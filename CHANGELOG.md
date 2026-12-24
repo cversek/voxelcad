@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A part whose size is not a whole number of voxels came out up to one voxel
   too large on the far side of each axis. Its voxels are slightly smaller than
   the requested `voxel_size`, and meshes are now drawn with that real size.
+- A mesh could miss a few triangles where a small detail lies between the
+  samples that the kernel looks at to find out whether a surface is near: 2 of
+  240 parts with regular rows of small holes, at the default `mc_stride`.
 - A part of a whole number of voxels could get one more on each axis, since the
   voxel size is kept in single precision: at 0.35, 0.7 and 0.9 mm nearly always,
   and a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
