@@ -12,7 +12,7 @@ What rendering takes in memory, and why the loops look as they do.
 | Rendering through NumPy | 9/8: a boolean array and the packed bits; for a boolean 11/8 | 1.2 GB |
 | `plot()`, `render_volume_mesh()` | 2 for the grid, and far more for the mesh of cubes | over 2 GB |
 
-`_check_fits` refuses a part before anything is allocated if this would take more than half of the free memory. What an export takes: see [Time and Memory](../user/exporting.md#time-and-memory).
+`_check_fits` refuses a part before anything is allocated if this, or what the export adds (`VoxelModel._check_mesh_fits`), would take more than half of the free memory. That is what the system has left, or less under `ulimit -v` or in a container (`memory.py`). What an export takes: see [Time and Memory](../user/exporting.md#time-and-memory).
 
 ## One Pass, No Arrays Between
 

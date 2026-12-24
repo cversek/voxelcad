@@ -323,7 +323,8 @@ def test_filter_first_keeps_the_gaps_it_is_advised_for(stride, kind):
     stats = {'sealed_hollows': 0, 'closed_voxels': 900,
              'closed_in_block': 9999, 'closed_block': (0, 0, 0)}
     text = str(_seen(warn_if_closed, stats, grid, stride)[0].message)
-    assert "The default, without method='cdt' and" in text
+    assert ("The default, without method='cdt', filter_first=False or "
+            "lowpass_cutoff=0, is enough" in text)
     width = int(re.search(rf"{kind} (\d+)", text).group(1))
     first = str(_seen(warn_if_closed, stats, grid, stride, True)[0].message)
     assert "filter_first" not in first

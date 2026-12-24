@@ -354,6 +354,9 @@ def test_build_replaces_a_newer_kernel_of_another_source(tmp_path):
         data = kernel.read_bytes()
         assert stamp in data
         kernel.write_bytes(data.replace(stamp, b'0' * len(stamp)))
+        if sys.platform == 'darwin':    # or it is killed for what it loads
+            subprocess.run(['codesign', '--force', '--sign', '-', str(kernel)],
+                           check=True)
     assert _state(root).startswith('False ' + STALE)
     code, out = _setup(root, 'build_ext', '--inplace')
     assert code == 0, out
@@ -381,7 +384,9 @@ def test_failed_build_does_not_pass_off_the_old_kernel(tmp_path):
     code, out = _setup(root, 'build', CC='/bin/false')
     assert code == 0, out
     assert 'installed WITHOUT its compiled kernel' in out
-    assert not list(root.glob('build/lib*/**/*' + EXT_SUFFIX))
+    # The other kernel's source is as it was
+    left = [k.name for k in root.glob('build/lib*/**/*' + EXT_SUFFIX)]
+    assert left == ['_decimate' + EXT_SUFFIX]
 
 
 @needs_setup

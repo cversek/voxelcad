@@ -34,6 +34,8 @@ What the voxels are:
 - `~part` is empty for a `Cube`. It counted the voxel of room around the part as part of its box, and `~Cube(5)` was a crust of 32.5 mm^3. An array has no other box than its grid, and `~` of one is unchanged.
 - A part whose size is not a whole number of voxels keeps its size. It came out up to one voxel too large on the far side of each axis. Its voxels are slightly smaller than the requested `voxel_size`, and meshes are drawn with that real size.
 - A part of a whole number of voxels no longer gets one more on each axis. It did at 0.35, 0.7 and 0.9 mm nearly always, since the voxel size is kept in single precision: a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
+- With three different voxel sizes, a part keeps its size too. The room around it was one voxel of the x axis on every axis, and a cube of 4 mm with `voxel_size=(0.1, 0.2, 0.05)` came out 4.2 mm wide in y.
+- Voxels that you put into `voxel_data` of a shape are the part in transforms and booleans as well. `edited.translate(...)` and `edited | other` gave the shape as it was before.
 - `phi` moves the pattern of `WigglyGyroidCube` and `HyperWigglyGyroidCube`, as it does for `GyroidCube`. It had no effect there. With the default of 0 the parts stay the same.
 
 ### Your code may break
@@ -43,7 +45,7 @@ What the voxels are:
 - `Cube(10, True)` and `Cube(40, 30, 20)` are refused, with a hint: the second number is `voxel_size`. So are a `center` that is not True or False, and a `voxel_size` larger than the whole part; more than half of it draws a warning.
 - Sizes, factors and axes that make no sense raise a `ValueError` or `TypeError` that says what is expected. It was an `AssertionError` without a word, an error in the export later, or an empty part for a size of 0.
 - A gyroid with nothing between its thresholds, `thresh1 >= thresh2`, is refused. The part was empty, and the docs had the two the wrong way round.
-- A part whose voxels would take more than half of the free memory is refused with a `MemoryError` before anything is allocated. It gives the count, the bytes and a `voxel_size` that would fit.
+- A part is refused with a `MemoryError` before anything is computed if its voxels or its export would take more than half of the free memory, or of what a limit on the process or container leaves. It gives the count, the bytes and a `voxel_size` that would fit.
 - The grid of a boolean is as large as its result can be, not as all operands together: the box of `a` for `a - b`, what both share for `a & b`. The voxels and the default mesh stay the same, but `part.grid` and the shape of the array can be smaller. `part.grid` is known before the part is rendered.
 - `a | b` and the others always give a `CSGModel`, also for parts that are rendered already, and so does `~a`. It was a plain `VoxelModel` there.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`. It is smaller than the requested size when the extent is not a whole number of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and resolution are unchanged.
@@ -70,7 +72,7 @@ Finished meshes:
 
 - `export(..., exact=True)` and `render_surface_mesh(exact=True)` move the mesh onto the shapes the part is made of: flat faces come out flat, edges sharp and rims round. It works for all primitives, transforms and booleans, and the mesh is as closed as without. Arrays and imported meshes in a part keep their mesh. Off by default.
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from being closed, and `watertight_to_budget()` gives a closed mesh of a part under a number of triangles or a file size.
-- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a mesh: a closed one stays closed and keeps its pieces, cavities and holes. VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still used without the compiled kernel. A warning tells when `target_reduction` was too much for a part.
+- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a mesh: a closed one stays closed and keeps its pieces, cavities and holes. Nor do its triangles come to pass through each other: one in six did at a reduction of 0.9. VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still used without the compiled kernel. A warning tells when `target_reduction` was too much for a part.
 - `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or several. It moves points and adds no triangle, so a closed mesh stays closed. In inner corners, gaps and thin walls the relief is made lower, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it.
 
 `voxelcad.mfg`, checks whether a part can be made:
@@ -81,7 +83,8 @@ Finished meshes:
 Other:
 
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use, why not, what a build lacks, and the command that builds it for the way this copy was installed.
-- Docs: pages of their own for [exporting](docs/user/exporting.md), [finishing a mesh](docs/user/finishing.md) and [importing](docs/user/importing.md); how long the cells of a gyroid are and how thick its walls; a recipe for text; `Cube([x, y, z])`.
+- Docs: pages of their own for [exporting](docs/user/exporting.md), [finishing a mesh](docs/user/finishing.md) and [importing](docs/user/importing.md); how long the cells of a gyroid are and how thick its walls; recipes for [text](docs/user/geometry-catalog.md#text-and-other-outlines) and for [wedges, slots, countersinks and extrusions](docs/user/wall-bracket.md); `Cube([x, y, z])`.
+- `plot(mode="surf")` takes the options of `render_surface_mesh()`, such as `exact=True`. An unknown option, or another `mode`, is refused with a message that names `plot()`.
 
 ### Faster and smaller
 
@@ -100,6 +103,9 @@ Meshes:
 - A deep solid smoothed with a high `lowpass_order` got stray surfaces inside.
 - `render_surface_mesh()` returned the mesh of the first call whatever the options of the next one, and `export()` did the same where it goes through that mesh (`only_largest_component=True`, or no fused kernels). A second call with another `mc_stride`, `lowpass_cutoff`, `lowpass_order`, `isovalue`, `method` or `only_largest_component` now makes a new mesh.
 - An STL file written by way of a mesh holds its triangles as they are. PyVista turned whole patches over next to an edge with four triangles, and a part of 138 mm^3 was read back as 93.
+- `render_volume_mesh()` and `render_uniform_grid()` lie where the part is, like the surface, and no longer at the origin. The first makes a new mesh when `voxel_data` or `grid` was replaced.
+- `compute_normals=False` holds for every STL export, also with `target_reduction`, `isovalue`, `exact` and `only_largest_component`.
+- A mesh put into `pv_surf` is written to STL as well. `export()` wrote it to 3MF only, and the voxels to STL.
 - `method='cdt'` read its distance field two strided voxels off, and could emit stray surface at the grid border.
 - Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open where it reaches the end of its grid.
 - `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along each axis.

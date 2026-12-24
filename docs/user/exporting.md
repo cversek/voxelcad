@@ -51,7 +51,7 @@ Both hold the same triangles and take the same options. In a 3MF file all pieces
 
 An option that does not exist is refused, and so is a value that makes no sense.
 
-`render_surface_mesh()` returns the same surface as a PyVista mesh and takes the same options, except `compute_normals`. **Its default is `mc_stride=1`**, that of `export()` is 2, and `plot(mode="surf")` takes 2. Pass `mc_stride` to both when you compare them.
+`render_surface_mesh()` returns the same surface as a PyVista mesh and takes the same options, except `compute_normals`. **Its default is `mc_stride=1`**, that of `export()` is 2, and `plot(mode="surf")` takes 2. Pass `mc_stride` to both when you compare them. `plot(mode="surf")` takes all these options as well: `plot(mode="surf", exact=True)`.
 
 ## Thin Walls and Narrow Gaps
 
@@ -141,7 +141,7 @@ part.export("larger.stl", isovalue=-0.2, mc_stride=1)     # each face 0.2 mm fur
 |---------|---------------|------------|
 | `ThinWallWarning` | The mesh holds less than half or more than one and a half times the volume of the voxels, or part of the solid has no mesh near it: a wall, post or fin is gone | `mc_stride=1`. If it still warns, the wall is about one voxel thick or less: use the `voxel_size` that the message names |
 | `ThinWallWarning` about `only_largest_component` | More than 3 % of the solid was left out although it is connected to the piece that was kept: the mesh lost a thin bridge | The same |
-| `ClosedGapWarning` | Slots or holes filled up, or channels were sealed into hollows. Powder and resin can't get out of those | `mc_stride=1`, then the `voxel_size` that the message names. If you passed `filter_first=False` or `method='cdt'`, leaving it out may be enough, and makes a smaller file. Necks thinner than a voxel, as between touching balls, need two or three voxels across |
+| `ClosedGapWarning` | Slots or holes filled up, or channels were sealed into hollows. Powder and resin can't get out of those | `mc_stride=1`, then the `voxel_size` that the message names. If you passed `filter_first=False`, `method='cdt'` or `lowpass_cutoff=0`, leaving it out may be enough, and makes a smaller file. Necks thinner than a voxel, as between touching balls, need two or three voxels across |
 | "The part is empty" | The file holds no triangles | See [Troubleshooting](troubleshooting.md#the-part-is-empty) |
 
 The tip of a needle, or an edge under about 12 degrees, can give a `ThinWallWarning` too: it really is missing. A cavity made on purpose gives no `ClosedGapWarning`.

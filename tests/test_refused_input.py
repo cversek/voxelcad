@@ -4,12 +4,14 @@ import re
 import tracemalloc
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import psutil
 import pytest
 
 import voxelcad.environment as ENV
-from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels
+from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels, memory
 from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
@@ -120,6 +122,38 @@ def test_the_error_names_the_call_that_was_made(tmp_path, ending):
     with pytest.raises(TypeError, match=r"^export\(\) has no option 'a', 'b'$"):
         Sphere(1, voxel_size=0.2).export(tmp_path / f'part.{ending}', b=1, a=2,
                                          mc_stride=1)
+
+
+@pytest.fixture
+def shown(monkeypatch):
+    """The meshes that would come up in a window, and how."""
+    meshes = []
+    monkeypatch.setattr(pv.Plotter, 'add_mesh',
+                        lambda self, mesh, **how: meshes.append((mesh, how)))
+    monkeypatch.setattr(pv.Plotter, 'show', lambda self, **how: None)
+    return meshes
+
+
+def test_plot_shows_the_surface_that_export_writes(shown, tmp_path):
+    part = Cube(4, voxel_size=0.3) - Cylinder(9, r=1, voxel_size=0.3)
+    options = dict(exact=True, mc_stride=1, lowpass_cutoff=0.3)
+    part.plot(mode="surf", show_edges=True, **options)
+    part.export(tmp_path / 'part.stl', **options)
+    (mesh, how), = shown
+    assert mesh.volume == pytest.approx(pv.read(tmp_path / 'part.stl').volume)
+    assert mesh.bounds[1] == pytest.approx(4, abs=1e-4)
+    assert how['show_edges'] and not set(options) & set(how)
+
+
+def test_plot_names_an_option_that_it_does_not_have():
+    ball = Sphere(1, voxel_size=0.2)
+    for mode in 'surf', 'volume':
+        with pytest.raises(TypeError, match=r"^plot\(\) has no option 'nope'"):
+            ball.plot(mode=mode, nope=1, off_screen=True)
+    with pytest.raises(TypeError, match='mode="surf".*\'exact\''):
+        ball.plot(exact=True, off_screen=True)
+    with pytest.raises(ValueError, match="mode.*'surface'"):
+        ball.plot(mode='surface', off_screen=True)
 
 
 def test_a_difference_keeps_its_volume_through_an_array():
@@ -237,8 +271,7 @@ def test_a_forgotten_voxel_size_is_told(monkeypatch):
 @pytest.fixture
 def one_megabyte_free(monkeypatch):
     from types import SimpleNamespace
-    from voxelcad import voxel_model
-    monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+    monkeypatch.setattr(psutil, 'virtual_memory',
                         lambda: SimpleNamespace(available=1e6))
     # A refusal comes before anything is made
     real = np.zeros
@@ -290,7 +323,7 @@ def test_half_of_the_free_memory_is_left_alone(monkeypatch):
     for free, volumes, fits in ((1e6, 1, True), (255e3, 1, True),
                                 (245e3, 1, False), (1e6, 4, True),
                                 (1e6, 5, False)):
-        monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+        monkeypatch.setattr(psutil, 'virtual_memory',
                             lambda: SimpleNamespace(available=free))
         if fits:
             voxel_model._check_fits(grid, volumes)
@@ -319,6 +352,88 @@ def test_the_check_counts_what_rendering_takes(monkeypatch, kernel):
         taken = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         assert 0.75 < taken/counted.pop() < 1.25
+
+
+@pytest.mark.skipif(not _kernels.CYTHON_AVAILABLE, reason="needs the kernel")
+@pytest.mark.parametrize('ending, options', [
+    ('stl', {}), ('stl', dict(mc_stride=3)), ('stl', dict(method='cdt')),
+    ('stl', dict(isovalue=0.1)), ('stl', dict(isovalue=0.1, mc_stride=1)),
+    ('3mf', {}), ('3mf', dict(mc_stride=1)), ('stl', dict(exact=True))])
+@pytest.mark.parametrize('make', [
+    lambda size: Sphere(5, voxel_size=size),
+    lambda size: Cube([10, 10, 5], voxel_size=size)], ids=['ball', 'box'])
+def test_the_check_counts_what_an_export_takes(make, ending, options, tmp_path,
+                                               monkeypatch):
+    from voxelcad import voxel_model
+    make(1).export(tmp_path / f'first.{ending}', **options)     # imports
+    part = make(0.04)
+    part.render_volume()
+    counted = []
+    monkeypatch.setattr(
+        voxel_model, '_check_fits',
+        lambda grid, volumes=1, inside=0, surface=0:
+            counted.append(inside + surface))
+    tracemalloc.start()
+    part.export(tmp_path / f'part.{ending}', **options)
+    taken = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert 0.6*taken < counted[0] < 2.5*taken
+
+
+def test_an_export_that_memory_cannot_hold_is_refused(monkeypatch, tmp_path):
+    """At once: not after the voxels, and not after the samples."""
+    monkeypatch.setattr(psutil, 'virtual_memory',
+                        lambda: SimpleNamespace(available=12e9))
+    monkeypatch.setattr(VoxelModel, 'render_volume',
+                        lambda self: pytest.fail('rendered'))
+    forgot = Cube([50, 35, 20], voxel_size=0.01)
+    monkeypatch.setattr(ENV, 'voxel_size', 0.01)
+    with pytest.raises(MemoryError, match='voxel_size.* 0.5, is enough'):
+        forgot.export(tmp_path / 'part.stl')
+    with pytest.raises(MemoryError, match='would fit'):
+        forgot.render_surface_mesh()
+    monkeypatch.setattr(ENV, 'voxel_size', 0.1)
+    with pytest.raises(MemoryError) as said:
+        forgot.export(tmp_path / 'part.stl')
+    assert 'without one' not in str(said.value)
+
+
+def test_a_limit_on_the_process_counts(monkeypatch):
+    resource = pytest.importorskip('resource')
+    monkeypatch.setattr(psutil, 'virtual_memory',
+                        lambda: SimpleNamespace(available=1e15))
+    monkeypatch.setattr(memory, '_left_in_container', lambda: None)
+    used = psutil.Process().memory_info().vms
+    monkeypatch.setattr(resource, 'getrlimit', lambda which: {
+        resource.RLIMIT_AS: (used + 10**9, -1)}[which])
+    assert memory.free_memory() == pytest.approx(1e9, rel=0.2)
+    monkeypatch.setattr(resource, 'getrlimit',
+                        lambda which: (resource.RLIM_INFINITY, -1))
+    assert memory.free_memory() == 1e15
+
+
+def test_the_limits_of_a_container_count(tmp_path):
+    """The lowest of the group's own and those above it."""
+    def group(name, limit, used, unused=0):
+        folder = tmp_path / name
+        folder.mkdir(exist_ok=True)
+        (folder / 'memory.max').write_text(f'{limit}\n')
+        (folder / 'memory.current').write_text(f'{used}\n')
+        (folder / 'memory.stat').write_text(f'anon 5\ninactive_file {unused}\n')
+    own = tmp_path / 'own'
+    own.write_text('0::/a/b\n')
+
+    def left():
+        return memory._left_in_container(tmp_path, own)
+    assert left() is None
+    group('a', 'max', 10)
+    assert left() is None
+    group('a', 1000, 300, 100)
+    assert left() == 800
+    group('a/b', 500, 100)
+    assert left() == 400
+    group('', 200, 100)
+    assert left() == 100
 
 
 def test_without_the_kernel_the_check_counts_for_numpy(monkeypatch):
@@ -392,10 +507,12 @@ def test_a_part_that_is_empty_in_the_middle_is_not_called_thin(tmp_path):
 def test_a_half_space_is_not_rendered_to_explain_an_empty_part(monkeypatch):
     from voxelcad import voxel_model
     seen = []
-    real = voxel_model._evaluate
-    monkeypatch.setattr(voxel_model, '_evaluate', lambda model, grid: (
-        seen.append(np.prod(grid.res_vector.astype(float))),
-        real(model, grid))[1])
+    for kind in (Sphere, Cube):
+        real = kind._render_cython
+        monkeypatch.setattr(kind, '_render_cython', (
+            lambda self, grid, M4inv=None, real=real: (
+                seen.append(np.prod(grid.res_vector.astype(float))),
+                real(self, grid, M4inv))[1]))
     part = BALL & Cube(400, voxel_size=0.4).translate([20, -200, -200])
     with pytest.warns(UserWarning, match='operations left none'):
         voxel_model._warn_empty('x.stl', (part.render_volume(), part)[1])

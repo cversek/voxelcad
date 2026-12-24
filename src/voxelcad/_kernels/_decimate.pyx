@@ -27,6 +27,7 @@ ctypedef struct Mesh:
     int *version        # counts the changes of a point; -1: gone
     int *mark
     char *alive         # of triangles
+    char *held          # of points: these stay where they are
     long n_faces        # alive
     int stamp
     Edge *heap
@@ -288,6 +289,8 @@ cdef void run(Mesh *m, long n_all, long target) noexcept nogil:
             if m.version[e.u] != e.at_u or m.version[e.v] != e.at_v \
                     or e.at_u < 0 or e.at_v < 0:
                 continue
+            if m.held[e.u] or m.held[e.v]:
+                continue
             if not may_collapse(m, e.u, e.v, across):
                 continue
             best_place(m, e.u, e.v, x)
@@ -338,13 +341,15 @@ cdef void add_planes(Mesh *m, long n_all, double keep_shape) noexcept nogil:
             q[9] += keep_shape * w * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2])
 
 
-def collapse_edges(points, faces, long target, double keep_shape=1e-6):
+def collapse_edges(points, faces, long target, double keep_shape=1e-6, held=None):
     """Reduce a mesh whose edges all have two triangles to `target` triangles.
 
     points      (n, 3) floats
     faces       (m, 3) point numbers, each point used at most once per face
     keep_shape  weight of staying near the old points, against staying on the
                 old planes: what decides where a surface is flat
+    held        true for each point that has to stay where it is, with the
+                edges at it
 
     Returns (points, faces) as float64 and int32, without unused points.  More
     than `target` triangles come back when no further edge can go.
@@ -373,17 +378,21 @@ def collapse_edges(points, faces, long target, double keep_shape=1e-6):
     version = np.zeros(n, dtype=np.int32)
     mark = np.zeros(n, dtype=np.int32)
     alive = np.ones(n_all, dtype=np.int8)
+    stays = np.zeros(n, np.int8) if held is None else np.array(held, bool).astype(np.int8)
+    if stays.shape != (n,):
+        raise ValueError(f"held is for {stays.shape} points, the mesh has {n}")
     cdef double[:, ::1] p_view = P, q_view = Q
     cdef int[:, ::1] f_view = F
     cdef int[::1] first_view = first, after_view = after
     cdef int[::1] version_view = version, mark_view = mark
-    cdef signed char[::1] alive_view = alive
+    cdef signed char[::1] alive_view = alive, stays_view = stays
     cdef Mesh m
     cdef int corner, point
     m.p, m.q, m.f = &p_view[0, 0], &q_view[0, 0], &f_view[0, 0]
     m.first, m.next = &first_view[0], &after_view[0]
     m.version, m.mark = &version_view[0], &mark_view[0]
     m.alive = <char *>&alive_view[0]
+    m.held = <char *>&stays_view[0]
     m.n_faces, m.stamp, m.failed = n_all, 0, 0
     m.size, m.room = 0, 2 * n_all + 16
     m.heap = <Edge *>malloc(m.room * sizeof(Edge))
