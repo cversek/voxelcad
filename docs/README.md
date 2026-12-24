@@ -14,6 +14,7 @@
 - [Geometry Catalog](user/geometry-catalog.md) -- All primitives with parameters
 - [Boolean Operations](user/boolean-operations.md) -- Union, intersection, difference, XOR
 - [Transforms](user/transforms.md) -- Rotate, scale, translate, composition
+- [Manufacturing Checks](user/manufacturing-checks.md) -- Wall thickness, thin walls, plaster flow, pore sizes
 - [Performance Guide](user/performance-guide.md) -- Resolution, memory, Cython acceleration
 - [Troubleshooting](user/troubleshooting.md) -- Common errors and fixes
 

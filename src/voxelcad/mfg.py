@@ -1,0 +1,655 @@
+"""Can this part be made?  Wall thickness, thin walls, casting, pore sizes.
+
+What is measured
+----------------
+The *local thickness* at a voxel is the diameter of the largest ball that lies
+inside the solid and contains the voxel.  It is not the distance to the
+surface: that is small at the skin of any wall, however thick the wall is.
+
+The ball of diameter d is a set of voxels: those whose centres lie within d/2
+of the ball's centre.  Along each axis the centre is on a voxel or halfway
+between two, and the ball is at least d wide, counted in whole voxels.  So
+
+- a wall n voxels thick along an axis measures exactly n voxels, odd or even;
+- thicknesses are whole numbers of voxels.  Oblique walls are right to about
+  one voxel, small round parts can read 1.6 voxels low (tested, not proved);
+- a sharp edge is thin.  No ball reaches into the corner of a cube, so a few
+  voxels there measure less than the cube.
+
+Removing thin walls keeps the voxels with a local thickness of `min_wall` or
+more.  That is a union of morphological openings, one for each ball at least
+that big, and hence itself an opening: a second pass changes nothing.
+
+Everything outside the grid is empty.  A solid that touches the border has a
+surface there, as it has in the exported mesh.  Where the part goes on beyond
+the grid, pad it first: np.pad(V, n, mode='edge').
+
+This is about walls the *process* cannot make.  Walls lost by the *mesh*,
+because it samples too few voxels, are what voxelcad.ThinWallWarning is about.
+"""
+import itertools
+import math
+from fractions import Fraction
+
+import numpy as np
+
+#: Sizes closer than this, relatively, are the same size.  Grids hold their
+#: voxel size as float32, which is good to 6e-8.
+SAME_SIZE = 1e-6
+#: Voxels handled at once in a sweep: a block has to fit the processor's cache.
+BLOCK = 1 << 17
+#: Largest ball, in half voxels, of the first round of plaster_flow_check().
+FIRST_REACH = 16
+
+
+# --- input ------------------------------------------------------------------
+
+def _is_model(voxels):
+    return hasattr(voxels, 'render_volume')
+
+
+def _load(voxels, voxel_size, name="voxels"):
+    """Return (3D boolean array, voxel size of each axis)."""
+    if _is_model(voxels):
+        voxels.render_volume()
+        V = voxels._unpack_volume()
+        own = np.asarray(voxels.grid.voxel_size_vector, dtype=np.float64)
+        if voxel_size is None:
+            return V, own
+        h = _voxel_size(voxel_size)
+        if not np.allclose(h, own, rtol=1e-5, atol=0):
+            raise ValueError(
+                f"voxel_size={voxel_size} is not the voxel size of {name}, "
+                f"{own.tolist()}. Leave it None to use the model's own.")
+        return V, own
+    V = np.asarray(voxels)
+    if V.ndim != 3:
+        raise ValueError(f"{name} must be a 3D boolean array or a VoxelModel, "
+                         f"got an array of shape {V.shape}")
+    if voxel_size is None:
+        raise ValueError("voxel_size is needed with an array")
+    return V.astype(bool, copy=False), _voxel_size(voxel_size)
+
+
+def _voxel_size(voxel_size):
+    h = np.asarray(voxel_size, dtype=np.float64)
+    if h.shape not in ((), (1,), (3,)) or not (
+            np.all(np.isfinite(h)) and np.all(h > 0)):
+        raise ValueError(f"voxel_size must be a positive number or three of "
+                         f"them, got {voxel_size!r}")
+    return h * np.ones(3)
+
+
+def _length(value, name):
+    value = float(value)
+    if not value > 0:
+        raise ValueError(f"{name} must be positive, got {value}")
+    return value
+
+
+def _metric(distance):
+    if distance not in ("euclidean", "chessboard"):
+        raise ValueError(f"distance must be 'euclidean' or 'chessboard', "
+                         f"got {distance!r}")
+    return distance == "chessboard"
+
+
+def _label():
+    """scipy's component labelling; scipy is an optional dependency."""
+    try:
+        from scipy.ndimage import label
+    except ImportError as e:
+        raise ImportError(
+            "This check looks for connected regions and needs scipy. "
+            "Install it: pip install scipy") from e
+    return label
+
+
+def _bounding_box(V):
+    """Slices of the smallest box around the True voxels, or None."""
+    box = []
+    for axis in range(3):
+        others = tuple(i for i in range(3) if i != axis)
+        at = np.flatnonzero(V.any(axis=others))
+        if len(at) == 0:
+            return None
+        box.append(slice(int(at[0]), int(at[-1]) + 1))
+    return tuple(box)
+
+
+# --- balls ------------------------------------------------------------------
+#
+# Lengths are counted in half voxels, because a ball centre can lie halfway
+# between two voxels.  Squared lengths are integers, k_x^2 a_x + k_y^2 a_y +
+# k_z^2 a_z, so that "inside the ball" never depends on rounding.  Without that
+# a second opening could remove a voxel that the first one kept.
+
+def _weights(h):
+    """The integers a_x, a_y, a_z above, and the dtype that holds the sums."""
+    parts = [Fraction(float(v / h.max())).limit_denominator(100) for v in h]
+    if all(abs(float(p) * h.max() / v - 1) <= SAME_SIZE
+           for p, v in zip(parts, h)):
+        # Simple ratios, such as 1 : 1 : 2, are exact
+        n = math.lcm(*(p.denominator for p in parts))
+        a = tuple(int(p * n)**2 for p in parts)
+        return a, np.int32 if max(a) <= 100 else np.int64
+    return tuple(max(1, int(round(w)))
+                 for w in (h / h.max())**2 * 2.0**30), np.int64
+
+
+def _count(diameter, h):
+    """Voxels needed along each axis to make up a diameter."""
+    return [max(1, int(np.ceil(diameter / float(v) * (1 - SAME_SIZE))))
+            for v in h]
+
+
+def _sizes(h, a, counts):
+    """Diameters to look at, up to counts voxels wide, with their squares.
+
+    These are the thicknesses a wall can have: whole numbers of voxels along
+    x, y or z.
+    """
+    sizes = []
+    for diameter, square in sorted((n * float(h[i]), n * n * a[i])
+                                   for i in range(3)
+                                   for n in range(1, counts[i] + 1)):
+        if sizes and diameter <= sizes[-1][0] * (1 + SAME_SIZE):
+            continue
+        if all(n <= m for n, m in zip(_count(diameter, h), counts)):
+            sizes.append((diameter, square))
+    return sizes
+
+
+def _first_at_least(sizes, size):
+    """Index of the smallest diameter that is `size` or more, or len(sizes)."""
+    return next((i for i, (diameter, _) in enumerate(sizes)
+                 if diameter >= size * (1 - SAME_SIZE)), len(sizes))
+
+
+def _ball(size, half, h, a):
+    """(width in voxels, squared radius) of a ball.
+
+    half says for each axis whether the centre is halfway between two voxels.
+    """
+    diameter, square = size
+    # As many voxels as make up the diameter, and odd or even as the centre
+    # asks for
+    width = [n + ((n % 2 == 0) != even)
+             for n, even in zip(_count(diameter, h), half)]
+    offset = [w if even else 0 for w, even in zip(a, half)]
+    # Half the diameter, or more where the ball would otherwise be less than
+    # `width` voxels wide along an axis.  This keeps a ball out of a wall that
+    # is thinner than its diameter.
+    radius2 = max([square] + [(n - 1)**2 * w + sum(offset) - offset[i]
+                              for i, (n, w) in enumerate(zip(width, a))])
+    return width, radius2
+
+
+# --- distance transforms ----------------------------------------------------
+
+def _sweep(f, axis, a, shift, edge):
+    """Replace f by the lowest f(j) + a (distance to j)^2 along an axis.
+
+    The parabola is built up from steps to the next neighbour that cost more
+    and more, 1 + 3 + 5 + ... = k^2, so the work follows the size of the
+    balls and not of the grid.
+
+    shift  0: results at the same places as f;
+           1: results half a voxel further, -1: half a voxel back.
+    edge   value of f outside the grid.
+    """
+    g = np.moveaxis(f, axis, 0)
+    n, across, rest = g.shape
+    step = max(1, BLOCK // max(1, n * rest))
+    for start in range(0, across, step):
+        part = g[:, start:start + step]
+        if shift <= 0 and not part.any():
+            continue        # nothing here, and nothing to add
+        b = np.full((n + 2,) + part.shape[1:], edge, dtype=f.dtype)
+        b[1:-1] = part
+        if shift:
+            first, second = (b[1:-1], b[2:]) if shift > 0 else (b[:-2], b[1:-1])
+            b[1:-1] = np.minimum(first, second) + a
+            b[0] = b[-1] = edge + a
+        inner = b[1:-1]
+        for k in range(1, n + 2):
+            cost = 8 * k * a if shift else 4 * (2 * k - 1) * a
+            if cost >= int(inner.max()) - int(b.min()):
+                break
+            near = np.minimum(b[:-2], b[2:])
+            near += cost
+            np.minimum(inner, near, out=inner)
+        part[...] = inner
+
+
+def _rooms(region, a, dtype, limit, open_outside=False):
+    """Yield (half, room) for each of the eight kinds of ball centre.
+
+    room is the squared distance from each centre to the nearest voxel that is
+    not in region.  That voxel lies just outside the largest ball around the
+    centre.  Distances end at `limit`.  With open_outside the outside of the
+    grid is no obstacle.  half counts up with x fastest, as _covered() needs.
+    """
+    def go(f, axis, edge, half):
+        if axis < 0:
+            np.minimum(f, dtype(limit), out=f)
+            # Half the memory and twice the speed later on
+            yield half, (f.astype(np.int16) if f.max() <= 30000 else f)
+            return
+        for even in (False, True):
+            g = f if even else f.copy()
+            _sweep(g, axis, a[axis], int(even), edge)
+            yield from go(g, axis - 1, edge + (a[axis] if even else 0),
+                          (even,) + half)
+
+    yield from go(np.where(region, dtype(limit), dtype(0)), 2,
+                  limit if open_outside else 0, ())
+
+
+def _covered(balls, a):
+    """Voxels inside any of the given balls, or None if there are no balls.
+
+    balls: for each kind of centre, in the order of _rooms(), (half, f) where f
+    is minus the squared radius of the ball at each centre and 0 where there is
+    none, or None if there are none at all.  Changes f.  A voxel is inside if
+    it is closer than the radius.
+    """
+    # After the sweep along an axis the results lie on voxels, whatever `half`
+    # was, so two kinds of centre merge into one: 8 sweeps, then 4, then 2.
+    waiting = [None] * 3
+    for half, f in balls:
+        for axis in range(3):
+            if f is not None:
+                _sweep(f, axis, a[axis], -int(half[axis]), 0)
+                if waiting[axis] is not None:
+                    np.minimum(f, waiting[axis], out=f)
+            else:
+                f = waiting[axis]
+            waiting[axis] = None if half[axis] else f
+            if not half[axis]:
+                break
+    return None if f is None else f < 0
+
+
+def _largest(room, centres):
+    """For _covered(): the largest ball around each of these centres.
+
+    Also when only a smaller one was asked for, because a smaller ball reaches
+    all of it by moving about inside.
+    """
+    if not centres.any():
+        return None
+    return np.where(centres, -room, room.dtype.type(0))
+
+
+def _limit(shape, a):
+    """More than any squared distance to the outside of a grid."""
+    return min((n + 1)**2 * w for n, w in zip(shape, a)) + sum(a)
+
+
+# --- boxes, the balls of the chessboard distance ----------------------------
+
+def _box_starts(V, width):
+    """Lowest corners of all boxes of width voxels that lie inside V."""
+    r = V.copy()
+    for axis, n in enumerate(width):
+        m = np.moveaxis(r, axis, 0)
+        done = 1
+        while done < n:
+            s = min(done, n - done)
+            m[:-s] &= m[s:]
+            m[-s:] = False
+            done += s
+    return r
+
+
+def _box_centres(V, width):
+    """Centres of these boxes, placed as the centres of the balls are."""
+    starts = _box_starts(V, width)
+    lead = [(n - 1) // 2 for n in width]
+    centres = np.zeros_like(V)
+    centres[tuple(slice(k, None) for k in lead)] = starts[
+        tuple(slice(0, n - k) for n, k in zip(V.shape, lead))]
+    return centres
+
+
+def _fill_boxes(starts, width):
+    """Voxels in the boxes with these lowest corners.  Changes starts."""
+    for axis, n in enumerate(width):
+        m = np.moveaxis(starts, axis, 0)
+        n = min(n, len(m))
+        done = 1
+        while done < n:
+            s = min(done, n - done)
+            m[s:] |= m[:-s]
+            done += s
+    return starts
+
+
+def _near(V, far):
+    """Voxels with a voxel of V up to `far` + 1 away along each axis."""
+    up = _fill_boxes(V.copy(), [n + 2 for n in far])
+    turned = up[::-1, ::-1, ::-1]
+    _fill_boxes(turned, [n + 2 for n in far])
+    return up
+
+
+def _open_box(V, width):
+    if any(n > m for n, m in zip(width, V.shape)):
+        return np.zeros_like(V)
+    return _fill_boxes(_box_starts(V, width), width)
+
+
+# --- wall thickness ---------------------------------------------------------
+
+def _local_thickness(V, h, chessboard=False, top=None):
+    out = np.zeros(V.shape, dtype=np.float32)
+    box = _bounding_box(V)
+    if box is None:
+        return out
+    V, T = V[box], out[box]
+    a, dtype = _weights(h)
+    sizes = _sizes(h, a, V.shape)
+    if top is not None:
+        sizes = sizes[:_first_at_least(sizes, top) + 1]
+    rooms = list(_rooms(V, a, dtype, _limit(V.shape, a)))
+    most = max(int(room.max()) for _, room in rooms)
+    todo = V.copy()
+    last = {half: most for half, _ in rooms}
+
+    def balls(size, box, near):
+        for half, room in rooms:
+            width, radius2 = _ball(size, half, h, a)
+            before, last[half] = last[half], radius2
+            r = room[box]
+            centres = near & (r > radius2)
+            if chessboard:
+                # The smallest box that holds the diameter; at the other
+                # centres it would have to be a voxel wider
+                if width != _count(size[0], h):
+                    yield half, None
+                    continue
+                centres &= _box_centres(V, width)[box]
+                # No more than this ball, which lies inside the box
+                r = np.full_like(r, radius2 + 1)
+            else:
+                # The balls of the other centres have been drawn already
+                centres &= r <= before
+            yield half, _largest(r, centres)
+
+    # From the largest ball down; each voxel gets the first that covers it
+    for size in reversed(sizes):
+        if size[1] >= most:
+            continue
+        # Only balls near a voxel without a size matter.  A ball ends where
+        # that of the last size began, at `far` voxels or before.
+        far = [int((max(last.values()) / w)**0.5) // 2 + 2 for w in a]
+        box = _bounding_box(todo)
+        if box is None:
+            break
+        box = tuple(slice(max(0, s.start - n), s.stop + n)
+                    for s, n in zip(box, far))
+        inside = _covered(balls(size, box, _near(todo[box], far)), a)
+        if inside is not None:
+            inside &= todo[box]
+            T[box][inside] = size[0]
+            todo[box] &= ~inside
+    return out
+
+
+def measure_wall_thickness(voxels, voxel_size=None, distance="euclidean",
+                           max_thickness=None):
+    """Local thickness of the solid at every voxel.
+
+    The diameter of the largest ball that lies inside the solid and contains
+    the voxel, in whole voxels; see the top of this module.
+
+    Args:
+        voxels: 3D boolean array, True where solid, or a VoxelModel.
+        voxel_size: Edge length of a voxel, or three of them. None takes the
+            size from the model.
+        distance: "euclidean" is exact. "chessboard" is stricter: the box
+            around the ball, along the axes, has to lie inside the solid too.
+            It never says more than "euclidean", and much less on oblique
+            walls and at edges.
+        max_thickness: Stop here: every wall at least this thick gets the
+            first size that is. Much faster for bulky parts when the question
+            is only whether something is thinner.
+
+    Returns:
+        float32 array of the shape of the voxels, in the unit of voxel_size, 0
+        in the void. Compare it with a Python float (`t < 0.6`).
+    """
+    chessboard = _metric(distance)
+    if max_thickness is not None:
+        max_thickness = _length(max_thickness, "max_thickness")
+    V, h = _load(voxels, voxel_size)
+    return _local_thickness(V, h, chessboard, max_thickness)
+
+
+def _open(V, h, min_wall, chessboard):
+    out = np.zeros_like(V)
+    box = _bounding_box(V)
+    if box is None:
+        return out
+    V = V[box]
+    if chessboard:
+        out[box] = _open_box(V, _count(min_wall, h))
+        return out
+    a, dtype = _weights(h)
+    sizes = _sizes(h, a, V.shape)
+    i = _first_at_least(sizes, min_wall)
+    if i == len(sizes):
+        return out
+
+    def balls():
+        for half, room in _rooms(V, a, dtype, _limit(V.shape, a)):
+            yield half, _largest(room, room > _ball(sizes[i], half, h, a)[1])
+
+    kept = _covered(balls(), a)
+    if kept is not None:
+        out[box] = kept
+    return out
+
+
+def _largest_component(V, label):
+    """Share of the solid in its largest piece; pieces touch face to face."""
+    box = _bounding_box(V)
+    if box is None:
+        return 0.0
+    labels, n = label(V[box])
+    sizes = np.bincount(labels.ravel(), minlength=n + 1)[1:]
+    return float(sizes.max() / sizes.sum())
+
+
+def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
+    """Remove everything thinner than min_wall.
+
+    Keeps exactly the voxels with measure_wall_thickness() >= min_wall: walls
+    of min_wall stay, walls one voxel thinner go. Material is never added. A
+    min_wall that is not a whole number of voxels counts as the next larger
+    one. Sharp edges lose a little too, being thin; see the top of this module.
+
+    With distance="chessboard" the balls are boxes along the axes. Edges
+    parallel to an axis then stay sharp, but oblique walls that are thick
+    enough are removed as well.
+
+    Args:
+        voxels: 3D boolean array, True where solid, or a VoxelModel.
+        voxel_size: Edge length of a voxel, or three of them; None takes the
+            size from the model.
+        min_wall: Thinnest wall that can be made, in the same unit.
+        distance: "euclidean" or "chessboard".
+
+    Returns:
+        (opened, stats): a boolean array of the same shape, and a dict of
+        fractions between 0 and 1:
+
+        sub_spec_before, sub_spec_after: solid below min_wall, of the input
+            and, measured again, of the result
+        retained_fraction: solid that is left
+        largest_component_before, largest_component_fraction: the largest
+            connected piece as a share of the solid, of the input and of the
+            result. If it drops, the opening has cut the part into pieces.
+    """
+    chessboard = _metric(distance)
+    min_wall = _length(min_wall, "min_wall")
+    label = _label()
+    V, h = _load(voxels, voxel_size)
+    opened = _open(V, h, min_wall, chessboard)
+    again = _open(opened, h, min_wall, chessboard)
+    n, n_opened, n_again = (int(np.count_nonzero(x))
+                            for x in (V, opened, again))
+    stats = {
+        'sub_spec_before': 1.0 - n_opened / n if n else 0.0,
+        'sub_spec_after': 1.0 - n_again / n_opened if n_opened else 0.0,
+        'retained_fraction': n_opened / n if n else 1.0,
+        'largest_component_before': _largest_component(V, label),
+        'largest_component_fraction': _largest_component(opened, label),
+    }
+    return opened, stats
+
+
+# --- the void ---------------------------------------------------------------
+
+def _load_porous(solid, envelope, voxel_size):
+    """Return (solid, interior void, voxel size)."""
+    S, h = _load(solid, voxel_size, "solid")
+    if _is_model(solid) and _is_model(envelope):
+        ours, theirs = solid.grid, envelope.grid
+        for lim, other, d in zip((ours.xlim, ours.ylim, ours.zlim),
+                                 (theirs.xlim, theirs.ylim, theirs.zlim), h):
+            if other[0] < lim[0] - d / 2 or other[1] > lim[1] + d / 2:
+                raise ValueError(
+                    "The envelope is larger than the grid of the solid, so "
+                    "part of the void would not be seen. Make the solid on a "
+                    "grid that holds the envelope, or pass two arrays.")
+        packed = envelope.render_on_grid(ours)
+        E = np.unpackbits(packed)[:S.size].reshape(S.shape, order='F')
+        E = E.astype(bool)
+    else:
+        E, _ = _load(envelope, None if _is_model(envelope) else h, "envelope")
+    if E.shape != S.shape:
+        raise ValueError(f"solid and envelope must have the same shape, got "
+                         f"{S.shape} and {E.shape}")
+    return S, E & ~S, h
+
+
+def _reached(S, h, size, label):
+    """Voxels that a ball of diameter `size` covers, coming from outside.
+
+    The ball starts outside the grid, moves from voxel to voxel along the axes
+    and never overlaps the solid.
+    """
+    if size > max(n * v for n, v in zip(S.shape, h)) * (1 + SAME_SIZE):
+        return np.zeros_like(S)
+    a, dtype = _weights(h)
+    # Balls are looked at up to a fixed size, `reach`, the same for a whole
+    # range of balls.  Then the places and the balls of a larger one are among
+    # those of a smaller one, and it cannot reach a voxel that the other misses.
+    reach = FIRST_REACH
+    while True:
+        counts = [int(np.ceil(reach * h.max() / v)) for v in h]
+        sizes = [s for s in _sizes(h, a, counts) if s[1] <= reach**2 * max(a)]
+        i = _first_at_least(sizes, size)
+        if i < len(sizes):
+            break
+        reach *= 2
+        smaller = sizes[-1][0]
+
+    # Balls can be up to a voxel wider than their diameter
+    most = reach + 2
+    pad = [int(np.ceil(most / 2 * h.max() / v)) + 2 for v in h]
+    free = ~np.pad(S, [(p, p) for p in pad])
+
+    def balls():
+        for half, room in _rooms(free, a, dtype, most**2 * max(a),
+                                 open_outside=True):
+            labels, _ = label(room > _ball(sizes[i], half, h, a)[1])
+            # The corner of the padding is outside, with room for every ball
+            outside = labels == labels[0, 0, 0]
+            del labels
+            yield half, _largest(room, outside)
+
+    reached = _covered(balls(), a)[
+        tuple(slice(p, p + n) for p, n in zip(pad, S.shape))]
+    if reach > FIRST_REACH:
+        # The same from one range to the next: what the largest ball of the
+        # range before cannot reach, this one cannot either
+        reached = reached & _reached(S, h, smaller, label)
+    return reached
+
+
+def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
+                       return_map=False):
+    """How much of the interior void can the casting plaster not reach?
+
+    A ball of plaster_dia comes from outside and moves through the void. What
+    it cannot cover, because it is sealed off or behind a throat that is too
+    narrow, is trapped. A throat of exactly plaster_dia lets it pass, one a
+    voxel narrower does not. Void that is narrower than the ball is trapped
+    too, also the last bit of a sharp inner corner.
+
+    The same question tells whether a liquid carrying particles of that size
+    fills a porous part. It is about geometry only, not about fill time or
+    trapped air.
+
+    Args:
+        solid: 3D boolean array, True where solid, or a VoxelModel.
+        envelope: Outer shape of the part, filled: an array of the same shape
+            or a VoxelModel. The interior void is what it holds besides the
+            solid.
+        voxel_size: Edge length of a voxel, or three of them; None takes the
+            size from the model.
+        plaster_dia: Diameter of the ball, in the same unit; rounded up to
+            whole voxels. A ball larger than the part's longest side enters
+            nowhere.
+        return_map: Also return where the plaster is missing.
+
+    Returns:
+        dict with trapped_pct and accessible_pct, which add up to 100 (0 and
+        100 when there is no void), and with return_map `trapped`, a boolean
+        array. Low trapped_pct means castable.
+    """
+    plaster_dia = _length(plaster_dia, "plaster_dia")
+    label = _label()
+    S, void, h = _load_porous(solid, envelope, voxel_size)
+    trapped = np.zeros_like(S)
+    pct = 0.0
+    if void.any():
+        box = _bounding_box(S | void)
+        trapped[box] = void[box] & ~_reached(S[box], h, plaster_dia, label)
+        pct = 100.0 * np.count_nonzero(trapped) / np.count_nonzero(void)
+    result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct)}
+    if return_map:
+        result['trapped'] = trapped
+    return result
+
+
+def pore_stats(solid, envelope, voxel_size=None):
+    """Pore sizes of the interior void, as diameters of inscribed balls.
+
+    The local thickness of the void inside the envelope, at each of its voxels.
+    The balls stay inside the envelope, so pores cut by the outer surface
+    measure less there; that and sharp corners make up much of p5. The median
+    is the more reliable number.
+
+    Args:
+        solid, envelope, voxel_size: See plaster_flow_check().
+
+    Returns:
+        dict with the diameters `median` (typical channel), `p5` (5 % of the
+        void is in pores this size or smaller) and `max` (largest pore); all 0
+        when there is no void.
+    """
+    _, void, h = _load_porous(solid, envelope, voxel_size)
+    sizes = np.sort(_local_thickness(void, h)[void])
+    if len(sizes) == 0:
+        return {'median': 0.0, 'p5': 0.0, 'max': 0.0}
+
+    def percentile(q):
+        # A size that occurs, not a mean of two
+        return float(sizes[max(0, int(np.ceil(q * len(sizes))) - 1)])
+
+    return {'median': percentile(0.5), 'p5': percentile(0.05),
+            'max': float(sizes[-1])}

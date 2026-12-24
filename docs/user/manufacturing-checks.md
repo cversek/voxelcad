@@ -1,0 +1,101 @@
+# Manufacturing Checks
+
+Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes.
+
+These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Export Parameters](performance-guide.md#export-parameters).
+
+`open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
+
+## Example
+
+```python
+from voxelcad import Cylinder, GyroidCube
+from voxelcad.mfg import (measure_wall_thickness, open_thin_walls,
+                          plaster_flow_check, pore_stats)
+from voxelcad.voxel_model import VoxelModel
+
+envelope = Cylinder(h=8, r=5, center=True, voxel_size=0.1)
+part = envelope & GyroidCube([10, 10, 8], lattice_param=[0.25, 0.25, 0.4],
+                             thresh1=-0.45, thresh2=0.45,
+                             center=True, voxel_size=0.1)
+
+# Thickness at every voxel, in mm; 0 in the void
+t = measure_wall_thickness(part)
+print(f"thickest wall {t.max():.1f} mm")
+
+# Remove what is thinner than 0.6 mm
+opened, stats = open_thin_walls(part, None, min_wall=0.6)
+print(f"too thin: {stats['sub_spec_before']:.1%} of the solid, "
+      f"afterwards {stats['sub_spec_after']:.1%}")
+print(f"largest piece: {stats['largest_component_fraction']:.1%}")
+
+# The result is an array; put it back into a model to go on
+castable = VoxelModel(grid=part.grid, voxel_data=opened)
+castable.export("castable.stl", mc_stride=1)
+
+# Can plaster with grains and films of 0.5 mm fill it?
+flow = plaster_flow_check(castable, envelope, None, plaster_dia=0.5)
+print(f"trapped: {flow['trapped_pct']:.1f}% of the void")
+pores = pore_stats(castable, envelope)
+print(f"pores: median {pores['median']:.1f} mm, largest {pores['max']:.1f} mm")
+```
+
+It prints:
+
+```text
+thickest wall 0.8 mm
+too thin: 19.6% of the solid, afterwards 0.0%
+largest piece: 100.0%
+trapped: 0.3% of the void
+pores: median 2.2 mm, largest 2.3 mm
+```
+
+All functions take a model, or a 3D boolean array and its voxel size: `measure_wall_thickness(V, 0.1)`. The voxel size can be three numbers. With a model, pass `None` to use the model's own.
+
+![Wall thickness before and after removing walls under 0.6 mm](../pr_images/mfg_thickness.png)
+
+## Wall Thickness
+
+The thickness at a voxel is the diameter of the largest ball that fits inside the solid and contains that voxel. A wall has the same thickness at its skin as in its middle.
+
+- **Resolution.** Thicknesses are whole numbers of voxels. A wall of `n` voxels along an axis measures exactly `n`. Walls at an angle came out within about one voxel, and from 3 voxels up never below their thickness rounded down to whole voxels. Thin rods and small spheres can read up to 1.6 voxels low. Use a voxel size of `min_wall / 6` or less, and one that divides `min_wall`: a `min_wall` of 0.6 on voxels of 0.25 asks for 3 voxels, 0.75.
+- **Sharp edges are thin.** No ball reaches into the corner of a box, so a few voxels there measure less than the box. `(t < 0.6).any()` is therefore true for nearly every part. Look at how much is too thin, and where, or at what `open_thin_walls` leaves.
+- **The grid border is a surface.** Outside the grid there is nothing. For a cut-out of a larger part, pad the array first with `np.pad(V, n, mode="edge")`.
+- **Bulky parts take long.** Pass `max_thickness`, a little above the wall you care about; everything thicker is then reported as that size.
+
+`distance="chessboard"` uses the distance along the axes instead. It calls oblique walls much too thin, so walls that are fine get removed. It is there for comparison, and for box-shaped parts whose edges should stay sharp.
+
+## Removing Thin Walls
+
+`open_thin_walls(part, voxel_size, min_wall)` keeps exactly the voxels that measure `min_wall` or more. It never adds material, and a second pass changes nothing. It returns the new array and:
+
+| Key | Meaning |
+|-----|---------|
+| `sub_spec_before`, `sub_spec_after` | Share of the solid thinner than `min_wall`; measured again on the result, where it is 0 |
+| `retained_fraction` | Share of the solid that is left |
+| `largest_component_before`, `largest_component_fraction` | Share of the largest connected piece, before and after |
+
+Check the last one. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thresholds of 0.5 loses the walls that hold it together, and the largest piece drops from 100 % to 22 %. Such a part needs thicker walls, not an opening.
+
+## Plaster Flow
+
+`plaster_flow_check(solid, envelope, voxel_size, plaster_dia)` moves a ball of `plaster_dia` in from outside and reports how much of the void inside `envelope` it cannot cover. A sealed cavity is trapped, and so is everything behind a throat narrower than the ball. A larger ball never traps less. `return_map=True` adds `trapped`, an array that shows where.
+
+![Void that plaster reaches and void that it does not](../pr_images/mfg_plaster.png)
+
+This is geometry: whether the plaster fits, not how long it takes or whether air stays behind.
+
+`pore_stats(solid, envelope)` gives the pore sizes: `median` is the typical channel, `max` the largest pore, and 5 % of the void is in pores of `p5` or smaller. Balls stay inside the envelope, so pores cut by the outer surface count as smaller there. That makes `p5` the least reliable of the three.
+
+## Time and Memory
+
+Measured on one core of a busy machine, so read the times as rough. Memory is the peak above the input array. The gyroid has walls of 4 voxels and pores of 19 at 200^3, twice that at 400^3.
+
+| Gyroid, 23 % solid | 200^3 | 400^3 |
+|--------------------|-------|-------|
+| `measure_wall_thickness` | 2 s, 0.3 GB | 50 s, 1.7 GB |
+| `open_thin_walls`, 6 voxels | 1 s, 0.1 GB | 30 s, 1.1 GB |
+| `plaster_flow_check`, 6 voxels | 4 s, 0.3 GB | 35 s, 1.4 GB |
+| `pore_stats` | 15 s, 0.3 GB | 10 min, 1.7 GB |
+
+Time grows with the thickness in voxels, not only with the grid. A solid block of 200^3 takes 15 s with `max_thickness` at 6 voxels, 40 s to open, and more than 6 minutes to measure in full. At 400^3 the block takes 4 minutes and 3.7 GB with `max_thickness`, and more than 7 minutes to open. Voxels of three slightly different edges, as in a model whose size is not a whole number of voxels, take 2 to 5 times as long and more memory.

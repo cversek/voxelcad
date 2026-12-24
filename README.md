@@ -108,6 +108,7 @@ python setup.py build_ext --inplace   # again after each change to a .pyx file
 - [Geometry Catalog](docs/user/geometry-catalog.md) — All primitives with examples
 - [Boolean Operations](docs/user/boolean-operations.md) — Union, intersection, difference, XOR
 - [Transforms](docs/user/transforms.md) — Translate, rotate, scale, chaining
+- [Manufacturing Checks](docs/user/manufacturing-checks.md) — Wall thickness, thin walls, plaster flow, pore sizes
 - [Performance Guide](docs/user/performance-guide.md) — Resolution selection, Cython acceleration
 - [Troubleshooting](docs/user/troubleshooting.md) — Common issues and fixes
 
