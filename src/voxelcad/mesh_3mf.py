@@ -141,9 +141,9 @@ def save_3mf(mesh, filename):
     A closed mesh whose triangles share their points is written as it is, less
     its triangles without any width.  In any other, points that nearly coincide
     are merged, as a mesh read from an STL file needs; far from the origin that
-    takes detail.  All pieces go into one object: they keep their places, and a cavity stays a
-    cavity, where an object of its own would be a solid.  A mesh without
-    triangles gives a valid file with nothing in it.
+    takes detail.  All pieces go into one object: they keep their places, and a
+    cavity stays a cavity, where an object of its own would be a solid.  A mesh
+    without triangles gives a valid file with nothing in it.
 
     Warns when the mesh is not closed: the format asks for two triangles on
     every edge, and a slicer may refuse or repair it.
