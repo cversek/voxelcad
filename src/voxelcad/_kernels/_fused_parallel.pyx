@@ -2448,6 +2448,15 @@ cdef void* _mc_thread_func(void *arg) noexcept nogil:
     return NULL
 
 
+cdef inline int _all_alike(const signed char *sa, const signed char *sb,
+                           long at, int py) noexcept nogil:
+    """Whether the 8 corners of a cell have one value."""
+    cdef signed char v = sa[at]
+    return (sa[at + 1] == v and sa[at + py] == v and sa[at + py + 1] == v
+            and sb[at] == v and sb[at + 1] == v and sb[at + py] == v
+            and sb[at + py + 1] == v)
+
+
 cdef void _mc_process_layer(mc_args_t *a) noexcept nogil:
     """Process one Z-layer of marching cubes, emitting triangles to STL buffer.
     Pure C — no Python objects, no GIL. All state via mc_args_t struct.
@@ -2493,14 +2502,17 @@ cdef void _mc_process_layer(mc_args_t *a) noexcept nogil:
     # (j varies fast → stride-3 floats = 12 bytes, vs old stride py*12 bytes)
     for i in range(px - 1):
         for j in range(py - 1):
-            # OPT 15: Skip cells where all 8 corners are non-surface
+            # OPT 15: Skip cells where all 8 corners are non-surface, unless
+            # they disagree: the probe looks at 6 of the 343 samples of the
+            # filter, and a detail between them would leave a hole here
             if (ba[i * py + j] == 0 and ba[(i + 1) * py + j] == 0
                     and ba[i * py + (j + 1)] == 0
                     and ba[(i + 1) * py + (j + 1)] == 0
                     and bb[i * py + j] == 0
                     and bb[(i + 1) * py + j] == 0
                     and bb[i * py + (j + 1)] == 0
-                    and bb[(i + 1) * py + (j + 1)] == 0):
+                    and bb[(i + 1) * py + (j + 1)] == 0
+                    and _all_alike(sa, sb, i * py + j, py)):
                 continue
 
             corner_vals[0] = <float>sa[i * py + j]
@@ -3415,7 +3427,8 @@ cdef void _mc_mesh_fused_assign_emit(mc_args_t *a) noexcept nogil:
 
     for i in range(a.px - 1):
         for j in range(a.py - 1):
-            # OPT 15: skip non-surface
+            # OPT 15: skip non-surface, unless the corners disagree (see
+            # _mc_process_layer)
             if (a.band_a[i * py_val + j] == 0
                     and a.band_a[(i + 1) * py_val + j] == 0
                     and a.band_a[i * py_val + j + 1] == 0
@@ -3423,7 +3436,8 @@ cdef void _mc_mesh_fused_assign_emit(mc_args_t *a) noexcept nogil:
                     and a.band_b[i * py_val + j] == 0
                     and a.band_b[(i + 1) * py_val + j] == 0
                     and a.band_b[i * py_val + j + 1] == 0
-                    and a.band_b[(i + 1) * py_val + j + 1] == 0):
+                    and a.band_b[(i + 1) * py_val + j + 1] == 0
+                    and _all_alike(sa, sb, i * py_val + j, py_val)):
                 continue
 
             corner_vals[0] = <float>sa[i * py_val + j]
