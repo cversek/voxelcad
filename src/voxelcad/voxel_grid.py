@@ -22,6 +22,9 @@ class UniformGrid(_PVGridBase):
 #: Sizes closer than this, relatively, are the same size
 SAME_SIZE = 1e-6
 
+#: Grids closer than this share of a voxel lie in the same place
+SAME_PLACE = 1e-3
+
 #: Voxels kept empty around a part, so that its surface comes out the same with
 #: and without what is left out.  Enough for mc_stride up to 4.
 ROOM = 4
@@ -79,11 +82,11 @@ class VoxelGrid:
         meaning packed voxel_data arrays are directly compatible for
         byte-level boolean operations.
         """
-        return (np.array_equal(self.res_vector, other.res_vector) and
-                np.allclose(self.xlim, other.xlim) and
-                np.allclose(self.ylim, other.ylim) and
-                np.allclose(self.zlim, other.zlim) and
-                np.allclose(self.voxel_size_vector, other.voxel_size_vector))
+        # A share of the voxel, wherever the part is: allclose() would allow
+        # more the farther out, half a voxel at 50000
+        near = SAME_PLACE * self.voxel_size_vector
+        return (np.array_equal(self.res_vector, other.res_vector)
+                and bool(np.all(np.abs(self.box() - other.box()) <= near)))
 
     def compatible_grid(self, other):
         """Check if another VoxelGrid has compatible voxel sizing.
