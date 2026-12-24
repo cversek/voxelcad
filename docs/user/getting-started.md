@@ -64,6 +64,25 @@ scaled  = s.scale([2, 1, 0.5])       # per-axis scale factors
 
 Transforms are lazy: they store a matrix and evaluate on demand. Chained transforms compose into a single matrix.
 
+## Start from an Existing Part
+
+`VoxelModel.from_mesh` turns a closed surface into voxels: an STL, PLY, OBJ or 3MF file, or a PyVista mesh. The result
+combines with everything else.
+
+```python
+import pyvista as pv
+from voxelcad import Cylinder, VoxelModel
+
+pv.Box((-2, 2, -2, 2, -1, 1)).triangulate().save("plate.stl")   # any closed part
+plate = VoxelModel.from_mesh("plate.stl", voxel_size=0.05)
+drilled = plate - Cylinder(h=4, r=1, voxel_size=0.05, center=True)
+drilled.export("drilled.3mf")
+```
+
+A voxel is filled when its center is inside, so detail finer than a voxel is lost, and a sharp edge comes back a little
+round. A surface with holes in it is refused: `voxelcad.mesh_repair.closure_report` counts them. An STL file has no unit
+and is taken as millimetres; a 3MF file says its own.
+
 ## Export to STL
 
 ```python
@@ -103,7 +122,8 @@ model.export("clearance.stl", isovalue=-0.2)   # and 0.2 mm further out
 
 `isovalue` moves the whole surface by that distance: a clearance for a fit, or the inside of a shell. Outward, sharp
 edges come out round. Inward, a wall thinner than twice the distance goes, and small pieces of it can be left:
-`only_largest_component=True` drops them. An offset takes about 30 s and 3.4 GB for a lattice of 300 voxels a side,
+`only_largest_component=True` drops them. Before a large step outward use `mc_stride=1`: the offset starts from the
+mesh, and a corner or a thin edge that a coarse mesh lost does not grow back. An offset takes about 30 s and 3.4 GB for a lattice of 300 voxels a side,
 4 s and 0.9 GB with `mc_stride=2`. The default `'auto'` is the faster of the two methods and lies closer to the voxels.
 
 ### A Closed Mesh Under a Size Limit

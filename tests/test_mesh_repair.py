@@ -202,6 +202,20 @@ def test_far_from_the_origin_nothing_opens(kernel):
     assert small.center == pytest.approx(at + full.center, abs=0.05)
 
 
+def test_a_closed_mesh_far_away_is_not_welded_shut(kernel):
+    """3 m out a float32 is good to 0.25 micrometres, 100 m out to 8."""
+    full = GyroidCube(6, lattice_param=0.3, thresh1=-0.5, thresh2=0.5,
+                      voxel_size=0.2).render_surface_mesh()
+    small = mr.decimate(full, 0.5)
+    for far in (3e3, 1e5):
+        moved = small.translate([far, 0, 0], inplace=False)
+        moved.points = moved.points.astype('float64')
+        assert mr.closure_report(moved)['watertight']
+        assert mr.closure_report(moved)['n_points'] == small.n_points
+        less = mr.decimate(moved, 0.5)
+        assert mr.closure_report(less)['watertight']
+
+
 @pytest.mark.parametrize('reduction', [1, 1.0, 75, -0.1, float('nan')])
 def test_a_share_that_is_none_is_refused(sphere32, reduction):
     with pytest.raises(ValueError, match='from 0 to less than 1'):
@@ -269,6 +283,41 @@ def test_four_triangles_are_the_least(kernel):
     faces = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
     for points in (TETRA[0], [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]]):
         assert len(_kernels.collapse_edges(points, faces, 1)[1]) == 4
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+def test_a_point_without_a_place_is_refused(kernel, sphere32, bad):
+    """One of them made every point of the result nan."""
+    mesh = sphere32.render_surface_mesh().copy()
+    mesh.points[5, 1] = bad
+    faces = mesh.faces.reshape(-1, 4)[:, 1:]
+    with pytest.raises(ValueError, match='nan or infinite'):
+        _kernels.collapse_edges(mesh.points, faces, 100)
+
+
+def test_the_place_of_the_part_does_not_count(kernel):
+    """The kernel works in a box around 0.  Without it the squares lose their
+    digits, and out there a ball of 10 mm comes out more than 1 mm off."""
+    ball = Sphere(r=5, voxel_size=0.25).render_surface_mesh()
+    points = ball.points.astype(float)
+    faces = ball.faces.reshape(-1, 4)[:, 1:]
+    near, corners = _kernels.collapse_edges(points, faces, 500)
+    # Powers of two, which a float64 adds and multiplies without a rest
+    far, same = _kernels.collapse_edges(points * 2**-10 + 2**14, faces, 500)
+    assert np.array_equal(corners, same)
+    assert np.abs((far - 2**14) * 2**10 - near).max() < 1e-4
+
+
+def test_flat_faces_keep_well_shaped_triangles(kernel):
+    """There every place costs nothing, and keep_shape decides."""
+    box = Cube(size=[8, 8, 3], voxel_size=0.2).render_surface_mesh()
+    small = mr.decimate(box, 0.9)
+    a, b, c = (small.points[small.faces.reshape(-1, 4)[:, i]].astype(float)
+               for i in (1, 2, 3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    sides = sum(((p - q) ** 2).sum(axis=1) for p, q in ((a, b), (b, c), (c, a)))
+    shape = 2 * np.sqrt(3) * area / sides           # 1 for equal sides
+    assert np.percentile(shape, 1) > 0.03
 
 
 def test_the_kernel_refuses_points_that_are_not_there(kernel):

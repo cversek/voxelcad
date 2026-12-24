@@ -23,7 +23,6 @@
 - [Extension Guide](developer/extension-guide.md) -- Adding new geometry primitives
 - [Testing Strategy](developer/testing-strategy.md) -- Test structure and correctness criteria
 - [Build System](developer/build-system.md) -- Cython, cross-platform OpenMP, pip workflow
-- [API Reference](developer/api-reference.md) -- Class hierarchy, method signatures
 
 ## Architecture Documentation
 

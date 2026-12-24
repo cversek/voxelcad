@@ -48,8 +48,15 @@ STAMP_LINES = """
 cdef extern from *:
     '''
     static const char voxelcad_source_stamp[] = "{stamp}";
+    #ifdef _OPENMP
+    static const int voxelcad_openmp = 1;
+    #else
+    static const int voxelcad_openmp = 0;
+    #endif
     '''
     const char voxelcad_source_stamp[]
+    const int voxelcad_openmp
+OPENMP = bool(voxelcad_openmp)
 SOURCE_STAMP = voxelcad_source_stamp.decode("ascii")
 """
 

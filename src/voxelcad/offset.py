@@ -17,7 +17,7 @@ def _workers():
     return int(first) if first.isdecimal() and int(first) > 0 else -1
 
 
-def _need_scipy():
+def need_scipy():
     try:
         import scipy.ndimage, scipy.spatial  # noqa: E401,F401
     except ImportError:
@@ -33,7 +33,7 @@ def smooth_samples(V, kernel, stride, filter_first=False):
     with a border of one empty sample.  With filter_first all voxels are
     smoothed, and every stride-th result is kept, scaled to int8.
     """
-    _need_scipy()
+    need_scipy()
     from scipy.ndimage import convolve
     every, empty = np.s_[::stride, ::stride, ::stride], -128
     samples = np.where(V if filter_first else V[every], 1, -1).astype(np.int32)
@@ -85,7 +85,7 @@ def offset_field(inside, spacing, distance, verts, faces):
         exactly 0: a surface through a sample has triangles of no width there,
         and marching cubes can leave it open.
     """
-    _need_scipy()
+    need_scipy()
     from scipy.ndimage import distance_transform_edt
     from scipy.spatial import cKDTree
     spacing = np.asarray(spacing, dtype=np.float64)

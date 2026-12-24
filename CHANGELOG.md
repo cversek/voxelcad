@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart. `plaster_flow_check()` tells how much of the void of a porous part a
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
-  connected regions need scipy (the `viz` extra).
+  connected regions need scipy (`pip install scipy`).
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
   being closed, and `watertight_to_budget()` gives a closed mesh of a part under
   a number of triangles or a file size.
@@ -25,14 +25,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
   used without the compiled kernel. A warning tells when `target_reduction` was
   too much for a part.
+- `voxelcad.mfg.lint()` checks a mesh or a model against a vendor's rules: size,
+  closed or not, shells that cross or face the wrong way, thinnest wall and
+  wire, clearance, number of parts and file size. Thickness is measured with
+  rays through the mesh, not on voxels. What can't be decided says `LOOK`.
+  `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
+  `fit_to_byte_budget()` brings a mesh under a file size.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:
   a gyroid of 332 mm^3 was written as 0.9 mm^3. The warning gives the numbers,
   the place where most voxels are missing, and what to do. It comes again when
-  a cached mesh is used again. Meshes and defaults are unchanged. Offset
+  a cached mesh is used again. It also finds single posts, fins and fields of
+  posts that vanished from a big solid. Meshes and defaults are unchanged. Offset
   surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
   surface can still vanish unseen; the performance guide lists the limits.
+
+- `export()` and `render_surface_mesh()` emit a `voxelcad.ClosedGapWarning`
+  when the mesh closes gaps of the solid: slots and holes that fill up, and
+  channels that are sealed into hollows although they are open in the voxels.
+  At the default `mc_stride=2` nine holes of 0.8 mm through a block of 0.25 mm
+  voxels were all sealed without a word. Cavities made on purpose stay silent.
+  The warning gives the numbers, a place, and what to do. Meshes are unchanged.
+  The performance guide lists the narrowest gaps that stay open, and what the
+  check does not see.
+- `only_largest_component=True` emits a `ThinWallWarning` when it leaves out
+  more than 3 % of the solid that is connected to the largest piece in the
+  voxels. Where the mesh had lost a thin bridge, half a part could go missing.
+- An export of a part without a single filled voxel, such as a rod thinner than
+  a voxel, says why it is empty and which `voxel_size` to try.
 
 - `export()` and `render_surface_mesh()` take `filter_first=True`: smooth all
   voxels, then keep every `mc_stride`-th, in place of smoothing only those kept.
@@ -42,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its unit, millimetres, and its triangles share their points.
   `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
   when that is not closed.
+- `VoxelModel.from_mesh()` turns a closed surface into a part to edit: an STL,
+  PLY, OBJ or 3MF file, or a PyVista mesh. `VoxelModel` can be imported from
+  `voxelcad`. `voxelcad.mesh_3mf.read_3mf()` reads a 3MF file as a mesh in
+  millimetres, with its transforms and components applied.
 - `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
   why not, what a build lacks, and the command that builds it for the way this
   copy was installed.
@@ -64,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `union_all()` printed a line for each part.
 - `pip install` compiles the kernel. It was left out, and the default smoothing
   export failed until `build_ext --inplace` was run by hand. Without a working
   compiler the install still succeeds, without the kernel; without OpenMP the
@@ -82,6 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docs: the mold example used `block & ~part`, which keeps only the box around
   the part; the README examples raised a TypeError and a thin-wall warning; and
   snippets lacked imports or used an undefined `model`.
+- `export()` honours `target_reduction`. It was ignored for the default export,
+  which wrote the full mesh. A call that passes it now takes about ten times as
+  long, since the mesh is made and reduced in memory.
 - `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
   as 80.
 - Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
@@ -111,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A part whose size is not a whole number of voxels came out up to one voxel
   too large on the far side of each axis. Its voxels are slightly smaller than
   the requested `voxel_size`, and meshes are now drawn with that real size.
+- A mesh could miss a few triangles where a small detail lies between the
+  samples that the kernel looks at to find out whether a surface is near: 2 of
+  240 parts with regular rows of small holes, at the default `mc_stride`.
 - A part of a whole number of voxels could get one more on each axis, since the
   voxel size is kept in single precision: at 0.35, 0.7 and 0.9 mm nearly always,
   and a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.

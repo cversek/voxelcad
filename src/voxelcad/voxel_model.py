@@ -9,10 +9,12 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
-from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
+                                 mesh_volume, voxel_size_text)
+from voxelcad.mesh_fill import fill
 from voxelcad.mesh_repair import decimate, largest_piece, save_stl
-from voxelcad.mesh_3mf import save_3mf
-from voxelcad.offset import offset_field, smooth_samples
+from voxelcad.mesh_3mf import read_3mf, save_3mf
+from voxelcad.offset import need_scipy, offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -39,10 +41,17 @@ class ExecutionPlan:
                 f"common_grid={'set' if self.common_grid else 'None'})")
 
 
-def _warn_empty(filename):
+def _warn_empty(filename, model):
     import warnings
-    warnings.warn(f"The part is empty: {filename} holds no triangles",
-                  stacklevel=3)
+    text = f"The part is empty: {filename} holds no triangles"
+    if model.voxel_data is not None and not model._unpack_volume().any():
+        size = model.grid.voxel_size
+        text += (f". None of its voxels is filled: either there is nothing, "
+                 f"or it is all too thin to reach the middle of a voxel "
+                 f"(voxel_size={voxel_size_text(size)}). A wall or rod needs "
+                 f"voxels of half its thickness or less; try voxel_size="
+                 f"{voxel_size_text(size, 4)}")
+    warnings.warn(text, stacklevel=3)
 
 
 #: A filter that changes nothing, for a field that is smooth already
@@ -161,6 +170,43 @@ class VoxelModel:
         self.mesh_data    = mesh_data
         self.pv_vol       = pv_vol
         self.pv_surf      = pv_surf
+
+    @classmethod
+    def from_mesh(cls, mesh, voxel_size=None, grid=None):
+        """A part from a closed surface, such as an STL file, to edit or combine.
+
+        A voxel is filled when its center is inside.  Cavities stay empty, and
+        solids that overlap become one.  Detail finer than a voxel is lost.
+
+        Args:
+            mesh: PyVista PolyData, or the name of a .3mf file or of one
+                PyVista reads (.stl, .ply, .obj). In mm; a 3MF file says its
+                unit. It must be closed.
+            voxel_size: As for the primitives: one size or three, by default
+                the global one.
+            grid: A VoxelGrid to fill, in place of the box of the mesh with an
+                empty voxel all round.
+        """
+        if isinstance(mesh, (str, os.PathLike)):
+            name = os.fspath(mesh)
+            is_3mf = os.path.splitext(name)[1].lower() == '.3mf'
+            mesh = read_3mf(name) if is_3mf else pv.read(name)
+        if grid is None:
+            if mesh.n_cells == 0:
+                raise ValueError("The mesh has no triangles")
+            if not np.isfinite(mesh.points).all():
+                raise ValueError("Every point of the mesh must be finite; "
+                                 "this one has nan or infinite coordinates")
+            size = ENV.voxel_size if voxel_size is None else voxel_size
+            pad = np.asarray(size, dtype=float) * np.ones(3)
+            low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
+            high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
+            grid = VoxelGrid(*zip(low, high), voxel_size=size)
+        elif voxel_size is not None:
+            raise TypeError("A grid has its own voxel size: give one or the "
+                            "other")
+        return cls(grid=grid, voxel_data=fill(mesh, grid),
+                   _voxel_shape=tuple(int(n) for n in grid.res_vector))
 
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""
@@ -468,7 +514,9 @@ class VoxelModel:
                 Higher = sharper cutoff, more ringing near thin features.
             cache: If True, keep the mesh in self.pv_surf and return it again
                 when the same options are asked for. Other options make a
-                new mesh, which takes its place.
+                new mesh, which takes its place. So does a new array in
+                voxel_data; changing the array in place is not noticed, and
+                returns the old mesh.
             only_largest_component: If True, keep only the piece that encloses
                 the most volume, with its cavities.
             target_reduction: Fraction of triangles to remove (0.0-0.95).
@@ -478,7 +526,8 @@ class VoxelModel:
                 computes distance transform at half resolution (8x fewer
                 voxels). A wall needs about 2 * mc_stride voxels to come out
                 whole; a ThinWallWarning tells when part of the solid is
-                missing from the mesh.
+                missing from the mesh, a ClosedGapWarning when slots, holes or
+                channels are closed in it.
             method: 'auto', 'cdt', or 'fast_smooth'.
             filter_first: With mc_stride above 1, smooth all voxels and then
                 keep every mc_stride-th, in place of smoothing only those
@@ -527,7 +576,8 @@ class VoxelModel:
                              and self._surf_cache['grid'] is self.grid)):
             # The mesh is no better the second time
             if not supplied and self._surf_cache['stats'] is not None:
-                warn_if_lost(self._surf_cache['stats'], self.grid, mc_stride)
+                check_mesh(self._surf_cache['stats'], self.grid, mc_stride,
+                           filter_first)
             if target_reduction > 0 and self.pv_surf.n_cells > 0:
                 _t0 = time.time()
                 n_before = self.pv_surf.n_cells
@@ -614,6 +664,7 @@ class VoxelModel:
                             f"dtype={scalar_field.dtype}")
         elif isovalue != 0.0:
             # Offset surface: a field of true distances that is zero on it
+            need_scipy()
             _t0 = time.time()
             from voxelcad._kernels import fused_scale_convolve as _fused_sc
             from voxelcad.utils.spectral import compute_butterworth_kernel
@@ -636,7 +687,7 @@ class VoxelModel:
             own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
             own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
                                    if len(own_faces) else 0.0)
-            warn_if_lost(own_stats, self.grid, mc_stride)
+            check_mesh(own_stats, self.grid, mc_stride, filter_first)
             scalar_field, room = offset_field(
                 own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,
                 own_surf.points, own_faces)
@@ -782,15 +833,21 @@ class VoxelModel:
             if stats is not None:
                 stats['volume'] = 0.0 if pv_surf.n_cells == 0 else mesh_volume(
                     pv_surf.points, pv_surf.faces.reshape(-1, 4)[:, 1:])
-        if stats is not None:
-            warn_if_lost(stats, self.grid, mc_stride)
         if only_largest_component and pv_surf.n_points > 0:
             _t0 = time.time()
             LOGGER.info(f"\textracting largest component "
                         f"({pv_surf.n_cells} tris)...")
-            pv_surf = largest_piece(pv_surf)
+            before = pv_surf
+            pv_surf = largest_piece(before)
+            if stats is not None:
+                stats.update(left_out_stats(
+                    before, pv_surf, self.voxel_data, self._voxel_shape,
+                    self.grid, mc_stride))
+            del before
             LOGGER.info(f"\t...extracted ({pv_surf.n_cells} tris) "
                         f"in {time.time()-_t0:.2f} s")
+        if stats is not None:
+            check_mesh(stats, self.grid, mc_stride, filter_first)
         # Cache the full-resolution mesh before decimation
         if cache:
             self.pv_surf = pv_surf
@@ -1052,9 +1109,9 @@ class VoxelModel:
                 LOGGER.info(f"\t...fused STL completed: {n_tris} tris "
                             f"in {time.time()-_t0:.2f} s")
                 if stats is not None:
-                    warn_if_lost(stats, self.grid, mc_stride)
+                    check_mesh(stats, self.grid, mc_stride, filter_first)
                 if n_tris == 0:
-                    _warn_empty(filename)
+                    _warn_empty(filename, self)
             else:
                 if _fused_stl is None:
                     LOGGER.warning(
@@ -1075,7 +1132,7 @@ class VoxelModel:
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
                 save_stl(surf_mesh, filename)
                 if surf_mesh.n_cells == 0:
-                    _warn_empty(filename)
+                    _warn_empty(filename, self)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         elif ext == ".3mf":
             # The format has no normals; the defaults are those of STL
@@ -1086,7 +1143,7 @@ class VoxelModel:
             LOGGER.info(f"\tsaving 3MF ({surf_mesh.n_cells} tris)...")
             save_3mf(surf_mesh, filename)
             if surf_mesh.n_cells == 0:
-                _warn_empty(filename)
+                _warn_empty(filename, self)
             LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
@@ -1427,8 +1484,6 @@ class TransformedModel(VoxelModel):
 
 def union_all(models):
     u = models[0]
-    print(f"union_all #{0}: u.grid.sv: {u.grid.compute_size_vector()}")
-    for i,m in enumerate(models[1:]):
+    for m in models[1:]:
         u |= m
-        print(f"union_all #{i+1}: u.grid.sv: {u.grid.compute_size_vector()}")
     return u

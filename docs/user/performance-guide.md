@@ -180,6 +180,15 @@ model.export("output.stl",
 
 In one piece is not yet the right thickness: at the default stride a plate of 3 voxels keeps 27 % to 126 % of its volume, depending on where it falls on the samples, and one of 4 voxels 94 % to 122 %. Plan for walls of `2 * mc_stride` voxels, or use `mc_stride=1`.
 
+**Narrow gaps.** Slots and holes close the same way. Narrowest gap, in voxels, that stayed open from end to end at all 30 positions and tilts tried:
+
+| `mc_stride` | Slot | Round hole | Slot, `filter_first=True` | Round hole, `filter_first=True` |
+|-------------|------|------------|---------------------------|---------------------------------|
+| 1 | 2 | 2.5 | | |
+| 2 (default) | 4 | 5 | 2 | 4 |
+| 3 | 6 | 7 | 4 | 5 |
+| 4 | 8 | 10 | 5 | 7 |
+
 **`filter_first=True`** smooths all voxels and then keeps every `mc_stride`-th, so no wall falls between the samples:
 
 ```python
@@ -198,16 +207,28 @@ Worst and best case for flat walls and gaps at `mc_stride=2`, over 12 angles and
 
 The mesh has about as many triangles as the default, and the export is no slower: 0.09 s against 0.24 s for a gyroid of 202 voxels a side on 2 threads, and 0.64 s with `mc_stride=1`. It needs 2 bytes of memory for each sample, about twice the packed voxels at `mc_stride=2`. Walls and gaps of 2 voxels are still too thin for a stride of 2: a gap can close. It is off by default because it changes the mesh of every part a little. It does not go with `method='cdt'`, except for an offset surface.
 
-A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when many filled voxels in one place have no mesh near them. Silence it with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)`.
+A `ThinWallWarning` tells when a mesh holds less than half or more than one and a half times the volume of the filled voxels, or when filled voxels in one place have no mesh near them: many within one sample, or a few within three. The thin tip of a needle or of an edge under about 12 degrees can give the warning too, for it really is missing. A loose piece of fewer than 64 voxels, as a lattice has at the corners of its box, is left out in silence by the second rule. With `only_largest_component=True` it also tells when more than 3 % of the solid was left out although it is connected to the piece that was kept: the mesh lost a thin bridge. Bodies that are separate in the voxels as well are left out in silence.
 
-No warning does not mean that every detail is there. On a big solid the check does not see:
+A `ClosedGapWarning` tells the opposite, gaps that the mesh closed:
+
+- slots and holes that filled up: many empty voxels in one place with only solid near them;
+- channels that were sealed: hollows without a way out in the mesh, whose space is open to the outside in the voxels. A cavity made on purpose is closed in both, and gives no warning.
+
+Both give the numbers, a place to look at, and what to do. Silence one of them with `warnings.simplefilter("ignore", voxelcad.ThinWallWarning)` or `voxelcad.ClosedGapWarning`. The checks take a few percent of the export time, and about 10 % for a part with a large closed cavity.
+
+No warning does not mean that every detail is there. On a big solid the checks do not see:
 
 - **low ribs, letters and logos**: at the default stride, strokes one or two voxels wide and up to four voxels high can vanish completely, and strokes up to three wide and six high can go missing in part. Export parts with fine raised or engraved detail at `mc_stride=1`, with strokes of at least 2 voxels;
 - a thin wall that turns to lace or comes out much too thin;
-- a single lost post one voxel thick;
-- narrow slots and engraved lines that fill up: only missing solid is counted.
+- a lost post of one to three voxels that is less than `8 * mc_stride` voxels high (16 at the default stride), and a lost rib or fin less than `4 * mc_stride` high;
+- a plate of one or two voxels close above a big solid (2 to 5 voxels at the default stride), and a rim one voxel thick around one: the mesh of the solid counts as near;
+- engraved lines and letters, and single round holes of one or two voxels, that fill up;
+- **at `mc_stride=3` and above, most narrow slots and holes that fill up**: the slots and drilled holes tried reach 0.7 to 1.0 times the limit. At `mc_stride=4` a single hole of six voxels can fill up in silence;
+- a channel that is blocked but still open at one end, or sealed hollows of less than one sampled cell altogether, `(mc_stride * voxel_size)^3` (32 voxels at `mc_stride=1`).
 
-Offset surfaces (`isovalue` not 0) are not checked at all.
+`render_surface_mesh()` samples every voxel by default (`mc_stride=1`), and `export()` every second one. With `target_reduction` that matters: for a gyroid of 400 voxels a side the first took 54 s and 4 GB, the second 10 s and 1.1 GB. Pass `mc_stride=2` to both.
+
+For an offset surface (`isovalue` not 0) the part before the offset is checked, not the moved surface.
 
 This warning is about walls the mesh lost. Whether a wall is thick enough to be made is another question: see [Manufacturing Checks](manufacturing-checks.md).
 
