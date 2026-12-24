@@ -1,8 +1,8 @@
 """Compare an exported mesh with the filled voxels it was made from.
 
 The mesh is sampled every `mc_stride` voxels and smoothed, so a wall of a few
-voxels can vanish or come out as lace.  Two numbers show it, and the kernels
-collect both while they mesh:
+voxels can vanish or come out as lace.  Three numbers show it, and the kernels
+collect them while they mesh:
 
 - the mesh volume against the volume of the filled voxels: a part that is
   mostly thin walls;
@@ -10,7 +10,13 @@ collect both while they mesh:
   sampling grid or in a cell next to it: a thin wall anywhere, also on a big
   solid whose total volume hardly changes.  A sharp edge loses a few along its
   length and a wall many in one place, so the fullest block of 8 x 8 x 8 cells
-  decides, not the total.
+  decides, not the total;
+- the far voxels, those with no mesh within three samples of their cell.  Sharp
+  edges have next to none, for the solid behind them is not far, so a few tell
+  that a post, a fin or a plate is gone.  Of 245 features that vanished from a
+  block, at strides 1 to 4, both counts found 215 and the lost voxels alone
+  112, without a warning for any of 935 sound parts.  Of 690 whole lattices of
+  thin walls 21 warn for the tip of a wall, a few voxels that are missing.
 
 Gaps are counted the same way, from the other side:
 
@@ -25,12 +31,12 @@ What none of them sees, on a big solid:
 
 - low raised features.  At the default stride, ribs and letters one or two
   voxels wide and up to four high can vanish in silence, and those up to three
-  wide and six high can lose strokes: a surface with mesh is always near.  A stricter count does not help, because a
-  low rib is the same in voxels as the tip of a sharp edge, and would warn
-  about pointed gears, stars and blades;
+  wide and six high can lose strokes: a surface with mesh is always near.  A
+  stricter count does not help, because a low rib is the same in voxels as the
+  tip of a sharp edge, and would warn about pointed gears, stars and blades;
 - a thin wall that turns to lace or comes out much too thin: there is mesh near
   every voxel;
-- a single lost post of one to three voxels, or a field of thin posts;
+- a lost post lower than 8 strides, and a lost rib lower than 4;
 - a thin plate close above a big solid, and a thin rim around one: the mesh of
   the solid counts as near;
 - a single hole of one or two voxels that fills up, and at strides above 2
@@ -58,6 +64,16 @@ VOLUME_GONE = 0.05
 #: the limit.  A lost wall one voxel thick has 12 to 32, a lost post of 2 x 2
 #: voxels 8.
 LOST_CELLS_IN_BLOCK = 7.0
+#: Far voxels allowed in one block, in cells.  Of some 2000 sound parts at
+#: strides 1 to 4, wedges of 15 degrees and feather-edged lattices among them,
+#: one had more.  Edges under 12 degrees and needles under 15 can pass it.
+FAR_CELLS_IN_BLOCK = 0.5
+#: A loose piece of fewer voxels may go in silence: a crumb, as the corners of
+#: the box cut them off a lattice.
+CRUMB_VOXELS = 64
+#: Blocks to look for crumbs in, 0.6 ms each. Pieces lost in more places than
+#: that are worth a warning, however small.
+CRUMB_BLOCKS = 500
 
 #: Share of the solid that only_largest_component may leave out in silence.
 LEFT_OUT = 0.03
@@ -70,6 +86,15 @@ def lost_allowed(stride):
     64 of them; so the limit is doubled there.
     """
     return LOST_CELLS_IN_BLOCK * stride**2 * max(stride, 2)
+
+
+def far_allowed(stride):
+    """Far voxels in one block that do not count as a missing feature.
+
+    At stride 1 one or two are often the tip of a wall that the box cuts at a
+    slant: of 387 whole lattices 31 had one or more, 9 more than two.
+    """
+    return max(FAR_CELLS_IN_BLOCK * stride**3, 2)
 
 
 def sealed_allowed(stride):
@@ -102,31 +127,100 @@ def mesh_volume(verts, faces):
     return float(np.einsum('ij,ij->i', a, np.cross(b, c)).sum() / 6.0)
 
 
-def _far_from(samples, V, stride, beyond):
-    """The voxels of V with no such sample in their cell or in one next to it.
+def _far_from(samples, V, stride, beyond, within=1):
+    """The voxels of V with no such sample within some samples of their cell.
 
-    Returns how many there are, how many in the fullest block, and that block.
+    Returns how many there are in each block of 8 x 8 x 8 cells, as [z, y, x].
     `beyond`: whether the samples past the border are of this kind.
     """
-    # reach[p] = such a sample in padded p .. p + 3, on all three axes
-    reach = np.pad(samples, (0, 3), constant_values=beyond)
+    # reach[p] = such a sample within reach of cell p, on all three axes: in
+    # padded p - within + 1 .. p + within + 2
+    reach = np.pad(samples, (within - 1, within + 2), constant_values=beyond)
     for axis in range(3):
         r = np.moveaxis(reach, axis, 0)
-        r[:-3] = r[:-3] | r[1:-2] | r[2:-1] | r[3:]
+        n = len(r) - 2 * within - 1
+        r[:n] = np.logical_or.reduce(
+            [r[i:n + i] for i in range(2 * within + 2)])
     near = np.ix_(*(np.arange(n) // stride for n in V.shape))
     far = V & ~reach[near]
     block = far
     for axis, n in enumerate(V.shape):
         block = np.add.reduceat(
             block, np.arange(0, n, 8 * stride), axis=axis, dtype=np.int64)
-    # Fullest block, the first one in z, y, x order as in the kernels
-    at = np.unravel_index(np.argmax(block.T), block.T.shape)[::-1]
-    return (int(np.count_nonzero(far)), int(block[at]),
-            tuple(int(i) for i in at))
+    return block.T
+
+
+def _fullest(blocks):
+    """How many there are, how many in the fullest block, and that block."""
+    # The first one in z, y, x order as in the kernels
+    at = np.unravel_index(np.argmax(blocks), blocks.shape)
+    return int(blocks.sum()), int(blocks[at]), tuple(int(i) for i in at[::-1])
+
+
+def far_stats(blocks, packed, shape, stride):
+    """Where a feature is missing, from the far voxels in each block.
+
+    Voxels of a crumb, a loose piece of fewer than CRUMB_VOXELS, are taken out
+    of the blocks above the limit, the fullest first, until one stays above or
+    CRUMB_BLOCKS were looked at.
+
+    Args:
+        blocks: int [z, y, x], the far voxels in each block of 8^3 cells.
+        packed, shape, stride: the voxels, and the sampling.
+
+    Returns:
+        dict: 'far_voxels', 'far_in_block' and 'far_block' with the crumbs;
+            'missing_in_block' and 'missing_block' without, zero when no block
+            is above far_allowed().
+    """
+    total, most, at = _fullest(blocks)
+    found = {'far_voxels': total, 'far_in_block': most, 'far_block': at,
+             'missing_in_block': 0, 'missing_block': (0, 0, 0)}
+    if most <= far_allowed(stride):
+        return found
+    full = np.argwhere(blocks > far_allowed(stride))
+    count = blocks[tuple(full.T)]
+    if len(full) > CRUMB_BLOCKS:
+        found.update(missing_in_block=most, missing_block=at)
+    for m in np.argsort(-count, kind='stable')[:CRUMB_BLOCKS]:
+        block = tuple(int(i) for i in full[m][::-1])
+        left = int(count[m]) - _crumbs(packed, shape, block, stride)
+        if left > far_allowed(stride):
+            found.update(missing_in_block=left, missing_block=block)
+            break
+    return found
+
+
+def _crumbs(packed, shape, block, stride, around=8):
+    """Voxels of a block that belong to loose pieces of a few voxels.
+
+    Looks at the block and `around` voxels on each side. A piece that leaves
+    this window counts as large.
+    """
+    size = 8 * stride
+    low = [max(b * size - around, 0) for b in block]
+    high = [min((b + 1) * size + around, n) for b, n in zip(block, shape)]
+    x, y, z = np.ogrid[tuple(slice(a, b) for a, b in zip(low, high))]
+    bit = x + shape[0] * (y + shape[1] * z.astype(np.int64))
+    window = (np.asarray(packed)[bit >> 3] >> (7 - (bit & 7))) & 1
+    points = np.argwhere(window)
+    if len(points) == 0:
+        return 0
+    body = _filled_bodies(np.packbits(window.ravel(order='F')), window.shape,
+                          points)
+    points += low
+    pieces = np.unique(body, return_inverse=True)[1].reshape(-1)
+    small = np.bincount(pieces) < CRUMB_VOXELS
+    # A side of the window that is no side of the grid
+    cut = ((points == low) & (np.array(low) > 0)
+           | (points == np.array(high) - 1) & (np.array(high) < shape))
+    small[pieces[cut.any(axis=1)]] = False
+    own = (points // size == block).all(axis=1)
+    return int(np.count_nonzero(small[pieces[own]]))
 
 
 def field_stats(V, field, stride, isovalue=0.0):
-    """Count filled, lost and closed voxels from a whole sampled field.
+    """Count filled, lost, far and closed voxels from a whole sampled field.
 
     NumPy counterpart of the count inside the fused kernels.  `field` holds
     every stride-th voxel, with or without a border of one empty sample.
@@ -135,12 +229,15 @@ def field_stats(V, field, stride, isovalue=0.0):
     if field.shape == tuple(-(-n // stride) for n in V.shape):
         field = np.pad(field, 1, constant_values=-128)
     inside = field > isovalue
-    lost, lost_most, lost_at = _far_from(inside, V, stride, False)
-    closed, closed_most, closed_at = _far_from(~inside, ~V, stride, True)
+    lost, lost_most, lost_at = _fullest(_far_from(inside, V, stride, False))
+    closed, closed_most, closed_at = _fullest(
+        _far_from(~inside, ~V, stride, True))
+    far = _far_from(inside, V, stride, False, within=3)
     return {'filled_voxels': int(np.count_nonzero(V)),
             'lost_voxels': lost, 'lost_in_block': lost_most, 'block': lost_at,
             'closed_voxels': closed, 'closed_in_block': closed_most,
             'closed_block': closed_at,
+            **far_stats(far, np.packbits(V.ravel(order='F')), V.shape, stride),
             **sealed_stats(*_hollows(V, field, stride, isovalue), V.shape,
                            stride, lambda points: _empty_regions(V, points))}
 
@@ -311,6 +408,7 @@ def warn_if_lost(stats, grid, stride):
     filled, lost = stats['filled_voxels'], stats['lost_voxels']
     if filled == 0:
         return
+    missing = stats.get('missing_in_block', 0) > far_allowed(stride)
     voxel = grid.voxel_size_vector.astype('float64')
     solid = filled * float(np.prod(voxel))
     ratio = stats['volume'] / solid
@@ -323,10 +421,11 @@ def warn_if_lost(stats, grid, stride):
         what = f"There is almost nothing left of this part: {numbers}"
     elif ratio < VOLUME_LOW:
         what = f"The mesh holds less than half of this part: {numbers}"
-    elif stats['lost_in_block'] > lost_allowed(stride):
+    elif missing or stats['lost_in_block'] > lost_allowed(stride):
+        at = stats['missing_block'] if missing else stats['block']
         what = (f"Part of the solid is missing from the mesh: {lost} of "
                 f"{filled} filled voxels have no mesh near them, most of all "
-                f"around {_place(grid, stats['block'], stride)}")
+                f"around {_place(grid, at, stride)}")
     elif ratio > VOLUME_HIGH:
         what = f"Walls come out thicker than drawn: {numbers}"
     else:
