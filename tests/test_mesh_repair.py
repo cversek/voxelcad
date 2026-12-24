@@ -276,6 +276,70 @@ def test_the_kernel_refuses_points_that_are_not_there(kernel):
         _kernels.collapse_edges(np.zeros((3, 3)), [[0, 1, 3], [0, 2, 1]], 1)
 
 
+# --- largest_piece ---
+
+def nested(*radii, at=(0, 0, 0)):
+    """Balls in one another, solid and hollow by turns."""
+    part = Sphere(r=radii[0], voxel_size=0.25)
+    for i, r in enumerate(radii[1:]):
+        ball = Sphere(r=r, voxel_size=0.25)
+        part = part | ball if i % 2 else part - ball
+    return part.translate(at) if any(at) else part
+
+
+@pytest.mark.parametrize('stride', [1, 2])
+def test_the_largest_piece_keeps_its_cavities(tmp_path, stride):
+    """A hollow ball came out solid."""
+    part = nested(5, 3)
+    want = 4 / 3 * np.pi * (5**3 - 3**3)
+    assert part.render_surface_mesh(
+        only_largest_component=True, mc_stride=stride).volume == \
+        pytest.approx(want, rel=0.04)
+    part.export(str(tmp_path / 'part.stl'), only_largest_component=True,
+                mc_stride=stride)
+    assert pv.read(tmp_path / 'part.stl').volume == pytest.approx(want, rel=0.04)
+
+
+def test_another_piece_goes_with_its_own_cavity():
+    beside = nested(5, 3) | nested(2.5, 1.5, at=(9, 0, 0))
+    inside = nested(6, 5, 3.5, 2)
+    for part, outer, left in ((beside, 5, 3), (inside, 6, 5)):
+        full = part.render_surface_mesh(mc_stride=1)
+        assert mr.n_pieces(full) == 4
+        mesh = mr.largest_piece(full)
+        assert mr.n_pieces(mesh) == 2 and mr.closure_report(mesh)['watertight']
+        assert mesh.volume == pytest.approx(
+            4 / 3 * np.pi * (outer**3 - left**3), rel=0.04)
+
+
+def test_a_piece_in_the_arms_of_the_largest_is_not_its_cavity():
+    """In its box, and around a corner, but not inside it."""
+    arms = Cube(10, voxel_size=0.25) - Cube(9, voxel_size=0.25).translate([1, 1, 1])
+    part = arms | nested(3, 2, at=(5.5, 5.5, 5.5))
+    full = part.render_surface_mesh(mc_stride=1)
+    assert mr.n_pieces(full) == 3
+    mesh = mr.largest_piece(full)
+    assert mr.n_pieces(mesh) == 1
+    assert mesh.volume == pytest.approx(1000 - 729, rel=0.02)
+
+
+def test_the_largest_is_the_one_with_the_most_volume():
+    """Not the one with the most triangles, which is the fine lattice."""
+    lattice = GyroidCube(5, lattice_param=0.8, thresh1=-0.3, thresh2=0.3,
+                         voxel_size=0.1).render_surface_mesh()
+    block = Cube(5, voxel_size=0.5).render_surface_mesh().translate(
+        [9, 0, 0], inplace=False)
+    assert lattice.n_cells > 5 * block.n_cells
+    mesh = mr.largest_piece(lattice.merge(block, merge_points=False))
+    assert mesh.volume == pytest.approx(block.volume, rel=1e-5)
+
+
+def test_a_mesh_of_one_piece_is_returned_as_it_is(sphere32):
+    full = sphere32.render_surface_mesh()
+    assert mr.largest_piece(full) is full
+    assert mr.largest_piece(pv.PolyData()).n_cells == 0
+
+
 # --- save_stl ---
 
 def test_the_file_holds_the_triangles_as_they_are(tmp_path, sphere32):

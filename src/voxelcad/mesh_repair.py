@@ -150,6 +150,70 @@ def n_pieces(mesh):
     return int(welded.connectivity()['RegionId'].max()) + 1
 
 
+def _winds_around(point, corners):
+    """How often triangles, (n, 3, 3) corners, close around a point: 1 or 0."""
+    a, b, c = np.moveaxis(corners - point, 1, 0)
+    la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
+    # The solid angle of each triangle (van Oosterom and Strackee, 1983)
+    size = np.einsum('ij,ij->i', a, np.cross(b, c))
+    base = (la * lb * lc + np.einsum('ij,ij->i', a, b) * lc
+            + np.einsum('ij,ij->i', b, c) * la
+            + np.einsum('ij,ij->i', c, a) * lb)
+    return round(float(np.arctan2(size, base).sum()) / (2 * np.pi))
+
+
+def largest_piece(mesh):
+    """The largest solid of a mesh, by volume, with its cavities.
+
+    A cavity is a closed surface of its own, which faces inward.  It belongs to
+    the smallest solid around it: a hollow ball that lies loose in a larger one
+    goes, together with its own cavity.
+
+    Args:
+        mesh: PyVista PolyData, closed, its triangles facing outward.
+
+    Returns:
+        PyVista PolyData: the points and triangles that are kept.
+    """
+    welded, faces = _welded(mesh)
+    if len(faces) == 0:
+        return mesh
+    # The labels fit the points and triangles that come with them: VTK puts
+    # them in another order
+    welded = welded.connectivity()
+    region = np.asarray(welded.point_data['RegionId'])
+    if region.max() == 0:
+        return mesh
+    faces = welded.faces.reshape(-1, 4)[:, 1:]
+    region = region[faces[:, 0]]
+    order = np.argsort(region, kind='stable')
+    starts = np.flatnonzero(np.diff(region[order], prepend=-1))
+    corners = np.asarray(welded.points, dtype=np.float64)[faces[order]]
+    volume = np.add.reduceat(np.einsum(
+        'ij,ij->i', corners[:, 0] - corners[0, 0],
+        np.cross(corners[:, 1] - corners[0, 0], corners[:, 2] - corners[0, 0])),
+        starts) / 6
+    low = np.minimum.reduceat(corners.min(axis=1), starts)
+    high = np.maximum.reduceat(corners.max(axis=1), starts)
+    parts = np.split(np.arange(len(order)), starts[1:])
+    best = int(np.argmax(volume))
+    solids = np.flatnonzero(volume > 0)
+    solids = solids[np.argsort(volume[solids])]         # the smallest first
+    keep = [best]
+    for hole in np.flatnonzero(volume < 0):
+        around = solids[(low[solids] <= low[hole]).all(axis=1)
+                        & (high[solids] >= high[hole]).all(axis=1)]
+        point = corners[starts[hole], 0]
+        # The first one that is really around it, and not only its box
+        for solid in around:
+            if solid == best:
+                keep.append(int(hole))
+            if solid == best or _winds_around(point, corners[parts[solid]]):
+                break
+    kept = np.sort(np.concatenate([order[parts[i]] for i in keep]))
+    return _polydata(welded.points, faces[kept]).clean()
+
+
 def save_stl(mesh, filename):
     """Write a mesh to a binary STL file, each triangle as it is.
 
