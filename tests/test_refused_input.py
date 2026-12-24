@@ -12,6 +12,7 @@ import pytest
 
 import voxelcad.environment as ENV
 from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels, memory
+from voxelcad.gyroid_cube import HyperWigglyGyroidCube, WigglyGyroidCube
 from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
@@ -595,3 +596,15 @@ def test_a_mesh_smaller_than_a_voxel_is_refused():
     with pytest.raises(ValueError, match='larger than the whole part.*as mm'):
         VoxelModel.from_mesh(plate, voxel_size=0.1)
     assert VoxelModel.from_mesh(plate, voxel_size=0.002).voxel_data is not None
+
+
+@pytest.mark.parametrize('kind', [WigglyGyroidCube, HyperWigglyGyroidCube])
+def test_the_sharpness_of_waves_is_a_whole_number(kind):
+    """2.9 gave the part for 2 without a word."""
+    def part(w_expon):
+        return kind(2, thresh1=-0.5, thresh2=0.5, w_expon=w_expon,
+                    voxel_size=0.2)
+    for wrong in (2.9, 0, -3, float('nan')):
+        with pytest.raises(ValueError, match='w_expon'):
+            part(wrong)
+    assert part(3.0).w_expon == 3

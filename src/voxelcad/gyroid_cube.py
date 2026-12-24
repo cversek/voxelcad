@@ -198,7 +198,7 @@ class WigglyGyroidCube(GyroidCube):
                 "Example: WigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5)"
             )
         self.w_freq   = w_freq
-        self.w_expon  = w_expon
+        self.w_expon  = inputs.whole("w_expon", w_expon)
         self.w_amp    = w_amp
 
     def _formula(self, finer=False):
@@ -308,7 +308,7 @@ class HyperWigglyGyroidCube(GyroidCube):
                 "Example: HyperWigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5)"
             )
         self.w_freq   = w_freq
-        self.w_expon  = w_expon
+        self.w_expon  = inputs.whole("w_expon", w_expon)
         self.w_amp    = w_amp
 
     def _formula(self):

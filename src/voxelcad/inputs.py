@@ -43,6 +43,15 @@ def positive(name, value, or_zero=False):
         raise ValueError(f"{name} must be {wanted}, got {value!r}")
 
 
+def whole(name, value):
+    """A whole number from 1 on, as an int."""
+    number(name, value)
+    if value != int(value) or value < 1:
+        raise ValueError(f"{name} must be a whole number from 1 on, got "
+                         f"{value!r}")
+    return int(value)
+
+
 def three(name, value, wanted, single=False, above_zero=False):
     """value as three floats; with single, one number stands for all three."""
     array = _numbers(name, value, wanted)

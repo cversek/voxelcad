@@ -137,7 +137,7 @@ A gyroid whose wall is pushed out in waves to both sides. `thresh1` and `thresh2
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `w_freq` | float | How close together the waves are |
-| `w_expon` | float | How sharp they are |
+| `w_expon` | int | How sharp they are, a whole number from 1 on |
 | `w_amp` | float | How strong they are |
 
 ```python

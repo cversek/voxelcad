@@ -53,6 +53,7 @@ What the voxels are:
 - `render_surface_mesh()` returns a copy of the mesh that the part keeps, no longer that mesh itself. What was done to it, such as `mesh.points *= 2`, went into the next 3MF file, and into the next STL file that is not written straight from the voxels.
 - `render_cdt_grid()` gives true distances. It counted steps, the smallest side of a voxel for each: slanted distances were too short, those across flat voxels far too short (1.2 for 4 mm), and none was over 127 voxels. It works without the compiled kernel now.
 - An STL export that can't write all of its file raises an `OSError`. On a full disk the default export left half a file without a word. `export`, `save_stl` and `save_3mf` now write beside the file and rename at the end: after an error no half file is left, and what was there before still is. Until then both take room on the disk.
+- `w_expon` of the wavy gyroids has to be a whole number. The rest was cut off, so that 2.9 gave the part for 2.
 - `isovalue` moves the faces the right way where voxels are more than four times as long as wide: they moved by a fixed length, whatever was asked. With `only_largest_component` it warns of what was left out, as without.
 - A standing cylinder has a grid that fits, as a centered one has: a quarter of the memory. Where its radius isn't a whole number of voxels, the voxels lie up to half a voxel elsewhere than before, no less exact. A thin rod no longer slips between them.
 - A scaled shape gets the same voxels as one made in that size. A box scaled to a half came out a voxel larger.
