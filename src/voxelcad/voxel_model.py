@@ -1394,14 +1394,16 @@ class VoxelModel:
                                           mc_stride, lowpass_cutoff)
             if exact:
                 self._check_exact(isovalue)
-            # What needs the mesh itself goes through render_surface_mesh
+            # What needs the mesh itself goes through render_surface_mesh, and
+            # so does a mesh that is there already, as for 3MF
+            given = cache and self._surf_supplied()
             streams = (isovalue == 0.0 and target_reduction == 0.0
-                       and not only_largest and not exact)
+                       and not only_largest and not exact and not given)
             # Lazy render guard — fused path needs packed voxel_data
-            if streams or self.voxel_data is None:
+            if streams or (self.voxel_data is None and not given):
                 self._check_mesh_fits(mc_stride, method, filter_first,
                                       isovalue, kept=not streams, exact=exact)
-            if self.voxel_data is None:
+            if self.voxel_data is None and not given:
                 self.render_volume()
             # Fully fused STL: packed bits -> STL file (no intermediates)
             from voxelcad._kernels import fused_stl_export as _fused_stl
