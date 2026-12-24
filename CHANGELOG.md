@@ -53,6 +53,7 @@ What the voxels are:
 - `render_surface_mesh()` returns a copy of the mesh that the part keeps, no longer that mesh itself. What was done to it, such as `mesh.points *= 2`, went into the next 3MF file, and into the next STL file that is not written straight from the voxels.
 - `render_cdt_grid()` gives true distances. It counted steps, the smallest side of a voxel for each: slanted distances were too short, those across flat voxels far too short (1.2 for 4 mm), and none was over 127 voxels. It works without the compiled kernel now.
 - An STL export that can't write all of its file raises an `OSError`. On a full disk the default export left half a file without a word. `export`, `save_stl` and `save_3mf` now write beside the file and rename at the end: after an error no half file is left, and what was there before still is. Until then both take room on the disk.
+- A union or a chain of cuts can have any number of parts. From about 1000 on it ended with a `RecursionError`.
 - `exact=True` works with `method='cdt'` where the kernel is not compiled. It ended with an error of Python's.
 - `render_cdt_grid()` refuses an `mc_stride` that is no whole number from 1 on. 0 ended Python, and 1.5 gave a part of twice the size.
 - A kernel that you compiled before counts as outdated: build once more. `python setup.py build_ext` fails when Cython or numpy is missing. It printed a warning and reported success.

@@ -1772,35 +1772,28 @@ class CSGModel(VoxelModel):
                    for leaf in self._plan_execution().leaves)
 
     def _collect_leaves(self, leaves, ops):
-        """Recursively collect leaf models and operations (postfix order).
+        """The leaf models and the operations on them, in postfix order.
 
-        Returns a reference token used as an operand by the parent op:
-          - ref >= 0 → leaf index (also the position in the runtime stack,
-            which starts with all N rendered leaves at indices 0..N-1).
-          - ref <  0 → op result; the k-th op (0-indexed) produces
-            stack[N + k] and is encoded here as -(k + 1).
+        An operand is a number: from 0 on it is a leaf, and -(k + 1) is the
+        result of operation k.  Not the place where the results so far end:
+        the right side of a parent still adds leaves (see upstream issue #3).
 
-        Storing the result as a leaf-count-and-ops-count sum at emit time
-        (the prior approach) was incorrect: subsequent sibling subtrees
-        continue to append leaves, so any operand that resolved via that
-        sum landed on a stale leaf rather than the intended op result.
-        See upstream issue #3.
+        A stack of its own and no recursion: a chain can have more operations
+        than Python allows calls inside each other.
         """
-        if self.left._is_tree:
-            left_ref = self.left._collect_leaves(leaves, ops)
-        else:
-            left_ref = len(leaves)
-            leaves.append(LeafNode(self.left, self.left.grid))
-
-        if self.right._is_tree:
-            right_ref = self.right._collect_leaves(leaves, ops)
-        else:
-            right_ref = len(leaves)
-            leaves.append(LeafNode(self.right, self.right.grid))
-
-        op_idx = len(ops)
-        ops.append((self.op, left_ref, right_ref))
-        return -(op_idx + 1)
+        refs = []                       # of what is done and has no parent yet
+        todo = [(self, False)]
+        while todo:
+            node, sides_done = todo.pop()
+            if sides_done:
+                right, left = refs.pop(), refs.pop()
+                ops.append((node.op, left, right))
+                refs.append(-len(ops))
+            elif node._is_tree:
+                todo += [(node, True), (node.right, False), (node.left, False)]
+            else:
+                refs.append(len(leaves))
+                leaves.append(LeafNode(node, node.grid))
 
     def _plan_execution(self):
         """Build execution plan: leaves, operations, and the grid for them."""
