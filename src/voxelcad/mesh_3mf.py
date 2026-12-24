@@ -141,11 +141,18 @@ class _Reader:
             self.points, self.faces, self.parts = array('d'), array('q'), []
             self.objects[a['id']] = self.points, self.faces, self.parts
         elif tag == _CORE + ' component':
-            self.parts.append((a['objectid'], a.get('transform')))
+            self.parts.append((_named(a), a.get('transform')))
         elif tag == _CORE + ' item':
-            self.items.append((a['objectid'], a.get('transform')))
+            self.items.append((_named(a), a.get('transform')))
         elif tag == _CORE + ' model':
             self.unit = a.get('unit', self.unit)
+
+
+def _named(a):
+    """The object that a component or item means.  One in another file of the
+    package can have a number that is in use here as well."""
+    path = next((a[name] for name in a if name.endswith(' path')), None)
+    return a['objectid'] if path is None else f"{a['objectid']} of {path}"
 
 
 def _moved(points, faces, transform):

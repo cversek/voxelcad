@@ -6,8 +6,8 @@ import pytest
 
 from voxelcad import (Cube, Cylinder, Sphere, GyroidCube, VoxelModel,
                       union_all)
-from voxelcad.mesh_repair import closure_report
-from voxelcad.mfg import plaster_flow_check, pore_stats
+from voxelcad.mesh_repair import closure_report, watertight_to_budget
+from voxelcad.mfg import open_thin_walls, plaster_flow_check, pore_stats
 from voxelcad.voxel_grid import VoxelGrid
 
 
@@ -237,3 +237,43 @@ def test_a_part_on_a_finer_grid_is_evaluated_there(part):
     assert np.array_equal(before, part(0.1).render_on_grid(fine))
     coarse.render_volume()          # nor does it matter what was rendered
     assert np.array_equal(before, coarse.render_on_grid(fine))
+
+
+# --- parts of two halves, and voxels that are not quite those asked for ------
+
+def _two_boxes():
+    """One box, and its mirror image as a mesh that is turned inside out."""
+    pv = pytest.importorskip('pyvista')
+    box = pv.Box((1, 4, 0, 3, 0, 2)).triangulate().subdivide(4)
+    other = box.copy()
+    other.points[:, 0] *= -1        # and its triangles stay as they are
+    return box.merge(other, merge_points=False).extract_surface()
+
+
+def test_a_half_that_is_turned_inside_out_is_not_left_out():
+    """The part came out as the other half alone, without a word."""
+    both = _two_boxes()
+    with pytest.raises(ValueError, match='which side is outside'):
+        VoxelModel.from_mesh(both, voxel_size=0.1)
+    right = both.clean().compute_normals(auto_orient_normals=True)
+    assert volume(VoxelModel.from_mesh(right, voxel_size=0.1)) == (
+        pytest.approx(36, rel=1e-3))
+
+
+def test_a_budget_for_two_halves_that_face_opposite_ways():
+    """"7.24e+12% of the volume gained": the two volumes came to nothing."""
+    small = watertight_to_budget(_two_boxes(), target_tris=200)
+    assert closure_report(small)['watertight'] and small.n_cells <= 200
+
+
+@pytest.mark.parametrize('length', [10.0, 10.05, 9.93])
+def test_a_wall_as_thick_as_asked_stays_whatever_the_part_measures(length):
+    """10.05 mm are 101 voxels of 0.0995, and a wall of 0.6 mm was six of them:
+    too thin by 0.5 %."""
+    plate = Cube([length, 6, 1], voxel_size=0.1)
+    wall = Cube([0.6, 6, 6], voxel_size=0.1).translate([4, 0, 0])
+    part = plate | wall
+    kept, _ = open_thin_walls(part, None, 0.6)
+    assert kept.sum() == pytest.approx(part._unpack_volume().sum(), rel=0.02)
+    gone, _ = open_thin_walls(part, None, 0.75)
+    assert gone.sum() < 0.85 * kept.sum()

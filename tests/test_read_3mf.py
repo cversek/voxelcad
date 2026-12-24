@@ -154,3 +154,28 @@ def test_a_file_of_the_reference_library(tmp_path):
     assert back.n_cells == mesh.n_cells
     assert back.volume == pytest.approx(1000 * mesh.volume, rel=1e-3)
     assert back.center[0] == pytest.approx(10, abs=0.01)
+
+
+def test_a_part_in_another_file_is_not_taken_for_one_here(tmp_path):
+    """The number of an object is its own in its file only: a cube of 1 mm that
+    nothing used came out in place of the part."""
+    pv = pytest.importorskip('pyvista')
+    from voxelcad.mesh_3mf import read_3mf, save_3mf
+    name = tmp_path / 'p.3mf'
+    save_3mf(pv.Cube().triangulate(), name)
+    with zipfile.ZipFile(name) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    main = next(n for n in files if n.endswith('.model'))
+    text = files[main].decode()
+    text = text.replace('<model ', '<model xmlns:p="http://schemas.microsoft'
+                        '.com/3dmanufacturing/production/2015/06" ', 1)
+    text = text.replace('</resources>', (
+        '<object id="2" type="model"><components><component objectid="1" '
+        'p:path="/3D/other.model"/></components></object></resources>'))
+    text = text.replace('<item objectid="1"/>', '<item objectid="2"/>')
+    files[main] = text.encode()
+    with zipfile.ZipFile(name, 'w') as z:
+        for n, content in files.items():
+            z.writestr(n, content)
+    with pytest.raises(ValueError, match='object 1 of /3D/other.model'):
+        read_3mf(name)

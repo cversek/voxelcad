@@ -145,6 +145,17 @@ def _weights(h):
                  for w in (h / h.max())**2 * 2.0**30), np.int64
 
 
+def _as_asked(part, size):
+    """A length in the voxels the part was asked for.  Its real ones are a
+    little smaller where its size is no whole number of them, and a wall of six
+    asked ones is still six real ones."""
+    grid = getattr(part, 'grid', None)
+    if grid is None:
+        return size
+    return size * float(np.min(grid.voxel_size_vector
+                               / np.asarray(grid.voxel_size, dtype=float)))
+
+
 def _count(diameter, h):
     """Voxels needed along each axis to make up a diameter."""
     return [max(1, int(np.ceil(diameter / float(v) * (1 - SAME_SIZE))))
@@ -510,7 +521,7 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
             result. If it drops, the opening has cut the part into pieces.
     """
     chessboard = _metric(distance)
-    min_wall = _length(min_wall, "min_wall")
+    min_wall = _as_asked(voxels, _length(min_wall, "min_wall"))
     label = _label()
     V, h = _load(voxels, voxel_size)
     opened = _open(V, h, min_wall, chessboard)
@@ -677,7 +688,7 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
         that no pocket stays empty; a high narrow_pct, that much of the void is
         finer than the plaster, and may stay empty too.
     """
-    plaster_dia = _length(plaster_dia, "plaster_dia")
+    plaster_dia = _as_asked(solid, _length(plaster_dia, "plaster_dia"))
     label = _label()
     S, void, h, own = _load_porous(solid, envelope, voxel_size)
     trapped, blocked = np.zeros_like(S), np.zeros_like(S)

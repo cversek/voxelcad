@@ -204,6 +204,19 @@ def n_pieces(mesh):
     return int(welded.connectivity()['RegionId'].max()) + 1
 
 
+def _enclosed(mesh):
+    """The volume of all closed surfaces of a mesh together, whichever way each
+    of them is turned."""
+    welded, _ = _welded(mesh)
+    welded = welded.connectivity()
+    faces = welded.faces.reshape(-1, 4)[:, 1:]
+    points = np.asarray(welded.points, dtype=np.float64)
+    a, b, c = (points[faces[:, k]] - points[0] for k in range(3))
+    return np.abs(np.bincount(
+        np.asarray(welded.point_data['RegionId'])[faces[:, 0]],
+        np.einsum('ij,ij->i', a, np.cross(b, c)))).sum() / 6
+
+
 def _winds_around(point, corners):
     """How often triangles, (n, 3, 3) corners, close around a point: 1 or 0."""
     a, b, c = np.moveaxis(corners - point, 1, 0)
@@ -414,13 +427,13 @@ def watertight_to_budget(model, target_tris=None, max_mb=None, repair=True,
                           f"{_said(report)}")
     if full.n_cells <= budget:
         return full.copy()
-    volume = full.volume
+    volume = _enclosed(full)
     pieces = n_pieces(full) if same_pieces else None
 
     def fault(mesh):
         """Why this mesh won't do, or an empty string."""
         report = closure_report(mesh)
-        change = mesh.volume / volume - 1
+        change = _enclosed(mesh) / volume - 1
         if not report['watertight']:
             return _said(report)
         if mesh.n_cells > budget:

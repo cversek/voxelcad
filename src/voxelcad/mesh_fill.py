@@ -147,16 +147,21 @@ def fill(mesh, grid):
     del corners
     # Whole bytes of the packed bits: 8 slices, or a multiple
     thick = 8 * max(1, CELLS // (8 * (nx + 1) * ny))
-    packed = []
+    packed, filled, below, ends = [], 0, 0, False
     for first in range(0, nz, thick):
         last = min(first + thick, nz)
         out = np.zeros((last - first, ny, nx + 1), dtype=np.int32)
         _fill_slab(points, faces, first, last, shape, out)
         inside = np.cumsum(out, axis=2, out=out)
-        if inside[:, :, -1].any():
-            raise ValueError(
-                "The triangles of the mesh don't agree which side is outside. "
-                "mesh.compute_normals(auto_orient_normals=True) may put that "
-                "right")
+        ends = ends or bool(inside[:, :, -1].any())
+        filled += np.count_nonzero(inside > 0)
+        below += np.count_nonzero(inside < 0)
         packed.append(np.packbits(inside[:, :, :-1] > 0, bitorder='big'))
+    # Less than no solid at all: a body that is turned the other way. A few
+    # voxels of it are only a cavity that touches the outside
+    if ends or below > 1e-3 * filled:
+        raise ValueError(
+            "The triangles of the mesh don't agree which side is outside. "
+            "mesh.compute_normals(auto_orient_normals=True) may put that "
+            "right")
     return np.concatenate(packed)
