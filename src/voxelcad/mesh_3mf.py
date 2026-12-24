@@ -1,24 +1,34 @@
-"""Write a mesh to a 3MF file, the format slicers and print services read.
+"""3MF files, the format slicers and print services read: write and read them.
 
 Beside an STL file it says that the numbers are millimetres, and its triangles
 share their points, so nothing has to be sewn together again on reading.
 
 A 3MF file is a zip of XML text.  Ten million triangles are normal here, and
 that is 850 MB of text: it is made of whole blocks of rows with NumPy, never a
-triangle at a time.
+triangle at a time.  Reading takes any file's order of attributes, and so a
+little Python for each.
 """
 import os
 import warnings
+import xml.etree.ElementTree as ET
 import zipfile
+from array import array
+from xml.parsers import expat
 
 import numpy as np
 
-from voxelcad.mesh_repair import _edges, _said, _welded, closure_report
+from voxelcad.mesh_repair import (_edges, _polydata, _said, _welded,
+                                  closure_report)
 
 #: Rows of text made at a time
 ROWS = 1 << 17
+#: The units of the format
+MILLIMETRES = {'micron': 1e-3, 'millimeter': 1.0, 'centimeter': 10.0,
+               'inch': 25.4, 'foot': 304.8, 'meter': 1000.0}
 
 _CORE = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02'
+_MODEL = 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel'
+_TRIANGLE, _VERTEX = _CORE + ' triangle', _CORE + ' vertex'
 _PACKAGE = 'http://schemas.openxmlformats.org/package/2006'
 _XML = '<?xml version="1.0" encoding="UTF-8"?>\n'
 _CONTENT_TYPES = (
@@ -110,6 +120,102 @@ def _write_model(f, points, faces):
     if len(faces):
         f.write(b'<item objectid="1"/>')
     f.write(b'</build>\n</model>\n')
+
+
+class _Reader:
+    """Takes the elements of a model part as the XML parser meets them."""
+
+    def __init__(self):
+        self.unit = 'millimeter'
+        self.objects = {}           # id: (points, triangles, components)
+        self.items = []             # (object id, transform)
+        self.points = self.faces = self.parts = None
+
+    def start(self, tag, a):
+        # The most frequent first: there can be millions
+        if tag == _TRIANGLE:
+            self.faces.extend((int(a['v1']), int(a['v2']), int(a['v3'])))
+        elif tag == _VERTEX:
+            self.points.extend((float(a['x']), float(a['y']), float(a['z'])))
+        elif tag == _CORE + ' object':
+            self.points, self.faces, self.parts = array('d'), array('q'), []
+            self.objects[a['id']] = self.points, self.faces, self.parts
+        elif tag == _CORE + ' component':
+            self.parts.append((a['objectid'], a.get('transform')))
+        elif tag == _CORE + ' item':
+            self.items.append((a['objectid'], a.get('transform')))
+        elif tag == _CORE + ' model':
+            self.unit = a.get('unit', self.unit)
+
+
+def _moved(points, faces, transform):
+    """Points are rows, and the last three numbers move them."""
+    if transform is None:
+        return points, faces
+    m = np.array(transform.split(), dtype=float).reshape(4, 3)
+    if np.linalg.det(m[:3]) < 0:
+        faces = faces[:, ::-1]      # a mirror turns the surface inside out
+    return points @ m[:3] + m[3], faces
+
+
+def _gathered(objects, name, above=()):
+    """The points and triangles of an object and of what it is made of."""
+    if name in above:
+        raise ValueError(f"object {name} contains itself")
+    if name not in objects:
+        raise ValueError(f"object {name} is not in the file's model part")
+    points, faces, parts = objects[name]
+    points = np.array(points, dtype=float).reshape(-1, 3)
+    faces = np.array(faces, dtype=np.int64).reshape(-1, 3)
+    if len(faces) and not 0 <= faces.min() <= faces.max() < len(points):
+        raise ValueError(f"object {name} has a triangle at point "
+                         f"{faces.max()}, and {len(points)} points")
+    return _joined([(points, faces)] + [
+        _moved(*_gathered(objects, part, above + (name,)), transform)
+        for part, transform in parts])
+
+
+def _joined(pieces):
+    start = np.cumsum([0] + [len(points) for points, _ in pieces])
+    return (np.vstack([np.empty((0, 3))] + [p for p, _ in pieces]),
+            np.vstack([np.empty((0, 3), np.int64)]
+                      + [f + n for (_, f), n in zip(pieces, start)]))
+
+
+def read_3mf(filename):
+    """Read the parts a 3MF file builds, as one mesh in millimetres.
+
+    Units, transforms and components are applied.  Colors, materials and what
+    extensions of the format add are passed over; a part that is kept in
+    another file of the package is refused.
+
+    Returns:
+        PyVista PolyData; without triangles if the file builds nothing.
+    """
+    reader = _Reader()
+    try:
+        with zipfile.ZipFile(filename) as z:
+            links = ET.fromstring(z.read('_rels/.rels'))
+            target, = [link.get('Target') for link in links
+                       if link.get('Type') == _MODEL]
+            parser = expat.ParserCreate(namespace_separator=' ')
+            parser.StartElementHandler = reader.start
+            with z.open(target.lstrip('/')) as f:
+                parser.ParseFile(f)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, expat.ExpatError,
+            ValueError) as e:
+        raise ValueError(f"{os.fspath(filename)} is not a 3MF file that can "
+                         f"be read: {type(e).__name__}: {e}") from e
+    if reader.unit not in MILLIMETRES:
+        raise ValueError(f"{os.fspath(filename)} has the unit {reader.unit!r}, "
+                         f"which the format does not know")
+    try:
+        points, faces = _joined([
+            _moved(*_gathered(reader.objects, name), transform)
+            for name, transform in reader.items])
+    except ValueError as e:
+        raise ValueError(f"{os.fspath(filename)}: {e}") from e
+    return _polydata(points * MILLIMETRES[reader.unit], faces)
 
 
 def _closed(faces, n_points):

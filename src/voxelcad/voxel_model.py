@@ -10,8 +10,9 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
+from voxelcad.mesh_fill import fill
 from voxelcad.mesh_repair import decimate, largest_piece, save_stl
-from voxelcad.mesh_3mf import save_3mf
+from voxelcad.mesh_3mf import read_3mf, save_3mf
 from voxelcad.offset import offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
@@ -164,6 +165,43 @@ class VoxelModel:
         self.mesh_data    = mesh_data
         self.pv_vol       = pv_vol
         self.pv_surf      = pv_surf
+
+    @classmethod
+    def from_mesh(cls, mesh, voxel_size=None, grid=None):
+        """A part from a closed surface, such as an STL file, to edit or combine.
+
+        A voxel is filled when its center is inside.  Cavities stay empty, and
+        solids that overlap become one.  Detail finer than a voxel is lost.
+
+        Args:
+            mesh: PyVista PolyData, or the name of a .3mf file or of one
+                PyVista reads (.stl, .ply, .obj). In mm; a 3MF file says its
+                unit. It must be closed.
+            voxel_size: As for the primitives: one size or three, by default
+                the global one.
+            grid: A VoxelGrid to fill, in place of the box of the mesh with an
+                empty voxel all round.
+        """
+        if isinstance(mesh, (str, os.PathLike)):
+            name = os.fspath(mesh)
+            is_3mf = os.path.splitext(name)[1].lower() == '.3mf'
+            mesh = read_3mf(name) if is_3mf else pv.read(name)
+        if grid is None:
+            if mesh.n_cells == 0:
+                raise ValueError("The mesh has no triangles")
+            if not np.isfinite(mesh.points).all():
+                raise ValueError("Every point of the mesh must be finite; "
+                                 "this one has nan or infinite coordinates")
+            size = ENV.voxel_size if voxel_size is None else voxel_size
+            pad = np.asarray(size, dtype=float) * np.ones(3)
+            low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
+            high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
+            grid = VoxelGrid(*zip(low, high), voxel_size=size)
+        elif voxel_size is not None:
+            raise TypeError("A grid has its own voxel size: give one or the "
+                            "other")
+        return cls(grid=grid, voxel_data=fill(mesh, grid),
+                   _voxel_shape=tuple(int(n) for n in grid.res_vector))
 
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""

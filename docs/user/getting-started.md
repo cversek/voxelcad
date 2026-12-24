@@ -64,6 +64,25 @@ scaled  = s.scale([2, 1, 0.5])       # per-axis scale factors
 
 Transforms are lazy: they store a matrix and evaluate on demand. Chained transforms compose into a single matrix.
 
+## Start from an Existing Part
+
+`VoxelModel.from_mesh` turns a closed surface into voxels: an STL, PLY, OBJ or 3MF file, or a PyVista mesh. The result
+combines with everything else.
+
+```python
+import pyvista as pv
+from voxelcad import Cylinder, VoxelModel
+
+pv.Box((-2, 2, -2, 2, -1, 1)).triangulate().save("plate.stl")   # any closed part
+plate = VoxelModel.from_mesh("plate.stl", voxel_size=0.05)
+drilled = plate - Cylinder(h=4, r=1, voxel_size=0.05, center=True)
+drilled.export("drilled.3mf")
+```
+
+A voxel is filled when its center is inside, so detail finer than a voxel is lost, and a sharp edge comes back a little
+round. A surface with holes in it is refused: `voxelcad.mesh_repair.closure_report` counts them. An STL file has no unit
+and is taken as millimetres; a 3MF file says its own.
+
 ## Export to STL
 
 ```python
