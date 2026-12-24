@@ -3755,9 +3755,9 @@ def fused_stl_export(
     # --- SDF input path setup (for CDT precision path) ---
     if sdf_input is not None:
         use_sdf = 1
-        _sdf_pad_np = np.pad(
-            np.asarray(sdf_input), krx,
-            mode='edge')
+        _sdf_pad_np = np.asarray(sdf_input)
+        if krx:                 # np.pad() copies, also with nothing to add
+            _sdf_pad_np = np.pad(_sdf_pad_np, krx, mode='edge')
         _sdf_pad_np = np.ascontiguousarray(_sdf_pad_np, dtype=np.int8)
         _sdf_mv = _sdf_pad_np
         sdf_ptr = &_sdf_mv[0, 0, 0]
@@ -4499,9 +4499,9 @@ def fused_mesh_export(
     # --- SDF input path setup (for CDT precision path) ---
     if sdf_input is not None:
         use_sdf = 1
-        _sdf_pad_np_m = np.pad(
-            np.asarray(sdf_input), krx,
-            mode='edge')
+        _sdf_pad_np_m = np.asarray(sdf_input)
+        if krx:                 # np.pad() copies, also with nothing to add
+            _sdf_pad_np_m = np.pad(_sdf_pad_np_m, krx, mode='edge')
         _sdf_pad_np_m = np.ascontiguousarray(_sdf_pad_np_m, dtype=np.int8)
         _sdf_mv_m = _sdf_pad_np_m
         sdf_ptr = &_sdf_mv_m[0, 0, 0]

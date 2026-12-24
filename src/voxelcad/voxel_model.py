@@ -2,7 +2,6 @@ import inspect, os, time
 from dataclasses import dataclass, field
 from typing import OrderedDict, List, Dict, Any, Optional, Tuple
 import numpy as np
-import psutil
 import pyvista as pv
 
 import voxelcad.environment as ENV
@@ -18,6 +17,7 @@ from voxelcad.mesh_repair import decimate, largest_piece, save_stl
 from voxelcad.mesh_3mf import read_3mf, save_3mf
 from voxelcad.exact_mesh import onto_shape
 from voxelcad.shape_tree import has_exact, shape_of
+from voxelcad.memory import free_memory
 from voxelcad.offset import need_scipy, offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid, box_after
 
@@ -91,24 +91,44 @@ def _bytes_needed(grid, volumes=1):
     return count*volumes/8 + (0 if kernel else count)
 
 
-def _check_fits(grid, volumes=1):
-    """Refuse, before anything is allocated, voxels that memory can't hold."""
+def _where_the_size_is_from(grid):
+    """A hint for those who did not know that there is a voxel_size."""
+    if not np.allclose(grid.voxel_size, ENV.voxel_size):
+        return ""
+    # A hundredth of the longest side, in one digit
+    start = float(f"{grid.compute_size_vector().max()/100:.0e}")
+    return (f" {voxel_size_text(grid.voxel_size)} is what a part takes that is "
+            f"made without one, voxelcad.ENV.voxel_size. A hundredth of the "
+            f"longest side, {start:g}, is enough to begin with.")
+
+
+def _check_fits(grid, volumes=1, inside=0, surface=0):
+    """Refuse, before anything is allocated, voxels that memory can't hold.
+
+    inside and surface are bytes to take besides.  With voxels f times as large
+    the first shrink by f^3 and the second by f^2.
+    """
     res = [int(n) for n in grid.res_vector]
     count = res[0]*res[1]*res[2]
-    need = _bytes_needed(grid, volumes)
-    free = psutil.virtual_memory().available
-    # Half of it: the export wants some, and others use the machine too
+    inside = inside + (_bytes_needed(grid, volumes) if volumes else 0)
+    need = inside + surface
+    free = free_memory()
+    # Half of it: others use the machine too, and the sizes are estimates
     if need <= free/2:
         return
+    larger = 1.0
+    while inside/larger**3 + surface/larger**2 > free/2:
+        larger *= 1.01
     # A little more than needed, for the room around the part
-    larger = 1.05*grid.voxel_size.astype(float)*(2*need/free)**(1/3)
+    larger = 1.05*larger*grid.voxel_size.astype(float)
     step = 10.0**(np.floor(np.log10(larger)) - 1)
     raise MemoryError(
         f"This part takes {' x '.join(map(str, res))} = {count:,} voxels, "
         f"and with them {need/1e9:.4g} GB of memory. That is more than half "
         f"of the {free/1e9:.4g} GB that are free. Use a larger voxel_size for "
         f"all that it is made of: {voxel_size_text(np.ceil(larger/step)*step)} "
-        f"would fit, now it is {voxel_size_text(grid.voxel_size)}.")
+        f"would fit, now it is {voxel_size_text(grid.voxel_size)}."
+        + _where_the_size_is_from(grid))
 
 
 def _warn_if_mixed(a, b):
@@ -408,6 +428,26 @@ class VoxelModel:
     def _formula(self):
         """The shape as functions, see shape_tree, or None if it has none."""
         return None
+
+    def _check_mesh_fits(self, mc_stride, method, filter_first, isovalue,
+                         kept=True, exact=False):
+        """_check_fits() for the voxels, if they are still to be rendered, and
+        for the surface.  kept: as a mesh, not written as it comes.
+
+        The bytes are measured, on boxes and balls.
+        """
+        res = self.grid.res_vector.astype(float)
+        count, samples = res.prod(), res.prod()/mc_stride**3
+        if isovalue != 0.0:
+            inside = 5*count + 55*samples
+        elif method == 'cdt':
+            inside = (3 if _kernels.CYTHON_AVAILABLE else 20)*samples
+        else:
+            inside = samples if filter_first else 0
+        # A surface takes about as many cells as the sides of its box
+        sides = (res[0]*res[1] + res[1]*res[2] + res[2]*res[0])/mc_stride**2
+        _check_fits(self.grid, volumes=self.voxel_data is None, inside=inside,
+                    surface=(3500 if exact else 1100 if kept else 45)*sides)
 
     def _check_exact(self, isovalue):
         """Refuse exact=True where it can't be kept."""
@@ -787,6 +827,8 @@ class VoxelModel:
                              "cache=False")
         # Ensure volume is rendered
         if self.voxel_data is None and not (cache and supplied):
+            self._check_mesh_fits(mc_stride, method, filter_first, isovalue,
+                                  exact=exact)
             self.render_volume()
         # Everything that shapes the mesh. target_reduction does not: it is
         # applied to the cached mesh.
@@ -811,6 +853,8 @@ class VoxelModel:
                             f"in {time.time()-_t0:.2f} s")
                 return result
             return self.pv_surf
+        self._check_mesh_fits(mc_stride, method, filter_first, isovalue,
+                              exact=exact)
         # --- Surface extraction (method-dependent) ---
         # fast_smooth with fused kernel produces pv_surf directly.
         # All other paths produce 'scalar_field' for marching cubes below.
@@ -1307,7 +1351,13 @@ class VoxelModel:
                                           mc_stride, lowpass_cutoff)
             if exact:
                 self._check_exact(isovalue)
+            # What needs the mesh itself goes through render_surface_mesh
+            streams = (isovalue == 0.0 and target_reduction == 0.0
+                       and not only_largest and not exact)
             # Lazy render guard — fused path needs packed voxel_data
+            if streams or self.voxel_data is None:
+                self._check_mesh_fits(mc_stride, method, filter_first,
+                                      isovalue, kept=not streams, exact=exact)
             if self.voxel_data is None:
                 self.render_volume()
             # Fully fused STL: packed bits -> STL file (no intermediates)
@@ -1324,9 +1374,6 @@ class VoxelModel:
                 and _cdt_stl is not None
                 and method == 'cdt'
             )
-            # What needs the mesh itself goes through render_surface_mesh
-            streams = (isovalue == 0.0 and target_reduction == 0.0
-                       and not only_largest and not exact)
             if (use_fused_packed or use_fused_cdt) and streams:
                 _t0 = time.time()
                 from voxelcad.utils.spectral import compute_butterworth_kernel
