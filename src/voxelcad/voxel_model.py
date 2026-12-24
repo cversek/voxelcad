@@ -1,4 +1,4 @@
-import os, time
+import inspect, os, time
 from dataclasses import dataclass, field
 from typing import OrderedDict, List, Dict, Any, Optional, Tuple
 import numpy as np
@@ -10,7 +10,7 @@ import voxelcad.environment as ENV
 from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, MEMORY_USAGE, TIMING_START, TIMING_END
 LOGGER = create_logger(__name__)
 
-from voxelcad import inputs
+from voxelcad import _kernels, inputs
 from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
                                  mesh_volume, voxel_size_text)
 from voxelcad.mesh_fill import fill
@@ -80,12 +80,20 @@ def _without(a, b):
     return np.bitwise_and(a, result, out=result)
 
 
+def _bytes_needed(grid, volumes=1):
+    """What rendering takes, with so many volumes of packed voxels at once."""
+    count = np.prod(grid.res_vector.astype(float))
+    # Eight voxels are a byte; the NumPy path makes them as one byte each. It
+    # is taken whenever there is no kernel, whatever use_cython says.
+    kernel = ENV.use_cython and _kernels.CYTHON_AVAILABLE
+    return count*volumes/8 + (0 if kernel else count)
+
+
 def _check_fits(grid, volumes=1):
     """Refuse, before anything is allocated, voxels that memory can't hold."""
     res = [int(n) for n in grid.res_vector]
     count = res[0]*res[1]*res[2]
-    # Eight voxels are a byte; the NumPy path makes them as one byte each
-    need = count*volumes/8 + (0 if ENV.use_cython else count)
+    need = _bytes_needed(grid, volumes)
     free = psutil.virtual_memory().available
     # Half of it: the export wants some, and others use the machine too
     if need <= free/2:
@@ -521,7 +529,7 @@ class VoxelModel:
         src_dz = float(src_zcc[1] - src_zcc[0]) if src_rz > 1 else 1.0
 
         dst_rx, dst_ry, dst_rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((dst_rx, dst_ry, dst_rz), dtype='bool')
+        V = np.zeros((dst_rx, dst_ry, dst_rz), dtype='bool', order='F')
 
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
@@ -600,9 +608,10 @@ class VoxelModel:
     def render_cdt_grid(self, mc_stride=1):
         """Return ImageData with float32 CDT distance field in real units (mm).
 
-        The chamfer distance transform (chessboard metric) produces a signed
-        distance field: positive inside, negative outside. Distances are
-        scaled from voxel units to real metric units using voxel_size.
+        Positive inside, negative outside. Distances count steps along the
+        axes and diagonals (chessboard metric), so oblique ones come out too
+        short: 2.8 in place of 4 to a face turned by 45 degrees. For a surface
+        at an exact distance use isovalue of render_surface_mesh().
 
         Useful for multi-isovalue visualization::
 
@@ -678,24 +687,18 @@ class VoxelModel:
                                 cache=True, only_largest_component=False,
                                 target_reduction=0.0, mc_stride=1,
                                 method='auto', filter_first=None):
-        """Extract smooth surface mesh from binary voxel volume.
+        """The smoothed surface of the part, as a mesh.
 
-        Two methods available:
-        - 'cdt': CDT signed distance field + Butterworth convolution.
-            Required for non-zero isovalue (offset surfaces).
-        - 'fast_smooth': Fused scale + convolve (no CDT, faster, lower memory).
-            Only supports isovalue=0.0 (zero-crossing). If isovalue != 0.0,
-            falls back to 'cdt' automatically.
-        - 'auto': selects 'fast_smooth' (fused streaming pipeline), or 'cdt'
-            for an offset surface
+        docs/user/exporting.md compares the options, and lists what the
+        warnings don't see.
 
         Args:
             isovalue: How far to move the surface inward, in the units of the
                 part; negative moves it outward. 0.0 = the part itself
                 (default). Needs scipy, and takes method 'cdt'.
-            lowpass_cutoff: Cutoff frequency as fraction of Nyquist
-                (0.0-0.5 cycles/voxel).  Removes staircase artifacts
-                above this frequency.  0 disables filtering.
+            lowpass_cutoff: Detail finer than this is smoothed away, from 0
+                to 0.5 cycles per voxel; per sample with filter_first=False
+                and method 'cdt'. Lower is smoother. 0 disables filtering.
             lowpass_order: Butterworth filter order (default 4).
                 Higher = sharper cutoff, more ringing near thin features.
             cache: If True, keep the mesh in self.pv_surf and return it again
@@ -705,16 +708,18 @@ class VoxelModel:
                 returns the old mesh.
             only_largest_component: If True, keep only the piece that encloses
                 the most volume, with its cavities.
-            target_reduction: Fraction of triangles to remove (0.0-0.95).
-                0.0 = no decimation (default), 0.9 = reduce to 10%.
-                Uses quadric error metric decimation (single pass).
-            mc_stride: Subsample factor for SDF computation. stride=2
-                computes distance transform at half resolution (8x fewer
-                voxels). A wall needs about mc_stride + 1 voxels to come out
-                whole; a ThinWallWarning tells when part of the solid is
+            target_reduction: Share of the triangles to remove, from 0 (none,
+                the default) to less than 1; 0.9 leaves a tenth. The mesh
+                stays closed, see voxelcad.mesh_repair.decimate().
+            mc_stride: Keep every mc_stride-th sample along each axis. 1 here,
+                2 in export(). A wall needs about mc_stride + 1 voxels to come
+                out whole; a ThinWallWarning tells when part of the solid is
                 missing from the mesh, a ClosedGapWarning when slots, holes or
-                channels are closed in it.
-            method: 'auto', 'cdt', or 'fast_smooth'.
+                channels are closed in it. Not every loss is seen.
+            method: 'auto' smooths the voxels, +1 inside and -1 outside;
+                'fast_smooth' is the same. 'cdt' smooths a distance field of
+                every mc_stride-th voxel, is slower and no more precise, and
+                works without the compiled kernel.
             filter_first: With mc_stride above 1, smooth all voxels and then
                 keep every mc_stride-th (the default). False smooths only
                 those that are kept: thin walls and gaps can fall between
@@ -1195,8 +1200,9 @@ class VoxelModel:
         """Plot the model.
 
         Args:
-            mode: "volume" for voxel volume mesh, "surf" for EDT surface mesh.
-            target_reduction: (surf mode only) Fraction of triangles to remove.
+            mode: "volume" shows the voxels, "surf" the smoothed surface.
+            target_reduction, mc_stride: As for render_surface_mesh(), with
+                "surf" only; mc_stride is 2 if not given.
             *args, **kwargs: Passed to PyVista plot().
         """
         t0 = time.time()
@@ -1233,6 +1239,12 @@ class VoxelModel:
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")
         filename = os.fsdecode(filename)
         ext = os.path.splitext(filename)[1].lower()
+        if ext in (".stl", ".3mf"):
+            known = inspect.signature(self.render_surface_mesh).parameters
+            unknown = sorted(set(kwargs) - set(known) - {'compute_normals'})
+            if unknown:
+                raise TypeError(f"export() has no option "
+                                f"{', '.join(map(repr, unknown))}")
         if ext == ".stl":
             isovalue = kwargs.pop('isovalue', 0.0)
             lowpass_cutoff = kwargs.pop('lowpass_cutoff', 0.25)
@@ -1244,9 +1256,6 @@ class VoxelModel:
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
             filter_first = kwargs.pop('filter_first', None)
-            if kwargs:
-                raise TypeError(f"export() has no option "
-                                f"{', '.join(map(repr, sorted(kwargs)))}")
             if method not in ('auto', 'cdt', 'fast_smooth'):
                 raise ValueError(f"Unknown method {method!r}. "
                                  f"Use 'auto', 'cdt', or 'fast_smooth'.")

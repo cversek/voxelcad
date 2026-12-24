@@ -9,6 +9,14 @@ from voxelcad._kernels import evaluate_and_pack_sphere
 from voxelcad.debug import TIMING_START, TIMING_END
 
 class Sphere(VoxelModel):
+    """A ball around the origin.
+
+    Args:
+        r: Radius in mm.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+    """
+
     def __init__(self, r, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
         inputs.positive("r", r)
@@ -43,7 +51,7 @@ class Sphere(VoxelModel):
         cx, cy, cz = self.grid.compute_center_vector()
         r_sq = self.r ** 2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

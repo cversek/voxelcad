@@ -5,7 +5,7 @@ for friction fit, and stem connecting them.  Demonstrates multi-component
 union, tapered cylinders (r1/r2), and parameterized export.
 
 Usage:
-    python -c "from gyroid_electrode_support_plug_conn import export; export()"
+    python gyroid_electrode_support_plug_conn.py
 """
 from voxelcad import GyroidCube, Cylinder, ENV
 
@@ -45,9 +45,12 @@ plug_taper = Cylinder(h=PLUG_TAPER_H,r1=PLUG_TAPER_R1,r2=PLUG_TAPER_R2).translat
 model = plug_taper | plug | stem | body  #righthand side is the bottom of the Z stack
 
 def export(filename = f"gyroid_electrode_support_plug_conn_GLP{GC_LP:0.2f}_PLUG_D{PLUG_D:0.2f}_RES{RES}.stl", show=True):
-    print("Rendering surface model via EDT...")
-    model_surf = model.render_surface_mesh_edt(only_largest_component=True)
-    model_surf.save(filename)
+    print("Rendering and exporting...")
+    model.export(filename, only_largest_component=True)
     print(f"Saved: {filename}")
     if show:
-        model_surf.plot(color='white', show_edges=True)
+        model.plot(mode="surf", color="white")
+
+
+if __name__ == "__main__":
+    export()

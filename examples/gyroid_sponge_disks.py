@@ -5,7 +5,7 @@ lattice scaffold.  Demonstrates boolean intersection between a
 lattice primitive and a conventional primitive.
 
 Usage:
-    python -c "from gyroid_sponge_disks import export; export()"
+    python gyroid_sponge_disks.py
 """
 from voxelcad import GyroidCube, Cylinder, ENV
 
@@ -32,9 +32,12 @@ model  = Cylinder(h=H,r=D/2.0) & gc #intersection of gyroid and cylinder
 
 #call this to generate the STL
 def export(filename = STL_FILENAME, show=True):
-    print("Rendering surface model via EDT...")
-    model_surf = model.render_surface_mesh_edt(only_largest_component=True)
-    model_surf.save(filename)
+    print("Rendering and exporting...")
+    model.export(filename, only_largest_component=True)
     print(f"Saved: {filename}")
     if show:
-        model_surf.plot(color='white', show_edges=True)
+        model.plot(mode="surf", color="white")
+
+
+if __name__ == "__main__":
+    export()

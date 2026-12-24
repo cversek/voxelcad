@@ -1,6 +1,18 @@
 # Geometry Catalog
 
-All primitives inherit from `VoxelModel` and support boolean operations, transforms, plotting, and STL export.
+The shapes that VoxelCAD can make. Lengths are in mm. All of them can be combined, moved, plotted and exported in the same way: see [Shared Methods](#shared-methods).
+
+| Shape | In short |
+|-------|----------|
+| [Sphere](#sphere) | `Sphere(r=5)` |
+| [Cube](#cube) | `Cube(8)`, or a box: `Cube([40, 30, 20])` |
+| [Cylinder](#cylinder) | `Cylinder(h=8, r=3)`, or a cone with `r1` and `r2` |
+| [GyroidCube](#gyroidcube) | A lattice of curved walls |
+| [WigglyGyroidCube](#wigglygyroidcube), [HyperWigglyGyroidCube](#hyperwigglygyroidcube) | Gyroids with an uneven wall |
+| [Text](#text-and-other-outlines) | By way of a mesh |
+| Any closed mesh | See [Importing](importing.md) |
+
+All take [`voxel_size`](#common-parameters).
 
 ## Sphere
 
@@ -11,9 +23,8 @@ Sphere(r, voxel_size=None)
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `r` | float | Radius |
-| `voxel_size` | float | Voxel edge length (default: from `ENV.voxel_size`) |
 
-Centered at origin. Bounding box: `[-r, r]` on all axes.
+Centered at the origin.
 
 ```python
 from voxelcad import Sphere
@@ -33,7 +44,7 @@ Cube(size, voxel_size=None, center=False)
 |-----------|------|-------------|
 | `size` | float or [x, y, z] | Edge length, or the three sides of a box |
 | `voxel_size` | float | Voxel edge length. It comes second: `Cube(40, 30)` is a cube of 40, not a box |
-| `center` | bool | If True, center at origin. If False, corner at origin. |
+| `center` | bool | True: the middle at the origin. False: a corner |
 
 ```python
 from voxelcad import Cube
@@ -53,10 +64,9 @@ Cylinder(h, r=None, r1=None, r2=None, center=False, voxel_size=None)
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `h` | float | Height (along Z axis) |
-| `r` | float | Radius (uniform). Mutually exclusive with `r1`/`r2`. |
-| `r1` | float | Radius at bottom (z=0). Use with `r2` for cones/tapers. |
-| `r2` | float | Radius at top (z=h). Set `r2 < r1` for a cone. |
-| `center` | bool | If True, center vertically at origin. |
+| `r` | float | Radius. Give this, or `r1` and `r2` |
+| `r1`, `r2` | float | Radius at the bottom and at the top, for a cone |
+| `center` | bool | True: the middle at the origin. False: the bottom at z=0. The axis is on Z either way |
 
 ```python
 from voxelcad import Cylinder
@@ -78,10 +88,10 @@ GyroidCube(size, lattice_param=[1.0, 1.0, 1.0], structure_param=0.0,
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `size` | float | Edge length of bounding cube |
-| `lattice_param` | list[3] or float | Spatial frequency per axis: one cell is `2 / lattice_param` mm long. Higher values = more cells. |
-| `structure_param` | float | Shifts the gyroid level surface. `0.0` = standard gyroid. |
-| `phi` | list[3] | Phase offsets per axis (radians). |
+| `size` | float or [x, y, z] | The box that holds the lattice; also takes `center`, as `Cube` does |
+| `lattice_param` | float or [x, y, z] | One cell is `2 / lattice_param` mm long |
+| `structure_param` | float | Subtracted from F, below: makes one channel wider and the other narrower |
+| `phi` | [x, y, z] | Shifts the pattern, in radians |
 | `thresh1` | float | Lower threshold: filled is `thresh1 < F < thresh2`. |
 | `thresh2` | float or None | Upper threshold, above `thresh1`. Without it `thresh1` is the upper one, and filled is `0 < F < thresh1`. |
 
@@ -91,7 +101,7 @@ The gyroid surface is defined by:
 F(x,y,z) = cos(ax)*sin(by) + cos(by)*sin(cz) + cos(cz)*sin(ax) - structure_param
 ```
 
-where `a, b, c` are `pi * lattice_param`, whatever the `size`, plus the phases `phi`. The pattern therefore repeats every `2 / lattice_param` mm: for cells of 10 mm use `lattice_param=0.2`. The default of 1.0 makes cells of 2 mm.
+where `a, b, c` are `pi * lattice_param`; the phases `phi` are added to `ax`, `by` and `cz`. The size of a cell does not depend on `size`: for cells of 10 mm use `lattice_param=0.2`. The default of 1.0 makes cells of 2 mm.
 
 For a wall in the middle between two channels, use `thresh1=-t, thresh2=t`. Its thickness is about `0.41 * t / lattice_param` mm, and about 64 % of `t` is the share that is filled. Measured, for cells of 10 mm:
 
@@ -121,13 +131,13 @@ dense = GyroidCube(10, lattice_param=2.0, voxel_size=0.05)
 WigglyGyroidCube(size, w_freq=5, w_expon=3, w_amp=0.5, **kwargs)
 ```
 
-Inherits all `GyroidCube` parameters. Adds sinusoidal modulation to the gyroid amplitude.
+A gyroid whose wall is pushed out in waves to both sides. `thresh1` and `thresh2` must both be given. Takes the parameters of `GyroidCube`, and:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `w_freq` | float | Frequency of the wiggle modulation |
-| `w_expon` | float | Exponent applied to the modulation |
-| `w_amp` | float | Amplitude of the wiggle effect |
+| `w_freq` | float | How close together the waves are |
+| `w_expon` | float | How sharp they are |
+| `w_amp` | float | How strong they are |
 
 ```python
 from voxelcad.gyroid_cube import WigglyGyroidCube
@@ -143,7 +153,7 @@ wiggly = WigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5, voxel_size=0.05)
 HyperWigglyGyroidCube(size, w_freq=5, w_expon=3, w_amp=0.5, **kwargs)
 ```
 
-Same parameters as `WigglyGyroidCube` with a more extreme modulation pattern.
+The same parameters, and a stronger pattern.
 
 ```python
 from voxelcad.gyroid_cube import HyperWigglyGyroidCube
@@ -171,33 +181,19 @@ engraved = plate - letters.translate([30, 7, 3])    # 1 mm deep
 raised.export("sign.stl", mc_stride=1)
 ```
 
-Give the letters their final height in `Text3D`: they are voxels afterwards, and scaling them up shows the steps. Strokes need at least 2 voxels, and `mc_stride=1`.
+Give the letters their final height in `Text3D`: they are [voxels afterwards](importing.md#scale-and-turn-it-first). Strokes need at least 2 voxels, and `mc_stride=1`: at the default stride low letters can vanish [without a warning](exporting.md#what-the-checks-dont-see).
 
 ## Common Parameters
 
-All primitives accept `**kwargs` passed through to `VoxelModel`:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `voxel_size` | float | Voxel edge length. Smaller = finer detail, more memory. |
-
-If `voxel_size` is omitted, the global default from `voxelcad.ENV.voxel_size` is used. That is 0.01 mm unless you set it, very fine for all but the smallest parts: a cube of 40 mm would take 8 GB. When a part needs more than half of the free memory, rendering stops with a `MemoryError` that names a size that would fit.
-
-When a part is not a whole number of voxels long, the count is rounded up and the voxels are made slightly smaller, so the part keeps its size. `model.grid.voxel_size_vector` holds the real size.
+`voxel_size` is the length of a voxel's edges, or three lengths. Without it a part takes `voxelcad.ENV.voxel_size`, which is 0.01 mm unless you set it, very fine for all but the smallest parts: a cube of 40 mm would take 8 GB. A size larger than the whole part is refused. How to choose it: see [Resolution Selection](performance-guide.md#resolution-selection).
 
 ## Shared Methods
 
-All primitives inherit from `VoxelModel`:
-
 | Method | Description |
 |--------|-------------|
-| `model.plot()` | Interactive 3D visualization (requires PyVista) |
-| `model.export(path)` | Export surface mesh to an STL or 3MF file |
-| `model.translate([x, y, z])` | Return translated copy |
-| `model.rotate_x(deg)` / `rotate_y` / `rotate_z` | Return rotated copy |
-| `model.scale([sx, sy, sz])` | Return scaled copy |
-| `model | other` | Boolean union |
-| `model & other` | Boolean intersection |
-| `model - other` | Boolean difference |
-| `model ^ other` | Boolean XOR |
-| `~model` | What the box of the model holds besides the model |
+| `model.plot()` | Show the voxels in a window; `plot(mode="surf")` shows the smoothed surface |
+| `model.export(path)` | Write the surface to an STL or 3MF file: [Exporting](exporting.md) |
+| `model.render_surface_mesh()` | The surface as a PyVista mesh: [Finishing a Mesh](finishing.md) |
+| `translate`, `rotate_x`, `rotate_y`, `rotate_z`, `rotate`, `scale` | A moved, turned or scaled copy: [Transforms](transforms.md) |
+| `\|`, `&`, `-`, `^`, `~` | [Boolean Operations](boolean-operations.md) |
+| `union_all(models)` | The union of a list; `from voxelcad import union_all` |

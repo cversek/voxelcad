@@ -1,15 +1,16 @@
 # Troubleshooting
 
-## Build and Installation
+## Installation
 
 ### The compiled kernel is missing
 
-**Symptom**: `import voxelcad` warns that the compiled kernel is not available, or an export raises `RuntimeError: Scaled smoothing (...) needs VoxelCAD's compiled kernel`.
+`import voxelcad` warns that the compiled kernel is not available, or an export raises `RuntimeError: Scaled smoothing (...) needs VoxelCAD's compiled kernel`.
 
-`pip install` compiles the kernel. If that fails, it installs VoxelCAD without it, and pip shows the reason only with `-v`. Ask VoxelCAD for the state:
+`pip install` compiles the kernel. If that fails, it installs VoxelCAD without it, and pip shows the reason only with `-v`. Ask VoxelCAD:
 
 ```python
 import voxelcad
+
 status = voxelcad.ENV.kernel_status()
 print(status['compiled'])       # True if the kernel is there, loads and is up to date
 print(status['reason'])         # why not: not built, out of date, or the import error
@@ -19,131 +20,82 @@ print(status['build_command'])  # the command for the way you installed it
 
 The warning and the error show the same. Run the build command, then start Python again.
 
-A kernel that was `built from another version of the source` is not used either. This happens after a `git pull`, an edit of a `.pyx` file, or a reinstall that could not compile. The same command replaces it.
+A kernel `built from another version of the source` is not used either. That happens after a `git pull`, an edit of a `.pyx` file, or a reinstall that could not compile. The same command replaces it.
 
-**Common causes** (in the output of the build command):
+In the output of the build command:
 
 | Message | Fix |
 |-------|-----|
 | `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
 | `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
 | `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
-| `no working OpenMP, building a single-threaded kernel` | Works, but on one thread. `voxelcad.ENV.kernel_status()["openmp"]` is then `False`. macOS: `brew install libomp`, then build again |
+| `no working OpenMP, building a single-threaded kernel` | Works, but on one thread; `kernel_status()['openmp']` is then `False`. macOS: `brew install libomp`, then build again |
 
-Without the kernel VoxelCAD renders through NumPy, 10-60x slower. Smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
-
-### NumPy 2.0 deprecation warnings during build
-
-Harmless. The build uses `NPY_NO_DEPRECATED_API` to suppress them. If you see them, the extensions still compiled correctly.
-
-## Runtime Errors
+Until then rendering goes through NumPy and is [much slower](performance-guide.md#the-compiled-kernel), smoothing works with `method='cdt'` only, and `render_cdt_grid()` does not work.
 
 ### "Cython kernel unavailable, falling back to NumPy"
 
-**RuntimeWarning** emitted when your code sets `ENV.use_cython = True` although the kernel is missing. See [The compiled kernel is missing](#the-compiled-kernel-is-missing).
+Your code sets `ENV.use_cython = True` although the kernel is missing. See above.
 
-### Out of memory / "Killed"
-
-Bare "Killed" message (no Python traceback) means the OS terminated the process for memory exhaustion.
-
-**Likely causes**:
-- `voxel_size` too small for the model size
-- Multiple large models in memory simultaneously
-- A `voxel_size` left out on one part of a boolean: the finest size counts for all of it, and the default is 0.01
-
-**Fix**: Increase `voxel_size`. A 1024^3 grid takes 128 MB packed; 2048^3 takes 1 GB.
+## Memory and Time
 
 ### MemoryError: "This part takes ... voxels"
 
-The voxels alone would take more than half of the memory that is free, so nothing was rendered. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`.
+The voxels alone would take more than half of the free memory, so nothing was rendered. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`: it takes the default of 0.01, and the finest size counts for the whole boolean.
 
-### ThinWallWarning on export
+### Out of memory, or "Killed"
 
-Part of the solid is missing from the mesh, most likely its thin walls: the default `mc_stride=2` keeps every second sample. Export with `mc_stride=1`. If that still warns, the walls are about one voxel thick or less; the message then names a `voxel_size` that is small enough. Without a warning, low ribs and letters can still be missing. See [Export Parameters](performance-guide.md#export-parameters).
+"Killed" without a Python traceback means that the operating system stopped the process. The check above looks at the voxels of one part only. Use a larger `voxel_size`, keep fewer large parts at once, or export with `mc_stride=2` and [without the options that need the whole mesh](exporting.md#time-and-memory).
 
-### ClosedGapWarning on export
+### The export is slow
 
-The mesh closed slots, holes or channels that are open in the voxels: they filled up, or lost their ends and stayed behind as hollows. A powder or resin could not get out of those. Export with `mc_stride=1`. With `filter_first=False` or `method='cdt'`, leaving those out may be enough, and makes a smaller file; the message gives the widths. If the warning stays at `mc_stride=1`, use the smaller `voxel_size` it names. Channels with necks thinner than a voxel, as between touching balls, need voxels that put two or three across the neck.
+See [Time and Memory](exporting.md#time-and-memory). `mc_stride=1` takes four to ten times as long as the default, and `target_reduction` longer still.
 
-### "The part is empty ... None of its voxels is filled"
+## The Shape Is Wrong
 
-A voxel is filled when its middle is inside the part. A wall or rod thinner than a voxel can miss all of them. Use a `voxel_size` of half the thickness or less.
+<a id="thinwallwarning-on-export"></a>
+<a id="closedgapwarning-on-export"></a>
+### ThinWallWarning or ClosedGapWarning on export
 
-If the message says instead that the operations left none of the voxels, the shapes are fine but a cut took everything away, or parts to intersect don't meet. Check where they are: `print(a.grid, b.grid)`.
+The mesh lost a thin wall or closed a gap. Export with `mc_stride=1`, or follow the message. See [Warnings](exporting.md#warnings).
 
-### `plot()` shows nothing or crashes
+### A detail is missing and nothing warned
 
-VoxelCAD uses PyVista for visualization. Common issues:
+Low letters and ribs, narrow slots at coarse strides and a few other things [go unseen](exporting.md#what-the-checks-dont-see). Use `mc_stride=1` and at least 2 voxels for each stroke.
 
-| Problem | Fix |
-|---------|-----|
-| No display (headless server) | Use `model.export("out.stl")` instead |
-| `ModuleNotFoundError: pyvista` | `pip install pyvista` |
-| EGL/VTK warnings on Linux | Usually harmless; suppress with `export VTK_SILENCE_GET_VOID_POINTER_WARNINGS=1` |
+<a id="stl-file-is-empty-0-bytes-or-no-faces"></a>
+### The part is empty
 
-### Boolean result looks wrong
+A warning says which of two causes it is:
 
-Check that operands use the same `voxel_size`:
+- **"None of its voxels is filled."** A voxel is filled when its middle is inside the part, and a wall or rod thinner than a voxel can miss all of them. Use a `voxel_size` of half the thickness or less.
+- **"The operations left none of them."** The shapes are fine, but a cut took everything away, or parts to intersect don't meet. Look where they are: `print(a.grid, b.grid)`. `Cube` and `Cylinder` start at the origin, unless made with `center=True`.
 
-```python
-from voxelcad import Sphere, Cube
+<a id="exported-mesh-has-staircase-artifacts"></a>
+### The surface shows steps
 
-a = Sphere(r=5, voxel_size=0.1)
-b = Cube(size=8, voxel_size=0.2)   # different!
-result = a & b                      # all at 0.1, 8 times the voxels of 0.2
-```
-
-![Mismatched voxel_size result](_images/troubleshooting/boolean-result-looks-wrong_0_result.png)
-
-When voxel sizes differ, the finer one is used for the whole result. Shapes lose nothing by that, but it costs memory and time: one part of 0.01 among parts of 0.2 makes 8000 times as many voxels. A warning tells when the sizes are more than a factor of 2 apart. Parts from `from_mesh()` keep the coarse steps they were made with.
-
-### Transform produces unexpected orientation
-
-Transform order matters. Operations apply left-to-right:
-
-```python
-from voxelcad import Cube
-
-model = Cube(size=[4, 2, 1], voxel_size=0.1, center=True)
-
-# Rotate THEN translate (rotate in place, then move):
-model.rotate_z(45).translate([5, 0, 0])
-
-# Translate THEN rotate (move, then orbit around origin):
-model.translate([5, 0, 0]).rotate_z(45)
-```
-
-If the result isn't what you expected, reverse the operation order.
-
-## STL Export
-
-### Exported mesh has staircase artifacts
-
-Voxel models are inherently blocky at low resolution. Decrease `voxel_size` for smoother surfaces:
+Use a smaller `voxel_size`:
 
 ```python
 from voxelcad import Sphere
 
-# Blocky
 Sphere(r=5, voxel_size=0.5).export("rough.stl")
-
-# Smooth
 Sphere(r=5, voxel_size=0.05).export("smooth.stl")
 ```
 
-### Export is slow
+`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
 
-Mesh extraction uses marching cubes, which scales with grid volume. For a 1000^3 grid, expect a few seconds. The export itself (writing STL) is fast; it's the mesh generation that takes time.
+### Boolean result looks wrong
 
-### STL file is empty (0 bytes or no faces)
+A warning tells when the voxel sizes of two parts are more than a factor of 2 apart. The finer one is used for all, which costs memory but loses nothing: see [Grid Matching](boolean-operations.md#grid-matching). For `~part`, see [Inversion](boolean-operations.md#inversion).
 
-The model's bounding box might not contain any filled voxels. Check with:
+### Transform produces unexpected orientation
 
-```python
-from voxelcad import Sphere, Cube
+Transforms apply from left to right: see [Chaining](transforms.md#chaining).
 
-model = Sphere(r=5, voxel_size=0.1) & Cube(size=4, voxel_size=0.1)
-model.render_volume()
-print(model.voxel_data.any())  # should be True
-model.plot()                   # visual check
-```
+## `plot()` shows nothing or crashes
+
+| Problem | Fix |
+|---------|-----|
+| No display, as on a server | `model.export("out.stl")`, or `model.plot(off_screen=True, screenshot="out.png")` |
+| EGL or VTK warnings on Linux | Usually harmless; `export VTK_SILENCE_GET_VOID_POINTER_WARNINGS=1` silences some |

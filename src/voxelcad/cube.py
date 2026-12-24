@@ -9,6 +9,16 @@ from voxelcad._kernels import evaluate_and_pack_cube
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END, MEMORY_USAGE
 
 class Cube(VoxelModel):
+    """A cube, or a box with three different sides.
+
+    Args:
+        size: Edge length in mm, or the three sides [x, y, z] of a box.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+        center: True puts the middle at the origin, False (the default) the
+            lowest corner.
+    """
+
     def __init__(self, size, voxel_size=None, center=False, **kwargs):
         super().__init__(**kwargs)
         self.size = inputs.three(
@@ -51,7 +61,7 @@ class Cube(VoxelModel):
         sx, sy, sz = self.size
         hsx, hsy, hsz = sx/2, sy/2, sz/2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

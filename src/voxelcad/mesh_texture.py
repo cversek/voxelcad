@@ -6,9 +6,9 @@ mesh keeps its triangles and each point moves along its normal, by a height
 read from a repeating pattern of flat facets.  No triangle is added or lost,
 so a closed mesh stays closed, whatever the pattern.
 
-Texture last but for decimation: flat facets decimate well.  Decimation can
-open a few edges, so do it with `voxelcad.mesh_repair.watertight_to_budget`,
-which takes the finished mesh.
+Texture last but for decimation: flat facets decimate well.  PyVista's own
+decimation can open a few edges, so use
+`voxelcad.mesh_repair.watertight_to_budget`, which takes the finished mesh.
 
 Where two parts of a surface lie closer than the heights, as in an inner corner,
 a gap or a thin wall, the relief is made lower so that they don't cross.  A few

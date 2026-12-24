@@ -1,38 +1,29 @@
-# VoxelCAD Examples
+# Examples
 
-## Quick Start
+Run them from this folder. Each sets its own voxel size.
 
-| Example | Difficulty | Features | Run |
-|---------|-----------|----------|-----|
-| [hello_gyroid_sphere.py](hello_gyroid_sphere.py) | Beginner | Sphere, GyroidCube, intersection, STL export | `python hello_gyroid_sphere.py` |
-| [transforms_demo.py](transforms_demo.py) | Beginner | Translate, rotate, scale, compose, union | `python transforms_demo.py` |
+| Example | Shows | Run |
+|---------|-------|-----|
+| [hello_gyroid_sphere.py](hello_gyroid_sphere.py) | Start here: a gyroid cut to a ball, export, a second file with a tenth of the triangles | `python hello_gyroid_sphere.py` |
+| [transforms_demo.py](transforms_demo.py) | Move, turn, scale, join | `python transforms_demo.py` |
+| [multi_union_test.py](multi_union_test.py) | `union_all()` on a list of parts | `python multi_union_test.py` |
+| [gyroid_sponge_disks.py](gyroid_sponge_disks.py) | Gyroid disks | `python gyroid_sponge_disks.py` |
+| [gyroid_mold.py](gyroid_mold.py) | A mold of a part with several bodies | `python gyroid_mold.py` |
+| [gyroid_electrode_support_plug_conn.py](gyroid_electrode_support_plug_conn.py) | A real part: cones, a lattice, dimensions as parameters | `python gyroid_electrode_support_plug_conn.py` |
+| [cast_porous_electrode.py](cast_porous_electrode.py) | A part taken to what a caster accepts: thin walls, plaster flow, texture, a closed mesh under a size limit, STL and 3MF | `python cast_porous_electrode.py` |
+| [gyroid_sponge.py](gyroid_sponge.py) | A large lattice, 1024 voxels a side: the file is 1.3 GB, the export takes about 10 s on 32 CPUs | `python gyroid_sponge.py` |
+| [spectral_analysis_demo.py](spectral_analysis_demo.py) | What frequencies a shape has, and what the smoothing takes away | `python spectral_analysis_demo.py` |
 
-## Interactive
+Notebooks:
 
-| Example | Difficulty | Features | Run |
-|---------|-----------|----------|-----|
-| [ice_cream_cone_demo.ipynb](ice_cream_cone_demo.ipynb) | Intermediate | Full walkthrough: primitives, CSG, transforms, rendering, profiling | `jupyter notebook ice_cream_cone_demo.ipynb` |
-
-## Casting
-
-| Example | Difficulty | Features | Run |
-|---------|-----------|----------|-----|
-| [cast_porous_electrode.py](cast_porous_electrode.py) | Intermediate | A part taken to what a caster accepts: thin walls, plaster flow, texture, a closed mesh under a size limit, STL and 3MF | `python cast_porous_electrode.py` |
+| Notebook | Shows |
+|----------|-------|
+| [ice_cream_cone_demo.ipynb](ice_cream_cone_demo.ipynb) | The whole way: shapes, booleans, transforms, plotting, timing |
+| [hello_gyroid_sphere_spectral.ipynb](hello_gyroid_sphere_spectral.ipynb) | The frequencies of a gyroid ball, and the smoothing |
+| [cdt_distance_field_demo.ipynb](cdt_distance_field_demo.ipynb) | The [distance field](../docs/user/exporting.md#cdt-distance-field) |
 
 ![A lattice with walls that are too thin, what is left of it, and the one that works](../docs/pr_images/cast_electrode.png)
 
-## 3D Printing
+That is the casting example.
 
-| Example | Difficulty | Features | Run |
-|---------|-----------|----------|-----|
-| [gyroid_sponge.py](gyroid_sponge.py) | Intermediate | High-res gyroid slab, smoothing, downsampling | `python -c "from gyroid_sponge import export; export()"` |
-| [gyroid_sponge_disks.py](gyroid_sponge_disks.py) | Intermediate | Gyroid-cylinder intersection, parameterized export | `python -c "from gyroid_sponge_disks import export; export()"` |
-| [gyroid_mold.py](gyroid_mold.py) | Advanced | Multi-component assembly, CSG difference (negative mold) | `python gyroid_mold.py` |
-| [gyroid_electrode_support_plug_conn.py](gyroid_electrode_support_plug_conn.py) | Advanced | Real-world part: tapered cylinders, multi-union, parameterized dims | `python -c "from gyroid_electrode_support_plug_conn import export; export()"` |
-| [multi_union_test.py](multi_union_test.py) | Beginner | union_all() with list comprehension | `python multi_union_test.py` |
-
-## Notes
-
-- **Resolution**: Most examples use `ENV.voxel_size` to control resolution globally. Smaller values give finer detail but use more memory. See the [performance guide](../docs/user/performance-guide.md) for memory scaling.
-- **STL export** requires PyVista: `pip install voxelcad[viz]`
-- **High-res examples** (gyroid_sponge, electrode_support) default to 512-1024 resolution and need several GB of RAM.
+For a coarser and quicker result raise the voxel size; see [Resolution Selection](../docs/user/performance-guide.md#resolution-selection). For fine detail add `mc_stride=1`; see [Exporting](../docs/user/exporting.md#thin-walls-and-narrow-gaps).

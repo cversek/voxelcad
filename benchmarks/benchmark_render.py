@@ -4,7 +4,7 @@ Measures per-primitive rendering time and peak memory. Cython fused kernels
 vs NumPy streaming fallback is determined by CYTHON_AVAILABLE at runtime.
 """
 import numpy as np
-from super_utils.benchmarks import BenchmarkBase
+from benchmarks.base import BenchmarkBase
 from voxelcad import Cube, Sphere, Cylinder, GyroidCube
 from voxelcad._kernels import CYTHON_AVAILABLE
 

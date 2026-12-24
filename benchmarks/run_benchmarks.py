@@ -8,11 +8,17 @@ Usage:
 """
 import argparse
 import json
+import os
 import sys
-import time
+import warnings
 from pathlib import Path
 
+# Run as a script, only the folder of this file is on the path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import voxelcad
 from voxelcad._kernels import CYTHON_AVAILABLE
+from voxelcad.threads import thread_limit
 
 # Import all benchmark classes
 from benchmarks.benchmark_render import (
@@ -59,13 +65,12 @@ def get_system_info():
     info = {
         "platform": platform.platform(),
         "python": platform.python_version(),
+        "processor": platform.processor() or platform.machine(),
+        "cpus": os.cpu_count(),
+        "threads": thread_limit() or "all",
+        "voxelcad": voxelcad.__version__,
         "cython_available": CYTHON_AVAILABLE,
     }
-    try:
-        from super_utils.system import get_system_spec
-        info["system_spec"] = get_system_spec()
-    except ImportError:
-        pass
     return info
 
 
@@ -89,15 +94,14 @@ def main():
           f"iterations={args.iterations}, cython={CYTHON_AVAILABLE}")
     print("=" * 70)
 
+    # Coarse parts lose thin walls, and some mix voxel sizes on purpose
+    warnings.simplefilter("ignore")
     for bench_cls in ALL_BENCHMARKS:
         bench = bench_cls(size=args.size)
         name = bench.name
         print(f"\n  {name}: {bench.description}")
         try:
-            result = bench.benchmark(
-                iterations=args.iterations, warmup=1,
-                track_memory=True, sample_interval_ms=10,
-            )
+            result = bench.benchmark(iterations=args.iterations)
             results["benchmarks"][name] = result
             valid = result.get("valid", False)
             mean = result.get("mean_ms", 0)
