@@ -103,7 +103,9 @@ def crossings(points, faces, cell, group=None, changed=None):
     corners = points[faces]
     if group is None:
         group = np.full(len(faces), -1)
-    if changed is not None and len(faces):
+    if len(faces) == 0 or (changed is not None and not changed.any()):
+        return np.empty((0, 2), dtype=np.int64)
+    if changed is not None:
         some = _close_to(corners.min(axis=1), corners.max(axis=1), changed)
         if len(some) < len(faces) // 2:
             return some[crossings(points, faces[some], cell, group[some],

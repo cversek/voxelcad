@@ -216,6 +216,69 @@ def test_hard_places_stay_closed(name, stride):
     assert now.max() < was.max() + 0.1 * stride * V
 
 
+def drilled(name):
+    """A plate with a common hole through it, and the hole as a function of
+    x and y, negative inside; the plate is 30 x 20 x 6."""
+    plate, half = box(30, 20, 6), .5 * 6
+    if name == 'slot':
+        cut = (box(12, 6, 10) | rod(10, 3).translate([6, 0, 0])
+               | rod(10, 3).translate([-6, 0, 0]))
+        return plate - cut, lambda x, y: np.hypot(
+            np.maximum(np.abs(x) - 6, 0), y) - half
+    if name == 'round_hole':
+        return plate - rod(10, 3), lambda x, y: np.hypot(x, y) - half
+    long = {'square_slot': 9, 'square_hole': 3}[name]
+    return plate - box(2*long, 6, 10), lambda x, y: np.maximum(
+        np.abs(x) - long, np.abs(y) - half)
+
+
+@pytest.mark.parametrize('name', ['slot', 'square_slot', 'square_hole',
+                                  'round_hole'])
+def test_common_holes_have_no_chips(name):
+    """An inner corner, or a round end that runs into a flat side: these had a
+    chip of up to a voxel in most places on the grid."""
+    part, hole = drilled(name)
+    rng = np.random.default_rng(4)
+    x, y = rng.uniform(-1, 1, (2, 20000)) * [[14.9], [9.9]]
+    top = np.stack([x, y, np.full(len(x), 3.)], axis=1)[hole(x, y) > 0]
+    slope = np.stack([hole(x + 1e-5, y) - hole(x, y),
+                      hole(x, y + 1e-5) - hole(x, y)]) / 1e-5
+    x, y = np.stack([x, y]) - hole(x, y) * slope
+    wall = np.stack([x, y, rng.uniform(-3, 3, len(x))], axis=1)[
+        np.abs(hole(x, y)) < 1e-4]
+    assert len(wall) > 1000
+    true = np.vstack([top, wall])
+    for degrees, shift in ((0, .1), (1, .3), (17, .6), (45, .2)):
+        axis = [0, 0, 1] if degrees < 20 else AXIS
+        turn, _ = part.rotate(axis, degrees, return_matrices=True)
+        mesh = exact(part.rotate(axis, degrees).translate([shift, 0, shift]))
+        assert_sound(mesh, 1)
+        away = pv.PolyData(true @ turn.T + [shift, 0, shift]
+                           ).compute_implicit_distance(mesh)
+        assert np.abs(away['implicit_distance']).max() < .25 * V
+
+
+def test_ears():
+    square = np.array([[0, 0], [1, 0], [2, 0], [2, 2], [0, 2.]])
+    notch = np.array([[0, 0], [3, 0], [3, 3], [2, 1], [0, 3.]])
+    for rim in (square, notch):
+        filled = exact_mesh._ears(rim, set())
+        assert len(filled) == 3
+        a, b, c = np.moveaxis(rim[np.array(filled)], 1, 0)
+        area = np.cross(b - a, c - a) / 2
+        x, y = rim.T
+        assert area.min() > 0
+        assert area.sum() == pytest.approx(
+            (x * np.roll(y, -1) - y * np.roll(x, -1)).sum() / 2)
+    assert exact_mesh._ears(notch[::-1], set()) is None
+    assert exact_mesh._ears(np.array([[0, 0], [2, 2], [2, 0], [0, 2.]]),
+                            set()) is None
+    # The one cut that a kite with an inner corner allows is there already
+    dart = np.array([[0, 0], [2, 1], [0, 2], [1, 1.]])
+    assert exact_mesh._ears(dart, set()) is not None
+    assert exact_mesh._ears(dart, {(1, 3), (3, 1)}) is None
+
+
 def random_part(rng):
     def shape():
         a, b, c = rng.uniform(2, 13, 3)
@@ -259,7 +322,7 @@ def test_closed_whatever_goes_wrong(share, monkeypatch):
         return moved, good | some
 
     monkeypatch.setattr(exact_mesh._Surfaces, 'try_on', wrong)
-    part = bracket()
+    part = turned(drilled('slot')[0])
     mesh = exact(part)
     assert_sound(mesh, 1)
     assert turns(mesh)[0].min() > -0.999        # none lies on its neighbor

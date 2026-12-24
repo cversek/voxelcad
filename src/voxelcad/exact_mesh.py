@@ -11,12 +11,17 @@ be moved onto the true surfaces, in four steps:
    changes both triangles on it alike, so a closed mesh stays closed.
 3. Where triangles lie folded, their points slide along the surfaces or edges
    they are on.
-   Where that does not help, a point of the mesh is put onto the edge or corner
-   that gave trouble, and the cuts around it are made again.
+   Where that does not help, the triangles of that plane around the place are
+   taken out and the hole is filled anew, or two points are pulled into one.
+   Both put a patch in the place of another with the same rim, which opens
+   nothing.  And a point of the mesh is put onto the edge or corner that gave
+   trouble, and the cuts around it are made again.
 4. What still is folded, or crosses another triangle, or has two points in one
    place, goes back to where the mesh was.  This is repeated until nothing is
    left to complain about.  It ends, for with every point back the mesh is the
-   one from the voxels, with some of its triangles cut into smaller ones.
+   one from the voxels, with some of its triangles cut into smaller ones.  Only
+   where a patch was put in it need not be: if something is wrong there even
+   then, all is done again without patches near that place.
 
 So the result is closed because no step can open it, and free of folds and
 crossings because it was looked at.
@@ -45,6 +50,20 @@ HOPELESS = 100
 FOLDED = 0.05
 #: Neighbors that turn by more than this lie on each other (cosine)
 BENT = -0.9
+#: Surfaces that face the same way where they meet, to 2 degrees (cosine), have
+#: no edge there
+SMOOTH = 0.9994
+#: Points that are merged where they lie folded are nearer than this, in samples
+MERGE = 1.0
+#: How often that is done in a row, and how often with new patches and slides
+MERGES = 10
+ROUNDS = 3
+#: The most points around a patch that is filled anew
+RIM = 30
+#: Share of folded triangles from which on the shape is too fine for all that
+DENSE = 0.25
+#: How often all is done again without patches in more and more places
+AGAIN = 6
 #: Points nearer than this to each other, in samples, are in one place
 APART = 1e-4
 
@@ -116,6 +135,41 @@ def _cut(faces, middle, center, points):
     return np.concatenate(pieces), np.concatenate(parent)
 
 
+def _ears(points, taken):
+    """Triangles, as positions in it, that fill a polygon (n, 2) which runs
+    counterclockwise; None if it can't be, or only with an edge in `taken`."""
+    size = float(np.ptp(points, axis=0).max()) ** 2
+    left, triangles = np.arange(len(points)), []
+
+    def turn(a, b, c):
+        u, v = b - a, c - a
+        return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+
+    while len(left) > 2:
+        before, after = np.roll(left, 1), np.roll(left, -1)
+        a, b, c = points[before], points[left], points[after]
+        area = turn(a, b, c)
+        p = points[left][:, None]
+        inside = np.minimum(np.minimum(turn(a, b, p), turn(b, c, p)),
+                            turn(c, a, p)) >= -1e-9 * size
+        # Its own corners are no obstacle
+        for corner in (before, left, after):
+            inside &= left[:, None] != corner
+        free = (area > 1e-6 * size) & ~inside.any(axis=0)
+        if len(left) > 3:
+            free &= [(int(i), int(k)) not in taken
+                     for i, k in zip(before, after)]
+        # The one with the best shape: area against the squares of its sides
+        shape = area / np.maximum(sum(((q - r) ** 2).sum(axis=1) for q, r in (
+            (a, b), (b, c), (c, a))), 1e-300)
+        ear = np.where(free, shape, 0).argmax()
+        if not free[ear]:
+            return None
+        triangles.append((int(before[ear]), int(left[ear]), int(after[ear])))
+        left = np.delete(left, ear)
+    return triangles
+
+
 class _Surfaces:
     """Finds places on the surfaces of a part, near given points."""
 
@@ -161,6 +215,31 @@ class _Surfaces:
         arrived[todo] = False
         return points, slopes, arrived
 
+    def run_on(self, points, own, other):
+        """Whether the surface each point is on goes over into another one
+        near it without an edge, as the flat side of a slot into its end.  A
+        cut there would sharpen nothing, and leave triangles without width."""
+        pair = np.stack([own, other], axis=1)
+        side = self.shape.sides[pair]
+        smooth = (side != 0).all(axis=1)
+
+        def facing(slopes, t):
+            return _dot(slopes[:, 0], slopes[:, 1]) * side[t].prod(axis=1)
+
+        # First a quick look: near the place they face nearly one way
+        t = np.flatnonzero(smooth)
+        off, slopes = self._on(points[t], pair[t])
+        near = (np.abs(off).max(axis=1) < 0.5 * self.cell) & (
+            facing(slopes, t) > 0.8)
+        smooth[t[~near]] = False
+        if not near.any():
+            return smooth
+        t = t[near]
+        place, slopes, _ = self.meet(points[t], pair[t])
+        smooth[t] = (facing(slopes, t) > SMOOTH) & (
+            np.linalg.norm(place - points[t], axis=1) < self.reach)
+        return smooth
+
     def _ends_part(self, points, slopes):
         """Whether the part ends at points on some of its surfaces: around them
         not all is filled, nor all empty.  Two solids that share a face have a
@@ -172,7 +251,12 @@ class _Surfaces:
         ways = _unit(np.einsum('sm,nmi->sni', signs, slopes[t]))
         filled = self.value((points[t] + self.beside * ways).reshape(-1, 3)
                             ).reshape(len(signs), -1) < 0
-        ends[t] = filled.any(axis=0) & ~filled.all(axis=0)
+        # Each surface must matter: past a corner an edge runs on, and there one
+        # of its two surfaces ends nothing any more
+        m = slopes.shape[1]
+        sides = filled.reshape((2,) * m + (len(t),))
+        ends[t] = np.all([np.diff(sides, axis=k).any(axis=tuple(range(m)))
+                          for k in range(m)], axis=0)
         out = np.ones(len(points))
         out[t] = np.where(filled[-1], -1.0, 1.0)
         return ends, out
@@ -185,6 +269,9 @@ class _Surfaces:
         wall does not."""
         moved, slopes, good = self.meet(points, surfaces)
         good &= np.linalg.norm(moved - base, axis=1) < self.reach
+        # Two that lie in one place make no edge, nor a corner with a third
+        for i, j in np.argwhere(np.triu(np.ones(2 * (slopes.shape[1],)), 1)):
+            good &= np.abs(_dot(slopes[:, i], slopes[:, j])) < SMOOTH
         t = np.flatnonzero(good)
         ends, out = self._ends_part(moved[t], slopes[t])
         if normal is not None and surfaces.shape[1] == 1:
@@ -252,6 +339,10 @@ class _Net:
         self.origin = np.arange(len(self.faces))
         #: Triangles with nothing to cut or to slide around them
         self.calm = np.ones(len(self.faces), dtype=bool)
+        #: Those that _merge() and _refill() made
+        self.joined = np.zeros(len(self.faces), dtype=bool)
+        #: Places where triangles are cut, but not joined
+        self.keep, self.joining = np.empty((0, 3)), True
         self.normal = _unit(sum(_sum_at(self.faces[:, k], self.was,
                                         len(self.base)) for k in range(3)))
         self.place, self.labels = surfaces.nearest(self.base, self.normal,
@@ -265,7 +356,8 @@ class _Net:
 
     def in_common(self, groups):
         """A surface that all points of each group (n, m) lie on, or -1.  By its
-        number or, for two surfaces in one place, by its value."""
+        number, for two surfaces in one place by its value, and where one
+        surface runs on into another it is either."""
         found = np.full(len(groups), -1)
         for c in range(groups.shape[1]):
             for i in range(3):
@@ -277,9 +369,18 @@ class _Net:
                     known = (self.labels[groups[t, d]]
                              == label[:, None]).any(axis=1)
                     look = np.flatnonzero(on & ~known)
-                    value, _ = self.surfaces.shape.on(
-                        self.place[groups[t[look], d]], label[look])
+                    if len(look) == 0:
+                        continue
+                    who = groups[t[look], d]
+                    value, _ = self.surfaces.shape.on(self.place[who],
+                                                      label[look])
                     on[look] = np.abs(value) < 2 * self.surfaces.exactly
+                    look, who = look[~on[look]], who[~on[look]]
+                    for own in self.labels[who].T:
+                        k = np.flatnonzero(own >= 0)
+                        if len(k):
+                            on[look[k]] |= self.surfaces.run_on(
+                                self.place[who[k]], own[k], label[look[k]])
                 found[t[on]] = label[on]
         return found
 
@@ -337,6 +438,7 @@ class _Net:
         self.faces, parent = _cut(self.faces, middle, center, self.place)
         self.was = self.was[parent]
         self.origin, self.calm = self.origin[parent], self.calm[parent]
+        self.joined = self.joined[parent]
         return True
 
     def settle(self):
@@ -418,8 +520,7 @@ class _Net:
         for m in (1, 2):
             t = np.flatnonzero((self.labels[moved] >= 0).sum(axis=1) == m)
             place, good = self.surfaces.try_on(
-                amid[t], self.labels[moved[t], :m], self.base[moved[t]],
-                self.normal[moved[t]])
+                amid[t], self.labels[moved[t], :m], self.base[moved[t]])
             done.append(moved[t[good]])
             self.place[done[-1]] = place[good]
         return np.concatenate(done)
@@ -430,15 +531,44 @@ class _Net:
             if not self.cut():
                 break
         self.settle()
-        bad = self.unfold()
+        bad = self.folded(np.arange(len(self.faces)))
+        if len(bad):
+            piece, inside = self.part(self.faces[bad].ravel())
+            piece.settle()
+            bad = piece._mend()
+            bad = self.take(piece, inside)[bad]
         same = self._around(self._in_one_place())
         return np.union1d(np.union1d(bad, same), self.crossed())
+
+    def _mend(self):
+        """Slide points and merge them until no triangle is folded, or nothing
+        helps.  Returns those that still are."""
+        bad = self._unfold()
+        if len(bad) > max(HOPELESS, DENSE * len(self.faces)):
+            return bad
+        for _ in range(ROUNDS if self.joining else 0):
+            before, tried = (len(self.faces), len(bad)), set()
+            bad = np.union1d(bad, self._around(self._in_one_place()))
+            if len(bad):
+                bad = self._refill(bad)
+            for _ in range(MERGES):
+                if len(bad) == 0:
+                    return bad
+                bad, any_better = self._merge(bad, tried)
+                if not any_better:
+                    break
+            if (len(self.faces), len(bad)) == before:
+                break
+            bad = self._unfold()
+        return bad
 
     def copy(self):
         """This net, to try things on."""
         net = copy.copy(self)
         # All else is replaced when it changes, and not written to
         net.place, net.labels = self.place.copy(), self.labels.copy()
+        if hasattr(self, 'back'):
+            net.back = self.back.copy()
         return net
 
     def part(self, points, rings=3):
@@ -454,6 +584,7 @@ class _Net:
         net.faces = faces.reshape(-1, 3)
         net.was, net.origin = self.was[inside], np.arange(len(net.faces))
         net.calm = np.zeros(len(net.faces), dtype=bool)
+        net.joined = self.joined[inside]
         border = self.held.copy()
         border[self.faces[~inside]] = True
         net.held = border[net.points]
@@ -473,7 +604,8 @@ class _Net:
                 whole[net.points] = new[:old]
             setattr(self, name, whole)
         self.faces = np.vstack([self.faces[~inside], number[net.faces]])
-        for name in ('was', 'surface', 'calm'):
+        net.origin = self.origin[inside][net.origin]
+        for name in ('was', 'surface', 'calm', 'origin', 'joined'):
             setattr(self, name, np.concatenate([getattr(self, name)[~inside],
                                                 getattr(net, name)]))
         return len(self.faces) - len(net.faces) + np.arange(len(net.faces))
@@ -566,6 +698,7 @@ class _Net:
         nth = np.arange(len(pairs)) - np.searchsorted(pairs[:, 0], pairs[:, 0])
         found = np.full((len(origin), 4), -1)
         found[pairs[nth < 4, 0], nth[nth < 4]] = pairs[nth < 4, 1]
+        moved = [np.empty(0, dtype=np.int64)]
         for sets in ([(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)],
                      [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]):
             m = len(sets[0])
@@ -601,11 +734,16 @@ class _Net:
             k = k[once]
             self.place[who], self.labels[who] = place[k], -1
             self.labels[who, :m] = sets[k]
-            if len(who):            # corners first, and edges in another go
-                return who
-        return np.empty(0, dtype=np.int64)
+            moved.append(who)
+            # Beside a corner that moved an edge can wait for the next round
+            near = who
+            for _ in range(2):
+                near = self.faces[self._around(near)].ravel()
+            free = free.copy()
+            free[near] = False
+        return np.concatenate(moved)
 
-    def unfold(self):
+    def _unfold(self):
         """Slide points until no triangle is folded, or for a while.  Returns
         those that still are."""
         bad = self.folded(np.arange(len(self.faces)))
@@ -619,9 +757,180 @@ class _Net:
             fewest = min(fewest, len(bad))
         return bad
 
+    def _refill(self, bad):
+        """Take the triangles of one plane around a folded one out, and fill the
+        hole with others between the points on its rim.  Where the rim does not
+        cross itself that always works out.  Returns those still bad."""
+        shape, surface = self.surfaces.shape, self.surface
+        order = np.argsort(self.faces, axis=None, kind='stable')
+        first = np.searchsorted(self.faces.ravel()[order],
+                                np.arange(len(self.base) + 1))
+        order //= 3
+        faces, used, seen, new = self.faces.tolist(), set(), set(), []
+
+        def around(points):
+            return {int(t) for p in points for t in order[first[p]:first[p + 1]]}
+
+        for b in bad.tolist():
+            k = int(surface[b])
+            if (b in used or b in seen or k < 0 or not shape.flat[k] or not shape.sides[k]
+                    or self._kept(self.faces[b]).any()):
+                continue
+            _, way = shape.on(self.place[faces[b]][:1], np.array([k]))
+            across = np.linalg.svd(way)[2][1:]
+            if np.linalg.det(np.vstack([across, way * shape.sides[k]])) < 0:
+                across = across[::-1]
+            region = {b}
+            for grown in range(3):
+                region = {t for t in around({p for t in region for p in faces[t]})
+                          if surface[t] == k}
+                if region & used:
+                    break
+                if grown == 0:
+                    seen |= region      # one try for all the bad ones in it
+                rim = self._rim([faces[t] for t in region])
+                if rim is None:
+                    continue
+                if len(rim) > RIM:
+                    break
+                at = {p: i for i, p in enumerate(rim)}
+                taken = {(at[p], at[q]) for t in around(rim) - region
+                         for p in faces[t] for q in faces[t]
+                         if p in at and q in at}
+                filled = _ears(self.place[rim] @ across.T, taken)
+                if filled is not None:
+                    used |= region
+                    new.append(([[rim[i] for i in tri] for tri in filled], k,
+                                self.was[list(region)].sum(axis=0),
+                                self.origin[b]))
+                    break
+        if not new:
+            return bad
+        keep = np.ones(len(faces), dtype=bool)
+        keep[list(used)] = False
+        wrong = np.zeros(len(faces), dtype=bool)
+        wrong[bad] = True
+        self._keep(np.flatnonzero(keep))
+        count = [len(tris) for tris, _, _, _ in new]
+        for name, values in (
+                ('faces', np.concatenate([tris for tris, _, _, _ in new])),
+                ('surface', np.repeat([k for _, k, _, _ in new], count)),
+                ('was', np.repeat([w for _, _, w, _ in new], count, axis=0)),
+                ('origin', np.repeat([o for _, _, _, o in new], count)),
+                ('calm', np.zeros(sum(count), dtype=bool)),
+                ('joined', np.ones(sum(count), dtype=bool))):
+            setattr(self, name, np.concatenate([getattr(self, name), values]))
+        return np.flatnonzero(wrong[keep])
+
+    def _rim(self, triangles):
+        """The points around a patch of triangles in order; None if it has a
+        hole, touches itself, or holds a point inside that must stay."""
+        runs = {(t[i], t[(i + 1) % 3]) for t in triangles for i in range(3)}
+        after = {a: b for a, b in runs if (b, a) not in runs}
+        border = sum((b, a) not in runs for a, b in runs)
+        points = {p for t in triangles for p in t}
+        n_edges = (len(runs) + border) // 2
+        if len(after) != border or len(points) - n_edges + len(triangles) != 1:
+            return None
+        rim = [next(iter(after))]
+        while after[rim[-1]] != rim[0] and len(rim) <= border:
+            rim.append(after[rim[-1]])
+        if len(rim) != border or self.held[list(points - set(rim))].any():
+            return None
+        return rim
+
+    def _kept(self, points):
+        """Which points are near a place where nothing may be joined."""
+        apart = np.linalg.norm(self.base[points][:, None] - self.keep, axis=2)
+        return (apart < 4 * self.surfaces.cell).any(axis=1)
+
+    def _merge(self, bad, tried):
+        """Pull small folded triangles together: one of their points goes onto
+        another that lies on all of its surfaces, and two triangles vanish.  As
+        closed as before, where the two points have no neighbors in common but
+        those of the two triangles.  Returns those that are still bad, and
+        whether something came of it.  `tried` keeps the pairs that failed."""
+        some = np.zeros(len(self.base), dtype=bool)
+        some[self.faces[bad]] = True
+        edges, _ = self.edges_now()
+        a, b = edges[some[edges].all(axis=1)].T
+        a, b = np.append(a, b), np.append(b, a)         # a goes onto b
+        far = np.linalg.norm(self.place[a] - self.place[b], axis=1)
+        fine = far < MERGE * self.surfaces.cell
+        # The neighbors of a held point are not all here
+        fine &= ~(self.held[a] | self.held[b] | self._kept(a))
+        for label in self.labels[a].T:
+            t = np.flatnonzero(fine & (label >= 0))
+            off, _ = self.surfaces.shape.on(self.place[b[t]], label[t])
+            fine[t] = np.abs(off) < 2 * self.surfaces.exactly
+        fine &= self.labels[a, 0] >= 0
+        a, b, far = a[fine], b[fine], far[fine]
+        if len(a) == 0:
+            return bad, False
+        # The neighbors, and the triangles, of the points concerned
+        ends = np.vstack([edges, edges[:, ::-1]])
+        some[:] = False
+        some[a], some[b] = True, True
+        ends = ends[some[ends[:, 0]]]
+        ends = ends[np.argsort(ends[:, 0], kind='stable')]
+        at = np.unique(np.append(a, b))
+        around = dict(zip(at.tolist(), (set(x.tolist()) for x in np.split(
+            ends[:, 1], np.searchsorted(ends[:, 0], at[1:])))))
+        used, pairs = set(), []
+        for k in np.argsort(far, kind='stable'):
+            one, two = int(a[k]), int(b[k])
+            ring = around[one] | around[two]
+            if (one, two) not in tried and not ring & used and (
+                    len(around[one] & around[two]) == 2):
+                used |= ring
+                pairs.append((one, two))
+        if not pairs:
+            return bad, False
+        a, b = np.array(pairs).T
+        goes = np.arange(len(self.base))
+        goes[a] = b
+        # Which merger each triangle takes part in; no two share one
+        which = np.full(len(self.base), -1)
+        which[a] = np.arange(len(a))
+        near = self._around(a)
+        of = which[self.faces[near]].max(axis=1)
+        was_bad = np.isin(near, bad)
+        old, old_surface = self.faces[near], self.surface[near]
+        self.faces = self.faces.copy()
+        self.faces[near] = goes[old]
+        gone = (np.diff(np.sort(self.faces[near], axis=1), axis=1) == 0).any(axis=1)
+        live = near[~gone]
+        self.surface[live] = self.in_common(self.faces[live])
+        still = np.isin(near, self.folded(live))
+        # Only where it leaves no more bad ones; fewer triangles are a gain
+        count = np.bincount(of[still], minlength=len(a))
+        better = count <= np.bincount(of[was_bad], minlength=len(a))
+        undo = ~better[of]
+        self.faces[near[undo]] = old[undo]
+        self.surface[near[undo]] = old_surface[undo]
+        tried.update(p for p, good in zip(pairs, better) if not good)
+        wrong = np.zeros(len(self.faces), dtype=bool)
+        wrong[bad] = True
+        wrong[near[~undo]] = still[~undo]
+        self.joined = self.joined.copy()
+        self.joined[near[~undo]] = True
+        keep = np.ones(len(self.faces), dtype=bool)
+        keep[near[gone & ~undo]] = False
+        self._keep(np.flatnonzero(keep))
+        return np.flatnonzero(wrong[keep]), better.any()
+
+    def _keep(self, triangles):
+        self.faces = self.faces[triangles]
+        for name in ('was', 'origin', 'calm', 'surface', 'joined'):
+            setattr(self, name, getattr(self, name)[triangles])
+
     def _in_one_place(self):
         """Points that are in the same place as another."""
-        points = self.place.astype(np.float32).astype(float)
+        used = np.unique(self.faces)
+        return used[self._close(self.place[used])]
+
+    def _close(self, points):
+        points = points.astype(np.float32).astype(float)
         # Along a line that is square to no face of any likely part, few points
         # come after each other this closely
         along = points @ [0.5377, 0.7313, 0.4196]
@@ -648,12 +957,14 @@ class _Net:
         group = np.where(flat & ~self.back[self.faces].any(axis=1),
                          self.surface, -1)
         still = (self.place == self.base).all(axis=1)[self.faces].all(axis=1)
-        group[still] = len(self.surfaces.shape.exact)
+        group[still & ~self.joined] = len(self.surfaces.shape.exact)
         return np.unique(crossings(points, self.faces, self.surfaces.cell,
                                    group, changed))
 
     def give_back(self, bad):
-        """Return points to the mesh from the voxels until all is well."""
+        """Return points to the mesh from the voxels until all is well.  Returns
+        the places where it is not even then, for there triangles were joined
+        that lie another way with their points back."""
         bad = np.concatenate([bad, self.crossed(),
                               self.folded(np.arange(len(self.faces)))])
         changed = None
@@ -670,6 +981,11 @@ class _Net:
             changed = np.zeros(len(self.faces), dtype=bool)
             changed[near] = True
             bad = self.folded(near)
+        t = np.flatnonzero(self.back[self.faces].all(axis=1))
+        normal = _unit(_face_normals(self.base, self.faces[t]))
+        t = np.append(t[_dot(normal, _unit(self.was[t])) < -0.5],
+                      self.crossed(~self.calm))
+        return self.base[self.faces[t]].mean(axis=1)
 
 
 def onto_shape(points, faces, tree, spacing):
@@ -684,16 +1000,29 @@ def onto_shape(points, faces, tree, spacing):
         (points, faces): the new mesh, float32 and int64.
     """
     net = _moved(points, faces, tree, spacing)
-    return net.place.astype(np.float32), net.faces
+    used, faces = np.unique(net.faces, return_inverse=True)
+    return net.place[used].astype(np.float32), faces.reshape(-1, 3)
 
 
 def _moved(points, faces, tree, spacing):
-    net = _Net(_Surfaces(Shape(tree), spacing), points, faces)
+    start = _Net(_Surfaces(Shape(tree), spacing), points, faces)
     # Most triangles are done now; the rest is a small mesh of its own
-    part, inside = net.part(net.busy())
-    bad = np.empty(0, dtype=np.int64)
+    part, inside = start.part(start.busy())
     if inside.any():
-        part, bad = part.finished()
-        bad = net.take(part, inside)[bad]
-    net.give_back(bad)
+        cut, bad = part.finished()
+    for tries in range(AGAIN + 1):
+        net = start.copy()
+        if inside.any():
+            bad = net.take(cut, inside)[bad]
+        else:
+            bad = np.empty(0, dtype=np.int64)
+        stuck = net.give_back(bad)
+        if len(stuck) == 0:
+            break
+        # Joined triangles got in the way there: once more, and none are joined
+        # near those places; at last nowhere, which is sure to do
+        part.keep = np.vstack([part.keep, stuck])
+        part.joining = tries < AGAIN - 1
+        cut = part.copy()
+        bad = cut.finish()
     return net
