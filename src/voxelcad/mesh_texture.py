@@ -246,9 +246,7 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         tiers: One Tier or several; their heights add up.
         primitive: 'cube_corner', 'pyramid' or 'octahedron' (peaks and pits by
             turns).
-        in_place: Change `mesh` itself and return it.  A model keeps the mesh
-            that render_surface_mesh() returns, for its next export: ask for
-            one with cache=False before changing it.
+        in_place: Change `mesh` itself and return it.
 
     Returns:
         PyVista PolyData with the same points in the same order, moved, and

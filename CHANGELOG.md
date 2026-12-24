@@ -49,6 +49,8 @@ What the voxels are:
 - The grid of a boolean is as large as its result can be, not as all operands together: the box of `a` for `a - b`, what both share for `a & b`. The voxels and the default mesh stay the same, but `part.grid` and the shape of the array can be smaller. `part.grid` is known before the part is rendered.
 - `a | b` and the others always give a `CSGModel`, also for parts that are rendered already, and so does `~a`. It was a plain `VoxelModel` there.
 - `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`. It is smaller than the requested size when the extent is not a whole number of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and resolution are unchanged.
+- `render_surface_mesh()` returns a copy of the mesh that the part keeps, no longer that mesh itself. What was done to it, such as `mesh.points *= 2`, went into the next 3MF file, and into the next STL file that is not written straight from the voxels.
+- `render_cdt_grid()` refuses an `mc_stride` that is no whole number from 1 on. 0 ended Python, and 1.5 gave a part of twice the size.
 - A kernel that you compiled before counts as outdated: build once more. `python setup.py build_ext` fails when Cython or numpy is missing. It printed a warning and reported success.
 - SciPy, PyVista and psutil are installed along with VoxelCAD. Without PyVista and psutil it could not be imported, and without SciPy not export.
 

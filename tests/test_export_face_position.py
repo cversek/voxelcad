@@ -157,3 +157,10 @@ def test_cdt_grid_samples_sit_at_voxel_centers(stride):
     half = stride * VS / 2
     assert np.allclose(pts.min(axis=0), lo + half, atol=1e-4)
     assert np.allclose(pts.max(axis=0), hi - half, atol=1e-4)
+
+
+@pytest.mark.parametrize("stride", [0, -1, 1.5, float('nan')])
+def test_cdt_grid_refuses_a_stride_that_makes_no_sense(stride):
+    """0 ended Python itself, and 1.5 gave a part of twice the size."""
+    with pytest.raises(ValueError, match="mc_stride"):
+        Cube(4, voxel_size=0.5).render_cdt_grid(mc_stride=stride)

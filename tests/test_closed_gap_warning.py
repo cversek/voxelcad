@@ -328,7 +328,8 @@ def test_filter_first_keeps_the_gaps_it_is_advised_for(stride, kind):
     width = int(re.search(rf"{kind} (\d+)", text).group(1))
     first = str(_seen(warn_if_closed, stats, grid, stride, True)[0].message)
     assert "filter_first" not in first
-    assert (f"a slot needs about {stride + 1} voxels, and a round hole "
+    slot = {2: 3, 3: 5, 4: 6}[stride]
+    assert (f"a slot needs about {slot} voxels, and a round hole "
             f"{2 * stride}," in first)
     rng = np.random.default_rng(stride)
     at = np.stack(np.indices((48, 48, 48)), axis=-1) - 23.5
