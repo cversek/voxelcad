@@ -114,14 +114,6 @@ def test_an_option_that_makes_no_sense_is_refused(tmp_path, options, error, said
         ball.render_surface_mesh(**options)
 
 
-@pytest.mark.parametrize('given,threads', [
-    ('3', 3), ('2,4', 2), ('', -1), ('0', -1), ('all', -1)])
-def test_the_offset_uses_as_many_threads_as_told(monkeypatch, given, threads):
-    from voxelcad import offset
-    monkeypatch.setenv('OMP_NUM_THREADS', given)
-    assert offset._workers() == threads
-
-
 def test_a_difference_keeps_its_volume_through_an_array():
     part = Cube(6, voxel_size=0.2, center=True) - Cylinder(
         h=10, r=1, center=True, voxel_size=0.2)

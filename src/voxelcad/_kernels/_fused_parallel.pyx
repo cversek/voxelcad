@@ -182,10 +182,19 @@ def _detect_p_cores():
     return _cached_p_cores
 
 
-def _get_optimal_threads(int work_items):
-    """Determine optimal thread count for uniform-work kernels."""
-    cdef int p_cores = _detect_p_cores()
-    return max(1, min(p_cores, work_items))
+def _within_limit(int n_threads):
+    """No more threads than the environment allows, see threads.py."""
+    from voxelcad.threads import thread_limit
+    limit = thread_limit()
+    return n_threads if limit is None else min(n_threads, limit)
+
+
+def _get_optimal_threads(int work_items, int asked=0):
+    """Thread count for uniform-work kernels: `asked`, or without it the best.
+    """
+    if asked > 0:
+        return _within_limit(asked)
+    return _within_limit(max(1, min(_detect_p_cores(), work_items)))
 
 
 def _get_fused_export_threads(int work_items):
@@ -205,6 +214,24 @@ def _get_fused_export_threads(int work_items):
     return max(1, min(effective, work_items))
 
 
+def _share_export_threads(int n_threads, int mc_threads, int px, int py):
+    """Threads for smoothing and for marching cubes, which run side by side.
+
+    0 stands for the best number.  Returns both, and whether there is only one
+    thread for the two: they then take turns.
+    """
+    if n_threads <= 0:
+        n_threads = _get_fused_export_threads(px)
+    if mc_threads <= 0:
+        # Smoothing takes most of the time
+        mc_threads = max(1, min(_detect_p_cores() // 4, py - 1))
+    cdef int limit = _within_limit(n_threads + mc_threads)
+    if limit < n_threads + mc_threads:
+        mc_threads = max(1, min(mc_threads, limit // 4))
+        n_threads = max(1, min(n_threads, limit - mc_threads))
+    return n_threads, mc_threads, limit == 1
+
+
 # ---------------------------------------------------------------------------
 # Bit-packing helpers
 # ---------------------------------------------------------------------------
@@ -214,6 +241,17 @@ cdef inline void set_bit(unsigned char *packed, long long lin_idx) noexcept nogi
     cdef long long byte_idx = lin_idx >> 3
     cdef int bit_pos = 7 - <int>(lin_idx & 7)
     packed[byte_idx] = packed[byte_idx] | <unsigned char>(1 << bit_pos)
+
+
+cdef inline int _slices_each(int slices, long long slice_bits,
+                             int n_threads) noexcept nogil:
+    """Slices that each thread takes: its share, in one piece, rounded up so
+    that it ends with a byte.  Two threads would else write to the same one.
+    """
+    cdef int whole = 1
+    while whole * slice_bits % 8 != 0:
+        whole = whole * 2
+    return ((slices + n_threads - 1) // n_threads + whole - 1) // whole * whole
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +272,7 @@ def evaluate_and_pack_cube(
         cx, cy, cz: cube center coordinates
         half_sx, half_sy, half_sz: half-widths per axis
         M4inv: optional 4x4 inverse transform matrix
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
 
     Returns:
         np.ndarray[uint8]: packed boolean array (F-order, Z-slices contiguous)
@@ -253,15 +291,15 @@ def evaluate_and_pack_cube(
     cdef int i, j, k
     cdef long long lin_idx
     cdef double x, y, z, xp, yp, zp
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -274,7 +312,8 @@ def evaluate_and_pack_cube(
                         lin_idx = i + j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             if fabs(z - cz) > half_sz:
                 continue
@@ -309,7 +348,7 @@ def evaluate_and_pack_sphere(
         cx, cy, cz: sphere center coordinates
         r_sq: radius squared
         M4inv: optional 4x4 inverse transform matrix
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
     """
     cdef int rx = xcc.shape[0]
     cdef int ry = ycc.shape[0]
@@ -326,15 +365,15 @@ def evaluate_and_pack_sphere(
     cdef long long lin_idx
     cdef double x, y, z, xp, yp, zp
     cdef double dx, dy, dz, dz_sq, dy_sq
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -350,7 +389,8 @@ def evaluate_and_pack_sphere(
                         lin_idx = i + j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             dz = zcc[k] - cz
             dz_sq = dz * dz
             if dz_sq > r_sq:
@@ -388,7 +428,7 @@ def evaluate_and_pack_cylinder(
         r1: radius at bottom (z = cz - h/2)
         r2: radius at top (z = cz + h/2)
         M4inv: optional 4x4 inverse transform matrix
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
     """
     cdef int rx = xcc.shape[0]
     cdef int ry = ycc.shape[0]
@@ -405,15 +445,15 @@ def evaluate_and_pack_cylinder(
     cdef long long lin_idx
     cdef double x, y, z, xp, yp, zp
     cdef double dx, dy, Zc, Pz, R, R_sq, dist_sq
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -435,7 +475,8 @@ def evaluate_and_pack_cylinder(
                         lin_idx = i + j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             Zc = zcc[k] - cz
             Pz = Zc / h + 0.5
             if Pz < 0.0 or Pz > 1.0:
@@ -502,7 +543,7 @@ def evaluate_and_pack_gyroid(
     cdef double Xa, Ya, Za, cos_z, sin_z, F
     cdef double cosXa, sinXa, cosYa, sinYa, cosZa, sinZa
     cdef double lo, hi
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
     cdef double[::1] cos_x_v, sin_x_v, cos_y_v, sin_y_v
 
@@ -513,12 +554,12 @@ def evaluate_and_pack_gyroid(
         lo = 0.0
         hi = thresh1
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -559,7 +600,8 @@ def evaluate_and_pack_gyroid(
             cos_y_arr[j] = cos(Ya)
             sin_y_arr[j] = sin(Ya)
 
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             if fabs(zcc[k] - cz) > half_sz:
                 continue
             cos_z = cos(zcc[k] * az + phi_z)
@@ -623,17 +665,17 @@ def evaluate_and_pack_wiggly_gyroid(
     cdef double x1, y1, z1, x2, y2, z2
     cdef double Fw1, Fw2
     cdef int inside
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
     cdef double[::1] cos_x, sin_x, cos_bx, sin_bx, xa_v
     cdef double[::1] cos_y, sin_y, cos_by, sin_by, ya_v
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -703,7 +745,8 @@ def evaluate_and_pack_wiggly_gyroid(
             cos_by[j] = cos(bY)
             sin_by[j] = sin(bY)
 
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             if fabs(zcc[k] - cz) > half_sz:
                 continue
             Za = zcc[k] * az + phi_z
@@ -789,19 +832,19 @@ def evaluate_and_pack_hyperwiggly_gyroid(
     cdef double x1, y1, z1, x2, y2, z2
     cdef double Fw1, Fw2
     cdef int inside
-    cdef int actual_threads
+    cdef int each
     cdef int has_transform = M4inv is not None
     cdef double half_amp = 0.5 * w_amp
     cdef int p1 = w_expon + 1
     cdef double[::1] hw_cos_x, hw_sin_x, hw_cos_bx, hw_sin_bx, hw_cos_3bx, hw_sin_3bx, hw_xa_v
     cdef double[::1] hw_cos_y, hw_sin_y, hw_cos_by, hw_sin_by, hw_cos_3by, hw_sin_3by, hw_ya_v
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(rz, n_threads)
+    each = _slices_each(rz, slice_bits, n_threads)
 
     if has_transform:
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             z = zcc[k]
             for j in range(ry):
                 y = ycc[j]
@@ -885,7 +928,8 @@ def evaluate_and_pack_hyperwiggly_gyroid(
             hw_cos_3by[j] = cos(3.0 * bY)
             hw_sin_3by[j] = sin(3.0 * bY)
 
-        for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+        for k in prange(rz, nogil=True, num_threads=n_threads,
+                        schedule='static', chunksize=each):
             if fabs(zcc[k] - cz) > half_sz:
                 continue
             Za = zcc[k] * az + phi_z
@@ -955,7 +999,7 @@ def resample_and_pack(
         src_rx, src_ry, src_rz: source grid resolution
         dst_x, dst_y, dst_z: 1D destination grid coordinate arrays
         M4inv: optional 4x4 inverse transform matrix
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
 
     Returns:
         np.ndarray[uint8]: packed boolean array (F-order)
@@ -985,13 +1029,13 @@ def resample_and_pack(
     cdef long long lin_idx, src_lin
     cdef long long si, sj, sk
     cdef double x, y, z, xp, yp, zp
-    cdef int actual_threads
+    cdef int each
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(drz)
-    actual_threads = n_threads if (slice_bits % 8 == 0) else 1
+    n_threads = _get_optimal_threads(drz, n_threads)
+    each = _slices_each(drz, slice_bits, n_threads)
 
-    for k in prange(drz, nogil=True, num_threads=actual_threads, schedule='static'):
+    for k in prange(drz, nogil=True, num_threads=n_threads,
+                    schedule='static', chunksize=each):
         z = dst_z[k]
         for j in range(dry):
             y = dst_y[j]
@@ -1210,7 +1254,7 @@ def compute_sdf_cdt(
         packed: F-order packed binary volume
         rx, ry, rz: full-resolution grid dimensions
         stride: subsample factor (1 = no stride)
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
 
     Returns:
         np.ndarray[int8]: SDF array, F-order shape (px, py, pz) where
@@ -1229,8 +1273,7 @@ def compute_sdf_cdt(
     cdef long long total = <long long>px * <long long>py * <long long>pz
     cdef int pad_slice = px * py
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(pz)
+    n_threads = _get_optimal_threads(pz, n_threads)
 
     interior_arr = np.empty(total, dtype=np.int8)
     exterior_arr = np.empty(total, dtype=np.int8)
@@ -1381,7 +1424,7 @@ def fused_scale_convolve(
         rx, ry, rz: full-resolution grid dimensions
         kernel: int8 quantized Butterworth kernel, shape (2r+1, 2r+1, 2r+1)
         stride: subsample factor (1 = full resolution, 2 = half, etc.)
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
         filter_first: False: take every stride-th voxel, and smooth those.
             True: smooth all voxels, and keep every stride-th result. The
             weights then belong to neighbouring voxels, so nothing thin falls
@@ -1429,8 +1472,7 @@ def fused_scale_convolve(
     cdef long long rxy = rx * ry
     cdef int str = stride
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(px)
+    n_threads = _get_optimal_threads(px, n_threads)
 
     # Without a stride the two orders are the same, and this way is faster
     cdef int[:, :, ::1] table
@@ -1536,7 +1578,7 @@ def convolve_sdf_spatial(
         sdf: int8 SDF array, C-contiguous, shape (nx, ny, nz)
         kernel: int8 quantized convolution kernel, shape (2r+1, 2r+1, 2r+1)
             Typically from compute_butterworth_kernel()['int8']
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
 
     Returns:
         np.ndarray[int8]: filtered SDF, same shape as input, C-contiguous
@@ -1559,8 +1601,7 @@ def convolve_sdf_spatial(
     cdef int acc            # the weights of a sharp kernel add up to over 800
     cdef int val
 
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(nx)
+    n_threads = _get_optimal_threads(nx, n_threads)
 
     with nogil:
         for i in prange(nx, num_threads=n_threads, schedule='static'):
@@ -3124,6 +3165,15 @@ cdef class _LossCount:
                                             empty=True)))
 
 
+cdef void _mc_stl_pair(mc_args_t *a) noexcept nogil:
+    """Marching cubes between two slices, and the loss check."""
+    _mc_process_layer(a)
+    if a.loss != NULL:
+        _loss_push(a.loss, a.slice_b)
+        _far_push(a.loss, a.slice_b)
+        _hollow_push(a.loss, a.slice_a, a.slice_b)
+
+
 cdef void* _mc_thread_func(void *arg) noexcept nogil:
     cdef mc_args_t *a = <mc_args_t*>arg
     while True:
@@ -3135,11 +3185,7 @@ cdef void* _mc_thread_func(void *arg) noexcept nogil:
             return NULL
         a.mc_go = 0
         pthread_mutex_unlock(&a.mutex)
-        _mc_process_layer(a)
-        if a.loss != NULL:
-            _loss_push(a.loss, a.slice_b)
-            _far_push(a.loss, a.slice_b)
-            _hollow_push(a.loss, a.slice_a, a.slice_b)
+        _mc_stl_pair(a)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -3532,7 +3578,7 @@ def fused_stl_export(
         filename: output STL file path
         stride: subsample factor (1 = full resolution, 2 = half, etc.)
         isovalue: isosurface level (typically 0.0)
-        n_threads: OpenMP threads (0 = auto-detect)
+        n_threads: OpenMP threads (0 = auto-detect), at most OMP_NUM_THREADS
         ox, oy, oz: world coordinates of the grid origin (grid.xlim[0],
             ylim[0], zlim[0]); added to every written vertex so the STL
             is in world coordinates. Default 0 keeps grid-local output.
@@ -3702,11 +3748,9 @@ def fused_stl_export(
     cdef signed char[:, :, ::1] _sdf_mv
     cdef signed char[:, :, ::1] slab_view
 
-    cdef int total_cores = _detect_p_cores()
-    if n_threads <= 0:
-        n_threads = _get_fused_export_threads(px)
-    if mc_threads <= 0:
-        mc_threads = max(1, min(total_cores // 4, py - 1))
+    cdef bint alone
+    n_threads, mc_threads, alone = _share_export_threads(
+        n_threads, mc_threads, px, py)
 
     # --- SDF input path setup (for CDT precision path) ---
     if sdf_input is not None:
@@ -3903,7 +3947,8 @@ def fused_stl_export(
     pthread_mutex_init(&mc_args.mutex, NULL)
     pthread_cond_init(&mc_args.slice_ready, NULL)
     pthread_cond_init(&mc_args.mc_done, NULL)
-    pthread_create(&mc_thread, NULL, _mc_thread_func, &mc_args)
+    if not alone:
+        pthread_create(&mc_thread, NULL, _mc_thread_func, &mc_args)
 
     # --- Main Z-sweep: MC on slice pairs + STL write ---
     for k in range(pz - 1):
@@ -3915,11 +3960,15 @@ def fused_stl_export(
 
         # Signal MC thread to start processing current pair
         with nogil:
-            pthread_mutex_lock(&mc_args.mutex)
-            mc_args.mc_go = 1
-            mc_args.mc_finished = 0
-            pthread_cond_signal(&mc_args.slice_ready)
-            pthread_mutex_unlock(&mc_args.mutex)
+            if alone:
+                _mc_stl_pair(&mc_args)
+                mc_args.mc_finished = 1
+            else:
+                pthread_mutex_lock(&mc_args.mutex)
+                mc_args.mc_go = 1
+                mc_args.mc_finished = 0
+                pthread_cond_signal(&mc_args.slice_ready)
+                pthread_mutex_unlock(&mc_args.mutex)
 
         # Conv next slice into slice_c while MC runs (overlap)
         if k + 2 < pz:
@@ -4075,7 +4124,8 @@ def fused_stl_export(
         mc_args.terminate = 1
         pthread_cond_signal(&mc_args.slice_ready)
         pthread_mutex_unlock(&mc_args.mutex)
-        pthread_join(mc_thread, NULL)
+        if not alone:
+            pthread_join(mc_thread, NULL)
         pthread_mutex_destroy(&mc_args.mutex)
         pthread_mutex_destroy(&mc_args.write_mutex)
         pthread_cond_destroy(&mc_args.slice_ready)
@@ -4246,6 +4296,15 @@ cdef void _mc_mesh_process_layer(mc_args_t *a, int is_first_layer) noexcept nogi
     _mc_mesh_fused_assign_emit(a)
 
 
+cdef void _mc_mesh_pair(mc_args_t *a) noexcept nogil:
+    """Marching cubes between two slices, and the loss check."""
+    _mc_mesh_process_layer(a, a.k == 0)
+    if a.loss != NULL:
+        _loss_push(a.loss, a.slice_b)
+        _far_push(a.loss, a.slice_b)
+        _hollow_push(a.loss, a.slice_a, a.slice_b)
+
+
 cdef void* _mc_mesh_thread_func(void *arg) noexcept nogil:
     """Pthread entry for mesh MC processing."""
     cdef mc_args_t *a = <mc_args_t*>arg
@@ -4258,11 +4317,7 @@ cdef void* _mc_mesh_thread_func(void *arg) noexcept nogil:
             return NULL
         a.mc_go = 0
         pthread_mutex_unlock(&a.mutex)
-        _mc_mesh_process_layer(a, a.k == 0)
-        if a.loss != NULL:
-            _loss_push(a.loss, a.slice_b)
-            _far_push(a.loss, a.slice_b)
-            _hollow_push(a.loss, a.slice_a, a.slice_b)
+        _mc_mesh_pair(a)
         pthread_mutex_lock(&a.mutex)
         a.mc_finished = 1
         pthread_cond_signal(&a.mc_done)
@@ -4437,13 +4492,9 @@ def fused_mesh_export(
     cdef long long slab_bit_idx
     cdef int dk_off[64]
 
-    cdef int total_cores = _detect_p_cores()
-    if n_threads <= 0:
-        n_threads = _get_fused_export_threads(px)
-    if mc_threads <= 0:
-        # Conv dominates; give MC just enough threads for prange edge precompute.
-        # Empirically: conv=14,mc=2 optimal on 16-core (Gyroid 0.72x of STL).
-        mc_threads = max(1, min(total_cores // 4, py - 1))
+    cdef bint alone
+    n_threads, mc_threads, alone = _share_export_threads(
+        n_threads, mc_threads, px, py)
 
     # --- SDF input path setup (for CDT precision path) ---
     if sdf_input is not None:
@@ -4603,7 +4654,8 @@ def fused_mesh_export(
     pthread_mutex_init(&mc_args.mutex, NULL)
     pthread_cond_init(&mc_args.slice_ready, NULL)
     pthread_cond_init(&mc_args.mc_done, NULL)
-    pthread_create(&mc_thread, NULL, _mc_mesh_thread_func, &mc_args)
+    if not alone:
+        pthread_create(&mc_thread, NULL, _mc_mesh_thread_func, &mc_args)
     
     # ======= Main Z-sweep: pthread MC on slice pairs + streaming conv =======
     for k in range(pz - 1):
@@ -4615,11 +4667,15 @@ def fused_mesh_export(
     
         # Signal MC thread to process current pair
         with nogil:
-            pthread_mutex_lock(&mc_args.mutex)
-            mc_args.mc_go = 1
-            mc_args.mc_finished = 0
-            pthread_cond_signal(&mc_args.slice_ready)
-            pthread_mutex_unlock(&mc_args.mutex)
+            if alone:
+                _mc_mesh_pair(&mc_args)
+                mc_args.mc_finished = 1
+            else:
+                pthread_mutex_lock(&mc_args.mutex)
+                mc_args.mc_go = 1
+                mc_args.mc_finished = 0
+                pthread_cond_signal(&mc_args.slice_ready)
+                pthread_mutex_unlock(&mc_args.mutex)
     
         # --- Advance: compute next conv slice into slice_c ---
         if k + 2 < pz:
@@ -4768,7 +4824,8 @@ def fused_mesh_export(
         mc_args.terminate = 1
         pthread_cond_signal(&mc_args.slice_ready)
         pthread_mutex_unlock(&mc_args.mutex)
-        pthread_join(mc_thread, NULL)
+        if not alone:
+            pthread_join(mc_thread, NULL)
         pthread_mutex_destroy(&mc_args.mutex)
         pthread_cond_destroy(&mc_args.slice_ready)
         pthread_cond_destroy(&mc_args.mc_done)
@@ -4859,8 +4916,7 @@ def lowest_along_axis(sweep_t[:, :, :] f, int axis, long long a, int shift,
     cdef int *at
     cdef char *row
     cdef bint busy
-    if n_threads <= 0:
-        n_threads = _get_optimal_threads(rows)
+    n_threads = _get_optimal_threads(rows, n_threads)
     with nogil, parallel(num_threads=n_threads):
         lines = <long long *>malloc(block * (n + 2) * sizeof(long long))
         out = <long long *>malloc(n * sizeof(long long))

@@ -1,7 +1,7 @@
 """Distance field for a surface a given distance inside or outside a part."""
-import os
-
 import numpy as np
+
+from voxelcad.threads import thread_limit
 
 #: Field steps per sample: int8 then holds the samples on both sides of the
 #: surface, whose edges can be long where a voxel is not a cube.
@@ -9,12 +9,6 @@ STEPS_PER_SAMPLE = 32
 #: Distances between samples can be this far off, in samples; nearer than that
 #: to the moved surface they are measured to the mesh.
 NEAR_SAMPLES = 3
-
-
-def _workers():
-    """Threads for the search: OMP_NUM_THREADS as for the kernel, or all."""
-    first = os.environ.get('OMP_NUM_THREADS', '').split(',')[0].strip()
-    return int(first) if first.isdecimal() and int(first) > 0 else -1
 
 
 def need_scipy():
@@ -101,7 +95,8 @@ def offset_field(inside, spacing, distance, verts, faces):
     if len(at):
         tree = cKDTree(_on_surface(np.asarray(verts, np.float64), faces))
         signed[near] = np.copysign(
-            tree.query((at - room) * spacing, workers=_workers())[0], signed[near])
+            tree.query((at - room) * spacing, workers=thread_limit() or -1)[0],
+            signed[near])
     field = (signed - distance) * (STEPS_PER_SAMPLE / spacing.min())
     field = np.clip(np.rint(field), -127, 127).astype(np.int8)
     field[field == 0] = 1

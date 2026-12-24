@@ -19,7 +19,7 @@ What rendering takes in memory, and why the loops look as they do.
 NumPy would compute coordinates, distances and comparisons each as an array of the whole grid. The kernels do it all for one voxel and set its bit:
 
 ```cython
-for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
+for k in prange(rz, nogil=True, num_threads=n_threads, schedule='static', chunksize=each):
     for j in range(ry):
         for i in range(rx):
             if inside(x, y, z):
@@ -30,8 +30,9 @@ The NumPy path goes slice by slice in z (`VoxelGrid.iter_slices()`), so only two
 
 ## Threads
 
-- Threads share out the slices in z, and each writes [its own bytes](storage-format.md#order). Where `rx * ry` is not a multiple of eight, two slices share a byte and the kernel runs on one thread. That made a gyroid on 502^3 voxels five times slower than one on 512^3.
-- `_get_optimal_threads()` takes the performance cores that `super_utils` reports, or without that package every CPU. `OMP_NUM_THREADS` changes nothing, since each loop names its number of threads.
+- Threads share out the slices in z, and each writes [its own bytes](storage-format.md#order). Where `rx * ry` is not a multiple of eight two slices share a byte, so `_slices_each()` gives each thread 2, 4 or 8 slices at a time: together those end with a byte.
+- `_get_optimal_threads()` takes the performance cores that `super_utils` reports, or without that package every CPU. `voxelcad.threads.thread_limit()` reads `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT` at each call, and no kernel takes more, whatever number it is given. A new loop must name its number of threads, from this function.
+- The fused export smooths one slice while marching cubes works on the one before. `_share_export_threads()` divides the threads between the two. With a limit of one they take turns.
 
 ## Skipping
 

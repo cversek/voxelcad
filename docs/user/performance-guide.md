@@ -88,7 +88,13 @@ print(status['compiled'], status['use_cython'], status['openmp'])
 
 If the first is not `True`, see [Troubleshooting](troubleshooting.md#the-compiled-kernel-is-missing). `voxelcad.ENV.use_cython = False` renders through NumPy for comparison.
 
-**Threads.** The kernel takes as many threads as the system has CPUs, whatever `OMP_NUM_THREADS` says. With the `super_utils` package installed it takes the performance cores only, which is faster on Apple Silicon. A single shape renders on one thread where the voxels in a slice of its grid are not a multiple of eight: a gyroid on 502^3 voxels took 0.26 s, on 512^3 0.05 s. The grid has one voxel more than the shape on each side. A boolean always uses all threads.
+**Threads.** The kernel takes as many threads as the system has CPUs. To leave some to others, set `OMP_NUM_THREADS` to the most that may run at once:
+
+```bash
+OMP_NUM_THREADS=4 python part.py
+```
+
+In Python `os.environ['OMP_NUM_THREADS'] = '4'` does the same, for all that is computed after it. If `OMP_THREAD_LIMIT` is set too, the lower one counts. Voxels and meshes are the same with any number of threads. With the `super_utils` package installed the kernel takes the performance cores only, which is faster on Apple Silicon.
 
 <a id="stl-export-pipeline"></a>
 <a id="export-parameters"></a>

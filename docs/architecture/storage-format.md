@@ -23,7 +23,7 @@ V = np.unpackbits(packed)[:rx*ry*rz].reshape((rx, ry, rz), order='F').view(bool)
 
 **Why x first.** The kernels go through the grid slice by slice in z, in parallel. In this order a slice is one stretch of memory, so each thread writes its own bytes, and one slice can be read without the rest.
 
-**Rows don't start at a byte.** With 34 voxels in x the second row begins in the middle of the fifth byte. Slices too share a byte, unless `rx * ry` is a multiple of eight: a kernel then runs on one thread. A boolean avoids both by adding up to seven columns while it renders (`VoxelGrid.widened()`).
+**Rows don't start at a byte.** With 34 voxels in x the second row begins in the middle of the fifth byte. Slices too share a byte, unless `rx * ry` is a multiple of eight, so the threads of a kernel take [several slices at a time](memory-model.md#threads). A boolean adds up to seven columns while it renders, so that rows are whole bytes too (`VoxelGrid.widened()`).
 
 ## Reading and Writing
 
