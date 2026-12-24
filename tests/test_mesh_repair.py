@@ -202,6 +202,20 @@ def test_far_from_the_origin_nothing_opens(kernel):
     assert small.center == pytest.approx(at + full.center, abs=0.05)
 
 
+def test_a_closed_mesh_far_away_is_not_welded_shut(kernel):
+    """3 m out a float32 is good to 0.25 micrometres, 100 m out to 8."""
+    full = GyroidCube(6, lattice_param=0.3, thresh1=-0.5, thresh2=0.5,
+                      voxel_size=0.2).render_surface_mesh()
+    small = mr.decimate(full, 0.5)
+    for far in (3e3, 1e5):
+        moved = small.translate([far, 0, 0], inplace=False)
+        moved.points = moved.points.astype('float64')
+        assert mr.closure_report(moved)['watertight']
+        assert mr.closure_report(moved)['n_points'] == small.n_points
+        less = mr.decimate(moved, 0.5)
+        assert mr.closure_report(less)['watertight']
+
+
 @pytest.mark.parametrize('reduction', [1, 1.0, 75, -0.1, float('nan')])
 def test_a_share_that_is_none_is_refused(sphere32, reduction):
     with pytest.raises(ValueError, match='from 0 to less than 1'):
