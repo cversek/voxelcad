@@ -135,17 +135,53 @@ def _evaluate(model, grid):
     return model.render_on_grid(grid)
 
 
+def _fills_a_voxel(model, voxels):
+    """Whether a leaf fills any of the voxels; its middle is tried first."""
+    low, high = model._own_box()
+    middle = (low + high)/2
+    reach = np.minimum((high - low)/2, 64*voxels.voxel_size.astype(float))
+    near = voxels.around(middle - reach, middle + reach, room=1)
+    if _evaluate(model, near).any():
+        return True
+    whole = voxels.around(low, high, room=1)
+    try:
+        _check_fits(whole)
+    except MemoryError:
+        return True                     # nobody knows; don't blame it
+    return bool(_evaluate(model, whole).any())
+
+
+def _too_thin(model, voxels):
+    """The leaf without a filled voxel that left the model empty, or None."""
+    if not model._is_tree:
+        return None if _fills_a_voxel(model, voxels) else model
+    left = _too_thin(model.left, voxels)
+    if model.op == 'sub' or (model.op == 'and' and left is not None):
+        return left
+    right = _too_thin(model.right, voxels)
+    return right if model.op == 'and' or left is not None else None
+
+
 def _warn_empty(filename, model):
-    import warnings
     text = f"The part is empty: {filename} holds no triangles"
     if model.voxel_data is not None and not model._unpack_volume().any():
-        size = model.grid.voxel_size
-        text += (f". None of its voxels is filled: either there is nothing, "
-                 f"or it is all too thin to reach the middle of a voxel "
-                 f"(voxel_size={voxel_size_text(size)}). A wall or rod needs "
-                 f"voxels of half its thickness or less; try voxel_size="
-                 f"{voxel_size_text(size, 4)}")
-    warnings.warn(text, stacklevel=3)
+        leaf, whose = model, "its voxels"
+        if model._is_tree:
+            leaf = _too_thin(model, model._tree_grid())
+            shape = leaf.source if isinstance(leaf, TransformedModel) else leaf
+            whose = f"the voxels of the {type(shape).__name__} in it"
+        if leaf is None:
+            text += (". The parts it is made of have filled voxels, but the "
+                     "operations left none of them: a cut took everything "
+                     "away, or parts to intersect don't meet")
+        else:
+            size = model.grid.voxel_size
+            text += (f". None of {whose} is filled: either there is nothing, "
+                     f"or it is all too thin to reach the middle of a voxel "
+                     f"(voxel_size={voxel_size_text(size)}). A wall or rod "
+                     f"needs voxels of half its thickness or less; try "
+                     f"voxel_size={voxel_size_text(size, 4)}")
+    inputs.warn(text)
 
 
 #: A filter that changes nothing, for a field that is smooth already
@@ -1176,9 +1212,19 @@ class VoxelModel:
         LOGGER.info(f"END plot, total time: {time.time()-t0:.1f} s")
 
     def export(self, filename, **kwargs):
+        """Write the surface of the part to a .stl or .3mf file.
+
+        Args:
+            filename: Text or a path; its ending, in small letters or
+                capitals, picks the format.
+            **kwargs: The options of render_surface_mesh(), but mc_stride is 2
+                if not given. For STL also compute_normals, True if not
+                given.
+        """
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")
-        basepath, ext = os.path.splitext(filename)
+        filename = os.fsdecode(filename)
+        ext = os.path.splitext(filename)[1].lower()
         if ext == ".stl":
             isovalue = kwargs.pop('isovalue', 0.0)
             lowpass_cutoff = kwargs.pop('lowpass_cutoff', 0.25)
@@ -1289,7 +1335,8 @@ class VoxelModel:
                 _warn_empty(filename, self)
             LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
-            raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
+            raise ValueError(f"export() writes .stl and .3mf files, by the "
+                             f"end of the name; got {filename!r}")
         LOGGER.info(f"END export, total time: {time.time()-t0:.1f} s")
 
     def test_points(self, X, Y, Z):

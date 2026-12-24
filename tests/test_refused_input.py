@@ -1,6 +1,8 @@
 """What used to give a wrong part without a word."""
+import os
 import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -290,3 +292,75 @@ def test_half_of_the_free_memory_is_left_alone(monkeypatch):
         else:
             with pytest.raises(MemoryError, match='1,000,000 voxels'):
                 voxel_model._check_fits(grid, volumes)
+
+
+# --- File names ---------------------------------------------------------------
+
+@pytest.mark.parametrize('ending', ['.stl', '.STL', '.Stl', '.3mf', '.3MF'])
+@pytest.mark.parametrize('kind', [str, Path, os.fsencode])
+def test_any_path_and_capitals(tmp_path, ending, kind):
+    ball = Sphere(3, voxel_size=0.3)
+    ball.export(str(tmp_path / f'same{ending.lower()}'), method='cdt')
+    ball.export(kind(str(tmp_path / f'part{ending}')), method='cdt')
+    ball.export(kind(str(tmp_path / f'small{ending}')), target_reduction=0.5)
+    assert ((tmp_path / f'part{ending}').read_bytes()
+            == (tmp_path / f'same{ending.lower()}').read_bytes())
+    assert (tmp_path / f'small{ending}').stat().st_size > 1000
+
+
+@pytest.mark.parametrize('name', ['part', 'part.step', 'stl', '.'])
+def test_an_unknown_format_names_the_known_ones(tmp_path, name):
+    with pytest.raises(ValueError, match=r'\.stl and \.3mf') as said:
+        Sphere(3, voxel_size=0.3).export(name)
+    assert repr(name) in str(said.value)
+
+
+# --- An empty part ------------------------------------------------------------
+
+BALL = Sphere(2, voxel_size=0.4)
+ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)      # between the voxels
+FAR = BALL.translate([90, 0, 0])
+
+
+@pytest.mark.parametrize('part,thin', [
+    (lambda: BALL - Cube(9, voxel_size=0.4, center=True), None),
+    (lambda: BALL & FAR, None),
+    (lambda: ~Cube(5, voxel_size=0.4), None),
+    (lambda: (BALL & FAR) | (BALL - BALL), None),
+    (lambda: (ROD | BALL) - BALL.scale(2), None),
+    (lambda: ROD - BALL, 'Cylinder'),
+    (lambda: BALL & ROD, 'Cylinder'),
+    (lambda: ROD | ROD.translate([0, 0, 1]), 'Cylinder'),
+], ids=['cut', 'apart', 'rest', 'nested', 'rod and cut', 'thin - x', 'x & thin',
+        'thin | thin'])
+def test_an_empty_part_says_whether_it_was_thin_or_cut_away(tmp_path, part, thin):
+    with pytest.warns(UserWarning, match='The part is empty') as seen:
+        part().export(tmp_path / 'part.stl', method='cdt')
+    assert len(seen) == 1 and seen[0].filename == __file__
+    text = str(seen[0].message)
+    assert ('None of the voxels' in text) == (thin is not None)
+    assert ('operations left none' in text) == (thin is None)
+    if thin:
+        assert f'the {thin} in it' in text and 'try voxel_size=0.1' in text
+
+
+def test_a_part_that_is_empty_in_the_middle_is_not_called_thin(tmp_path):
+    grid = VoxelGrid((0, 160), (0, 160), (0, 160), voxel_size=1)
+    V = np.zeros((160, 160, 160), bool)
+    V[2, 2, 2] = True
+    corner = VoxelModel(grid=grid, voxel_data=V)
+    with pytest.warns(UserWarning, match='operations left none'):
+        (corner - corner).export(tmp_path / 'part.stl', method='cdt')
+
+
+def test_a_half_space_is_not_rendered_to_explain_an_empty_part(monkeypatch):
+    from voxelcad import voxel_model
+    seen = []
+    real = voxel_model._evaluate
+    monkeypatch.setattr(voxel_model, '_evaluate', lambda model, grid: (
+        seen.append(np.prod(grid.res_vector.astype(float))),
+        real(model, grid))[1])
+    part = BALL & Cube(400, voxel_size=0.4).translate([20, -200, -200])
+    with pytest.warns(UserWarning, match='operations left none'):
+        voxel_model._warn_empty('x.stl', (part.render_volume(), part)[1])
+    assert max(seen) < 200 ** 3
