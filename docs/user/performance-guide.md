@@ -67,7 +67,7 @@ Performance depends on grid compatibility:
 | Scenario | What happens | Relative speed |
 |----------|-------------|----------------|
 | Same grid (same voxel_size + bounds) | Byte-level `bitwise_or/and/xor` | ~1 ms |
-| Compatible grid (same voxel_size) | Render to union grid, then bitwise | ~10-100 ms |
+| Compatible grid (same voxel_size) | Render to a common grid, then bitwise | ~10-100 ms |
 | Different voxel_size | Full resampling + bitwise | ~100 ms - 1 s |
 
 Keep operands at the same `voxel_size` to hit the fast path.
@@ -102,7 +102,7 @@ model.export("output.stl")
 
 **Monitor memory for large grids:**
 
-At 0.005 voxel_size with a large bounding box, a single model can consume 1+ GB. Boolean operations on two such models need memory for both inputs plus the result.
+At 0.005 voxel_size with a large bounding box, a single model can consume 1+ GB. A boolean needs three times that while it is rendered, two operands and the result, however many parts it is made of; a few times more if operands on the right are booleans themselves.
 
 **Use same-grid operands when possible:**
 
@@ -126,16 +126,26 @@ VoxelCAD uses a fully fused Cython pipeline for STL and mesh export. Both paths 
 
 ### Two Export Paths
 
-| | Fast Path (`method='auto'`) | Precision Path (`method='cdt'`) |
+| | Fast Path (`method='auto'`) | Distance Field Path (`method='cdt'`) |
 |---|---|---|
 | **Input** | Packed binary bits | CDT signed distance field (int8) |
 | **Smoothing** | Scaled {-1,+1} + Butterworth convolution | CDT distances + Butterworth convolution |
-| **Isovalue** | 0.0 only | Any value (offset surfaces) |
+| **Isovalue** | 0.0; other values use the other path | Any value (offset surfaces) |
 | **Speed** | Fastest | ~1.5-2x slower at 256+ |
 | **Peak memory** | ~5 MB (streaming, no intermediate volumes) | SDF volume + ~5 MB streaming (see table below) |
-| **Use case** | Standard export, 3D printing | Offset surfaces, toleranced fits |
+| **Use case** | Everything; `mc_stride=1` for fits | Offset surfaces, chosen by itself; export without the compiled kernel |
 
 The fast path streams directly from packed bits — peak memory is ~5 MB regardless of model size. The CDT path materializes the full signed distance field (int8, at stride resolution) before streaming it through the shared conv+MC backend. The `render_cdt_grid()` method additionally casts to float32, doubling the volume memory.
+
+**For a fit use `mc_stride=1`, not `cdt`.** Distance between the faces of a cube of 0.2 mm voxels:
+
+| Cube | `mc_stride=1` | `mc_stride=2` (default) | `mc_stride=2`, `method='cdt'` or `filter_first=False` |
+|------|---------------|-------------------------|------------------------------------|
+| 10.0 mm | 9.999 | 10.017 | 9.998 |
+| 10.1 mm | 10.103 | 10.050 | 9.904 |
+| 10.2 mm | 10.199 | 10.146 | 9.998 |
+
+These are the numbers of a single cube, whose faces lie between two voxels. In a boolean all parts share one set of voxels, and a face can be up to half a voxel off, also at `mc_stride=1`.
 
 ### Export Performance (GyroidCube, stride=2, 16 cores)
 
@@ -163,7 +173,7 @@ model.export("output.stl",
     lowpass_cutoff=0.25,  # Butterworth cutoff (cycles/voxel)
     lowpass_order=4,      # Butterworth filter order
     filter_first=True,    # smooth all voxels, then sample (thin walls)
-    compute_normals=False, # include face normals in STL
+    compute_normals=True, # include face normals in STL (default)
 )
 ```
 

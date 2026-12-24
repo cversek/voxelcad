@@ -114,8 +114,13 @@ VoxelCAD has two export paths:
 model.export("fast.stl")                       # method='auto'
 model.export("fast.stl", method='fast_smooth')  # explicit
 
-# CDT distance field; an offset surface always uses it, and needs scipy
-model.export("precise.stl", method='cdt')
+# CDT distance field; works without the compiled kernel, but is no more precise
+model.export("cdt.stl", method='cdt')
+
+# For a fit: every voxel counts, and flat faces come out where they are
+model.export("precise.stl", mc_stride=1)
+
+# An offset surface, needs scipy
 model.export("smaller.stl", isovalue=0.2)      # every surface 0.2 mm further in
 model.export("clearance.stl", isovalue=-0.2)   # and 0.2 mm further out
 ```

@@ -529,18 +529,33 @@ def open_thin_walls(voxels, voxel_size, min_wall, distance="euclidean"):
 
 # --- the void ---------------------------------------------------------------
 
+def _holds(grid, other, h):
+    """Whether a grid reaches as far as another one, to half a voxel."""
+    (low, high), (low2, high2) = grid.box(), other.box()
+    return np.all(low2 >= low - h / 2) and np.all(high2 <= high + h / 2)
+
+
 def _load_porous(solid, envelope, voxel_size):
-    """Return (solid, interior void, voxel size)."""
+    """Return (solid, interior void, voxel size, own).
+
+    own cuts the voxels of the solid out of the arrays: those of a boolean
+    leave out empty space that its operands reach into.
+    """
     S, h = _load(solid, voxel_size, "solid")
+    own = np.s_[:, :, :]
     if _is_model(solid) and _is_model(envelope):
         ours, theirs = solid.grid, envelope.grid
-        for lim, other, d in zip((ours.xlim, ours.ylim, ours.zlim),
-                                 (theirs.xlim, theirs.ylim, theirs.zlim), h):
-            if other[0] < lim[0] - d / 2 or other[1] > lim[1] + d / 2:
+        if not _holds(ours, theirs, h):
+            whole, start = ours._part_of or (ours, None)
+            if not _holds(whole, theirs, h):
                 raise ValueError(
                     "The envelope is larger than the grid of the solid, so "
                     "part of the void would not be seen. Make the solid on a "
                     "grid that holds the envelope, or pass two arrays.")
+            ours, inner = whole, S
+            own = tuple(slice(a, a + n) for a, n in zip(start, S.shape))
+            S = np.zeros(whole.res_vector.astype(int), dtype=bool)
+            S[own] = inner
         packed = envelope.render_on_grid(ours)
         E = np.unpackbits(packed)[:S.size].reshape(S.shape, order='F')
         E = E.astype(bool)
@@ -556,7 +571,7 @@ def _load_porous(solid, envelope, voxel_size):
         warnings.warn("There is no void in the envelope to look at: the part "
                       "has no pores, or the envelope lies inside it",
                       stacklevel=3)
-    return S, void, h
+    return S, void, h, own
 
 
 def _reached(S, h, size, label):
@@ -636,11 +651,11 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
     Returns:
         dict with trapped_pct and accessible_pct, which add up to 100 (0 and
         100 when there is no void), and with return_map `trapped`, a boolean
-        array. Low trapped_pct means castable.
+        array of the voxels of the solid. Low trapped_pct means castable.
     """
     plaster_dia = _length(plaster_dia, "plaster_dia")
     label = _label()
-    S, void, h = _load_porous(solid, envelope, voxel_size)
+    S, void, h, own = _load_porous(solid, envelope, voxel_size)
     trapped = np.zeros_like(S)
     pct = 0.0
     if void.any():
@@ -649,7 +664,7 @@ def plaster_flow_check(solid, envelope, voxel_size, plaster_dia,
         pct = 100.0 * np.count_nonzero(trapped) / np.count_nonzero(void)
     result = {'trapped_pct': float(pct), 'accessible_pct': 100.0 - float(pct)}
     if return_map:
-        result['trapped'] = trapped
+        result['trapped'] = trapped[own]
     return result
 
 
@@ -669,7 +684,7 @@ def pore_stats(solid, envelope, voxel_size=None):
         void is in pores this size or smaller) and `max` (largest pore); all 0
         when there is no void.
     """
-    _, void, h = _load_porous(solid, envelope, voxel_size)
+    _, void, h, _ = _load_porous(solid, envelope, voxel_size)
     sizes = np.sort(_local_thickness(void, h)[void])
     if len(sizes) == 0:
         return {'median': 0.0, 'p5': 0.0, 'max': 0.0}

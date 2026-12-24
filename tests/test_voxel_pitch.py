@@ -9,7 +9,7 @@ import pytest
 import pyvista as pv
 
 import voxelcad.environment as ENV
-from voxelcad import Cube, Sphere, GyroidCube
+from voxelcad import Cube, Sphere, GyroidCube, VoxelModel
 from voxelcad.voxel_grid import VoxelGrid
 
 BOX = np.array([6.1, 8.3, 11.45])
@@ -136,7 +136,7 @@ def test_resampled_volume_keeps_its_place(tmp_path):
     """A data-only model has no geometry to evaluate: it is resampled."""
     src = Cube(10.1, center=True, voxel_size=0.25)
     src.render_volume()
-    data = ~~src
+    data = VoxelModel(grid=src.grid, voxel_data=src._unpack_volume())
     _, lo, hi = export(data.translate([3, 0, 0]), tmp_path)
     assert np.all(np.abs(lo - [-2.05, -5.05, -5.05]) <= 0.04), lo
     assert np.all(np.abs(hi - [8.05, 5.05, 5.05]) <= 0.04), hi

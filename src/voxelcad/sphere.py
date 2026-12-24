@@ -2,8 +2,8 @@ import numpy as np
 
 import voxelcad.environment as ENV
 
+from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
-from voxelcad.voxel_grid  import VoxelGrid
 from voxelcad._kernels import evaluate_and_pack_sphere
 
 from voxelcad.debug import TIMING_START, TIMING_END
@@ -11,17 +11,11 @@ from voxelcad.debug import TIMING_START, TIMING_END
 class Sphere(VoxelModel):
     def __init__(self, r, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
+        inputs.positive("r", r)
         self.r = r
-        sv = np.array(2*r)*np.ones(3)
-        sx,sy,sz = sv/2
-        # Pad grid by 1 voxel on each side so SDF zero-crossing
-        # never touches the grid boundary (adds 2 voxels per axis)
-        vs = voxel_size if voxel_size is not None else ENV.voxel_size
-        pad = float(np.atleast_1d(vs)[0])
-        self.grid = VoxelGrid(xlim=(-sx-pad,sx+pad),
-                              ylim=(-sy-pad,sy+pad),
-                              zlim=(-sz-pad,sz+pad),
-                              voxel_size=voxel_size)
+        half = np.array(r)*np.ones(3)
+        inputs.second_is_voxel_size(voxel_size, 2*half)
+        self._set_box(-half, half, voxel_size)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for sphere geometry."""

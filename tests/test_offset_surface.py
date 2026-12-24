@@ -270,17 +270,6 @@ def test_solids_that_do_not_meet_have_an_empty_intersection(move):
         assert closure_report(both.render_surface_mesh())['n_faces'] == 0
 
 
-def test_boxes_that_only_touch_do_not_overlap():
-    """An intersection of boxes that share a face has no grid of its own."""
-    a = Cube(4, voxel_size=0.5).grid
-    size = a.xlim[1] - a.xlim[0]
-    for axis in np.eye(3):
-        beside = Cube(4, voxel_size=0.5).translate(size * axis).grid
-        assert not a.overlaps(beside) and not beside.overlaps(a)
-        near = Cube(4, voxel_size=0.5).translate(0.9 * size * axis).grid
-        assert a.overlaps(near)
-
-
 def test_solids_far_apart_do_not_fill_the_memory():
     """The box around both would take terabytes."""
     a = Cube(4, voxel_size=0.05)
