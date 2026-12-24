@@ -16,7 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart. `plaster_flow_check()` tells how much of the void of a porous part a
   ball of the plaster's size cannot reach from outside, and `pore_stats()` its
   pore sizes. They take a model or a boolean array. The two that look for
-  connected regions need scipy (the `viz` extra).
+  connected regions need scipy (`pip install scipy`).
+- `voxelcad.mfg.lint()` checks a mesh or a model against a vendor's rules: size,
+  closed or not, thinnest wall and wire, clearance, number of parts and file
+  size. `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
+  `fit_to_byte_budget()` brings a mesh under a file size.
 - `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
   the mesh misses part of the solid. The default `mc_stride=2` samples every
   second voxel, and a wall of one to three voxels could vanish without a word:

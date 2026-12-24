@@ -1,10 +1,10 @@
 # Manufacturing Checks
 
-Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes.
+Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes. `lint` checks a finished mesh against the rules of a print or cast service.
 
 These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Export Parameters](performance-guide.md#export-parameters).
 
-`open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
+`lint`, `open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
 
 ## Example
 
@@ -86,6 +86,53 @@ Check the last one. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thres
 This is geometry: whether the plaster fits, not how long it takes or whether air stays behind.
 
 `pore_stats(solid, envelope)` gives the pore sizes: `median` is the typical channel, `max` the largest pore, and 5 % of the void is in pores of `p5` or smaller. Balls stay inside the envelope, so pores cut by the outer surface count as smaller there. That makes `p5` the least reliable of the three.
+
+## A Vendor's Rules
+
+`lint(mesh, rules)` checks what gets a file rejected, before the upload:
+
+```python
+from voxelcad.mfg import SHAPEWAYS_STERLING_SILVER, fit_to_byte_budget, lint
+
+print(lint(part.render_surface_mesh(), SHAPEWAYS_STERLING_SILVER))      # the part above
+```
+
+```text
+Shapeways, 925 sterling silver, natural finish
+size             10.0 x 10.0 x 8.0 mm       <= 89 x 89 x 100 mm        OK
+closed           0 faulty edges             none                       OK
+min wall         0.30 mm +- 0.1             >= 0.60 mm                 FAIL
+supported wire   none this thin             >= 0.80 mm                 OK
+unsupported wire none this thin             >= 1.00 mm                 OK
+clearance        0.30 mm or more            >= 0.30 mm                 OK
+parts            1                          <= 2                       OK
+file size        9.5 MB                     <= 50 MB                   OK
+RESULT: FAIL (min wall)
+```
+
+With its thin walls opened, and brought under a file size as the last step, it passes:
+
+```python
+mesh = castable.render_surface_mesh(only_largest_component=True)
+mesh = fit_to_byte_budget(mesh, max_mb=5)
+print(lint(mesh, SHAPEWAYS_STERLING_SILVER))
+```
+
+```text
+...
+min wall         0.60 mm +- 0.1             >= 0.60 mm                 OK
+...
+file size        5.0 MB                     <= 50 MB                   OK
+RESULT: PASS
+```
+
+- **Give it the mesh you will upload.** A model works too; it is checked with the mesh of `render_surface_mesh()`, which is not the one `export()` writes by default.
+- **`LOOK` means that it can't tell:** a thickness less than a voxel under the limit, or a mesh that isn't closed. Pass a smaller `voxel_size` for the first. The default is a sixth of the thinnest wall.
+- **Sharp edges don't count as thin walls** here. Thin material counts once it reaches further than half its own thickness from anything thicker, so a rib shorter than that is taken for an edge. Wedges of 35 degrees and more passed as edges; one of 25 degrees failed, as a blade or a needle does.
+- **Wire or wall, held at one end or two,** is a guess from the shape. Look at a borderline part yourself.
+- **Read the results** with `report.passed` and `report["min wall"].measured`.
+
+`SHAPEWAYS_STERLING_SILVER` holds what the vendor's page said on 2026-12-23; its `source` names the page. Rules change, so check it before you order, and make your own with `VendorRules(...)` or `dataclasses.replace(...)`.
 
 ## Time and Memory
 
