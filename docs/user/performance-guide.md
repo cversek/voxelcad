@@ -184,6 +184,8 @@ No warning does not mean that every detail is there. On a big solid the check do
 
 Offset surfaces (`isovalue` not 0) are not checked at all.
 
+This warning is about walls the mesh lost. Whether a wall is thick enough to be made is another question: see [Manufacturing Checks](manufacturing-checks.md).
+
 ### CDT Distance Field
 
 For advanced workflows, access the distance field directly:
