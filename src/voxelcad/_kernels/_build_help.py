@@ -1,8 +1,12 @@
 """
 What to do when the compiled kernel is missing: how this copy of VoxelCAD was
 installed, which command builds the kernel for it, and what that command lacks.
+Also the stamp that ties a kernel to its source. setup.py runs this file too,
+so it imports the standard library only.
 """
 
+import hashlib
+import importlib
 import importlib.metadata
 import importlib.util
 import json
@@ -17,9 +21,59 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 HOME = "git+https://github.com/cversek/voxelcad"
-SOURCE = "_fused_parallel.pyx"
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
+KERNEL_DIR = PACKAGE_DIR / '_kernels'
+
+
+class KernelError(ImportError):
+    """Kernels that are not usable, each with its name and the reason."""
+
+
+def source_stamp(path):
+    """Hash of a kernel source. Line endings do not count: git changes them."""
+    text = Path(path).read_bytes().replace(b'\r\n', b'\n')
+    return hashlib.sha256(text).hexdigest()
+
+
+def is_stale(kernel):
+    """True if the imported kernel was compiled from another source.
+
+    setup.py compiles SOURCE_STAMP into it. A kernel without one is older than
+    the stamps. An installed copy may lack the .pyx; then any stamp will do.
+    """
+    stamp = getattr(kernel, 'SOURCE_STAMP', None)
+    source = KERNEL_DIR / (kernel.__name__.rpartition('.')[2] + '.pyx')
+    return stamp is None or (source.exists() and stamp != source_stamp(source))
+
+
+def _find_built(name='*'):
+    """File names of the compiled kernels, for this or another Python."""
+    return sorted(p.name for p in KERNEL_DIR.glob(f'{name}.*')
+                  if p.suffix in ('.so', '.pyd'))
+
+
+def check_kernels():
+    """Import each kernel; raise KernelError unless all belong to this source.
+
+    There is one for each .pyx file, as in setup.py. Without any .pyx those
+    that are built are checked. They are used all or none: a build makes all.
+    """
+    names = (sorted(p.stem for p in KERNEL_DIR.glob('*.pyx'))
+             or sorted({f.split('.')[0] for f in _find_built()}))
+    problems = []
+    for name in names:
+        try:
+            kernel = importlib.import_module(f'voxelcad._kernels.{name}')
+        except Exception as exc:
+            problems.append(explain_import_error(exc, name))
+        else:
+            if is_stale(kernel):
+                problems.append(
+                    f"{name}: it was built from another version of the source "
+                    f"({Path(kernel.__file__).name})")
+    if problems:
+        raise KernelError('; '.join(problems))
 
 
 def _join(args):
@@ -75,6 +129,15 @@ def find_install(package_dir=PACKAGE_DIR):
     return {'kind': 'package', 'source': HOME}
 
 
+def _has_module(name):
+    return importlib.util.find_spec(name) is not None
+
+
+def _use_uv():
+    """True where uv has to install: "uv venv" leaves pip out."""
+    return not _has_module('pip') and shutil.which('uv') is not None
+
+
 def build_command(install=None):
     """The shell command that builds the kernel for this copy."""
     install = install or find_install()
@@ -83,6 +146,13 @@ def build_command(install=None):
         return (_join(['cd', install['source']]) + ' && '
                 + _join([sys.executable, 'setup.py', 'build_ext', '--inplace',
                          '--force']))
+    if _use_uv():
+        # Reinstalling makes uv build anew too, whatever is in its cache
+        args = ['uv', 'pip', 'install', '-v', '--python', sys.executable,
+                '--reinstall-package', 'voxelcad', '--no-deps']
+        if install['kind'] == 'editable':
+            args.append('-e')
+        return _join(args + [install['source']])
     # -v because pip hides why a kernel was left out. A bare URL, not
     # "voxelcad @ URL": for that pip would take its cached wheel, which may be
     # the one without the kernel.
@@ -114,27 +184,31 @@ def find_missing(install=None):
         missing.append(f"the Python headers ({headers / 'Python.h'}; "
                        f"Debian and Ubuntu: python3-dev)")
     if install['kind'] == 'checkout':
-        needed = ['setuptools', 'Cython', 'numpy']
-    else:
-        # pip fetches Cython and numpy for the build by itself
-        needed = ['pip']
-    missing += [f"the Python package {name}" for name in needed
-                if importlib.util.find_spec(name) is None]
+        missing += [f"the Python package {name}"
+                    for name in ('setuptools', 'Cython', 'numpy')
+                    if not _has_module(name)]
+    elif not _has_module('pip') and not _use_uv():
+        # Either fetches Cython and numpy for the build by itself
+        missing.append("the Python package pip (python -m ensurepip installs "
+                       "it), or uv")
     if install['kind'] != 'package':
-        source = Path(install['source'], 'src/voxelcad/_kernels', SOURCE)
-        if not source.exists():
-            missing.append(f"the kernel source {source}")
+        sources = Path(install['source'], 'src/voxelcad/_kernels')
+        if not any(sources.glob('*.pyx')):
+            missing.append(f"the kernel sources {sources / '*.pyx'}")
     return missing
 
 
-def explain_import_error(exc, kernel_dir=PACKAGE_DIR / '_kernels'):
+def explain_import_error(exc, name=None):
     """One line on why the kernel did not load."""
+    if isinstance(exc, KernelError):
+        return str(exc)
+    if name is None:
+        name = (getattr(exc, 'name', None) or 'kernel').rpartition('.')[2]
     text = f"{type(exc).__name__}: {exc}"
-    built = sorted(p.name for p in Path(kernel_dir).glob('_fused_parallel.*')
-                   if p.suffix in ('.so', '.pyd'))
+    built = _find_built(name)
     if not built:
-        return f"it was not built ({text})"
+        return f"{name}: it was not built ({text})"
     if isinstance(exc, ModuleNotFoundError):
-        return (f"it was built for another Python than this one "
+        return (f"{name}: it was built for another Python than this one "
                 f"({', '.join(built)}; {text})")
-    return f"it is there ({', '.join(built)}) but does not load ({text})"
+    return f"{name}: it is there ({', '.join(built)}) but does not load ({text})"

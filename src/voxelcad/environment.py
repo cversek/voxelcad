@@ -58,7 +58,8 @@ def kernel_status():
 
     Returns:
         dict with
-        'compiled': True if the kernel is there and loads.
+        'compiled': True if the kernel is there, loads, and was built from
+            the source that is here.
         'use_cython': True if rendering uses it: it is compiled, and
             ENV.use_cython was not set to False to force the NumPy path.
             Export and smoothing use the kernel whenever it is compiled.
