@@ -5,9 +5,9 @@ for compatible-grid operands. Phase 10.1 Tier 2 closes this gap.
 These benchmarks measure both the closed gap and remaining CSG overhead.
 """
 import numpy as np
-from super_utils.benchmarks import BenchmarkBase
+from benchmarks.base import BenchmarkBase
 from voxelcad import Cube, Sphere, GyroidCube
-from voxelcad.voxel_model import VoxelModel, CSGModel
+from voxelcad.voxel_model import CSGModel
 
 RESOLUTIONS = {
     "small": 64,
@@ -59,7 +59,7 @@ class BenchmarkTier2CompatibleGrid(BenchmarkBase):
         self.result = self.a & self.b
 
     def validate(self):
-        return (type(self.result) is VoxelModel and
+        return (isinstance(self.result, CSGModel) and
                 self.result.voxel_data is not None)
 
 

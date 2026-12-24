@@ -2,17 +2,21 @@
 
 Can the part be made? `voxelcad.mfg` measures wall thickness, removes walls that are too thin, tells how much of a porous part the casting plaster can reach, and reports pore sizes. `lint` checks a finished mesh against the rules of a print or cast service.
 
-These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Export Parameters](performance-guide.md#export-parameters).
+These checks are about the process: a caster or printer that needs walls of 0.6 mm. A `ThinWallWarning` during export is another matter: there the *mesh* lost a wall because it samples too few voxels, see [Warnings](exporting.md#warnings).
 
-`lint`, `open_thin_walls` and `plaster_flow_check` need scipy: `pip install scipy`.
+| Question | Function | Looks at |
+|----------|----------|----------|
+| How thick are the walls? | [`measure_wall_thickness`](#wall-thickness) | Voxels |
+| What is left without the thin ones? | [`open_thin_walls`](#removing-thin-walls) | Voxels |
+| Does the plaster get everywhere? | [`plaster_flow_check`, `pore_stats`](#plaster-flow) | Voxels |
+| Will the service take the file? | [`lint`](#a-vendors-rules) | The mesh |
 
 ## Example
 
 ```python
-from voxelcad import Cylinder, GyroidCube
+from voxelcad import Cylinder, GyroidCube, VoxelModel
 from voxelcad.mfg import (measure_wall_thickness, open_thin_walls,
                           plaster_flow_check, pore_stats)
-from voxelcad.voxel_model import VoxelModel
 
 envelope = Cylinder(h=8, r=5, center=True, voxel_size=0.1)
 part = envelope & GyroidCube([10, 10, 8], lattice_param=[0.25, 0.25, 0.4],
@@ -76,7 +80,7 @@ The thickness at a voxel is the diameter of the largest ball that fits inside th
 | `retained_fraction` | Share of the solid that is left |
 | `largest_component_before`, `largest_component_fraction` | Share of the largest connected piece, before and after |
 
-Check the last two together. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thresholds of 0.5 loses the walls that hold it together, and the largest piece drops from 100 % to 22 %. Such a part needs thicker walls, not an opening. A lattice on a solid base can go altogether, and the base that is left is still one piece: the largest piece then says 100 %, and only `retained_fraction` tells.
+Check the last two rows together. In the example, `lattice_param=[0.25, 0.25, 0.5]` with thresholds of 0.5 loses the walls that hold it together, and the largest piece drops from 100 % to 22 %. Such a part needs thicker walls, not an opening. A lattice on a solid base can go altogether, and the base that is left is still one piece: the largest piece then says 100 %, and only `retained_fraction` tells.
 
 ## Plaster Flow
 
@@ -102,10 +106,26 @@ This is geometry: whether the plaster fits, not how long it takes or whether air
 `lint(mesh, rules)` checks what gets a file rejected, before the upload:
 
 ```python
-from voxelcad.mfg import SHAPEWAYS_STERLING_SILVER, fit_to_byte_budget, lint
+from voxelcad import Cylinder, GyroidCube, VoxelModel
+from voxelcad.mfg import (SHAPEWAYS_STERLING_SILVER, fit_to_byte_budget, lint,
+                          open_thin_walls)
 
-print(lint(part.render_surface_mesh(), SHAPEWAYS_STERLING_SILVER))      # the part above
+def lattice(t):
+    return Cylinder(h=8, r=5, center=True, voxel_size=0.1) & GyroidCube(
+        [10, 10, 8], lattice_param=[0.25, 0.25, 0.4], thresh1=-t, thresh2=t,
+        center=True, voxel_size=0.1)
+
+print(lint(lattice(0.45).render_surface_mesh(), SHAPEWAYS_STERLING_SILVER))
+
+thick = lattice(1.0)
+opened, _ = open_thin_walls(thick, None, min_wall=1.0)
+mesh = VoxelModel(grid=thick.grid, voxel_data=opened).render_surface_mesh(
+    only_largest_component=True)
+mesh = fit_to_byte_budget(mesh, max_mb=5)           # last, on the finished mesh
+print(lint(mesh, SHAPEWAYS_STERLING_SILVER))
 ```
+
+The first is the part of the example above:
 
 ```text
 Shapeways, 925 sterling silver, natural finish
@@ -121,36 +141,18 @@ file size        9.5 MB                     <= 50 MB                   OK
 RESULT: FAIL (min wall, wire)
 ```
 
-Taking out the thin walls, as above, doesn't save this part. The mesh of `castable` still has walls of 0.48 mm, since the opening is only as exact as its voxels, and pinholes of 0.03 mm. It needs thicker walls to begin with:
-
-```python
-thick = envelope & GyroidCube([10, 10, 8], lattice_param=[0.25, 0.25, 0.4],
-                              thresh1=-1.0, thresh2=1.0,
-                              center=True, voxel_size=0.1)
-opened, _ = open_thin_walls(thick, None, min_wall=1.0)
-mesh = VoxelModel(grid=thick.grid, voxel_data=opened).render_surface_mesh(
-    only_largest_component=True)
-mesh = fit_to_byte_budget(mesh, max_mb=5)           # last, on the finished mesh
-print(lint(mesh, SHAPEWAYS_STERLING_SILVER))
-```
+Taking out its thin walls doesn't save it. The mesh of `castable` still has walls of 0.48 mm, since the opening is only as exact as its voxels, and pinholes of 0.03 mm. The second has thicker walls to begin with:
 
 ```text
-Shapeways, 925 sterling silver, natural finish
-size             10.0 x 10.0 x 8.0 mm       <= 89 x 89 x 100 mm        OK
-least size       10.0 x 10.0 x 8.0 mm       >= 2.4 x 2.4 x 0.6 mm      OK
-closed           0 faulty edges             none                       OK
-shells           sound                      facing out, apart          OK
-min wall         1.07 mm +- 0.005           >= 0.60 mm                 OK
+min wall         1.07 mm +- 0.004           >= 0.60 mm                 OK
 wire             0.96 mm, both ends held?   >= 0.80 mm, free 1.00      LOOK
-clearance        none this thin             >= 0.30 mm                 OK
-parts            1                          <= 2                       OK
 file size        5.0 MB                     <= 50 MB                   OK
 RESULT: LOOK CLOSER (wire)
 ```
 
 That leaves one question for you. A wire held at both ends may be 0.8 mm, one that sticks out needs 1.0 mm. The thinnest ones here are struts at the outer surface that run into thicker material at both ends, so the part is fine.
 
-- **Give it the mesh you will upload.** A model works too; it is checked with the mesh of `render_surface_mesh()`, which is not the one `export()` writes by default. Lengths are in mm.
+- **Give it the mesh you will upload.** A model works too; it is checked with the mesh of `render_surface_mesh()`, which is [not the one](exporting.md#options) `export()` writes by default. Lengths are in mm.
 - **How it measures.** From each triangle a ray goes through the material to the other side, and one through the gap in front. If the two sides face each other within 30 degrees, the ray's length is the thickness, or the gap. It is as exact as the mesh, whatever the voxels were. A mesh from voxels is thinner than its design in places: in tests on voxels of 0.07 and 0.1 mm it read up to 2 voxels low and up to 1.5 high.
 - **Limits.** A neck or a gap thinner than 0.001 mm, as between two bodies that only touch along an edge, can be passed over: the folds that decimation leaves are that thin too. Rough surfaces take long: 26000 triangles took 1 s smooth and 50 s with bumps of 0.6 of a triangle.
 - **Sharp edges don't count as thin walls.** A wedge of more than 30 degrees is an edge; a slimmer one fails, as a blade or a needle does.

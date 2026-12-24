@@ -7,217 +7,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Coming from 0.1.0, read the first two sections. They say what makes your parts come out differently, and what your code may trip over.
+
+### Your parts change
+
+Where meshes lie:
+
+- Exported meshes are in the coordinates of the part. A part moved to (10, 20, 30) was written near (0, 0, 0). If your code moved meshes back, take that out; `voxelcad.EXPORT_FRAME == "world"` tells the new versions from the old.
+- Meshes were also displaced along +x, +y and +z by `mc_stride - 0.5` voxels (-0.5 voxel at `mc_stride=1`), and a face next to the grid border was up to half a strided cell too far out. A face now lies within 0.2 voxel of its place at `mc_stride=1` and 0.4 at the default 2.
+
+What the default export keeps:
+
+- **Thin walls survive the default export, and every default mesh changes a little.** With `mc_stride` above 1, `export()` and `render_surface_mesh()` smooth all voxels and then keep every `mc_stride`-th; they used to smooth only those kept. At the default stride a flat wall of 3 voxels keeps 91 % of its volume at worst, against 26 %, and the export takes no longer. Typical parts come out slightly smaller: the median wall of 6 voxels keeps 98 %, not 100 %. `filter_first=False` brings the old order back. `method='cdt'` still samples first.
+- Without the old displacement, some thin parts vanish or shrink that it used to thicken: a plate of one voxel at the default stride, or with `filter_first=False` one of two or three. They need `mc_stride=1` or smaller voxels.
+- The surface is closed where solid corners touch, so gaps of about one voxel can close as well. A fine gyroid at coarse voxels can come out with sealed hollows. Use voxels that put several across the narrowest channel.
+- `target_reduction` works in `export()`. It was ignored for the default export, which wrote the full mesh. A call that passes it now takes about ten times as long, since the mesh is made and reduced in memory.
+- `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out as 80.
+- `only_largest_component=True` keeps the cavities of the largest piece. It dropped them, and a hollow part came out solid. The largest is the one with the most volume now, not the most triangles.
+- `isovalue` moves the surface by that many mm. An offset of 1 mm moved it by 0.01.
+
+What the voxels are:
+
+- A boolean on the right side of another is no longer dropped: `(a | b) | (c & d)` gave `c`, without the cut by `d` ([#3](https://github.com/cversek/voxelcad/issues/3)).
+- Parts that don't meet intersect to nothing.
+- A transform of a boolean goes to the parts it is made of, and gives a boolean: `(a - b).scale(10)` is `a.scale(10) - b.scale(10)`. It looked up the voxels of the result, and a hole of 30 mm radius came out between 28.9 and 31.3; now between 29.8 and 30.2. Only parts that are voxels themselves, from `from_mesh()` or an array, are still looked up, and a warning tells when they are scaled up by more than 1.5.
+- `~part` is empty for a `Cube`. It counted the voxel of room around the part as part of its box, and `~Cube(5)` was a crust of 32.5 mm^3. An array has no other box than its grid, and `~` of one is unchanged.
+- A part whose size is not a whole number of voxels keeps its size. It came out up to one voxel too large on the far side of each axis. Its voxels are slightly smaller than the requested `voxel_size`, and meshes are drawn with that real size.
+- A part of a whole number of voxels no longer gets one more on each axis. It did at 0.35, 0.7 and 0.9 mm nearly always, since the voxel size is kept in single precision: a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
+- `phi` moves the pattern of `WigglyGyroidCube` and `HyperWigglyGyroidCube`, as it does for `GyroidCube`. It had no effect there. With the default of 0 the parts stay the same.
+
+### Your code may break
+
+- `export()` refuses an option that it does not have.
+- What gave a wrong part without a word is refused, with the reason: an array that does not fit its grid, or that is not boolean, for `VoxelModel`; an `isovalue` of nan; a `target_reduction` that is not a share (75 wrote an empty file); an `mc_stride` below 1.
+- `Cube(10, True)` and `Cube(40, 30, 20)` are refused, with a hint: the second number is `voxel_size`. So are a `center` that is not True or False, and a `voxel_size` larger than the whole part; more than half of it draws a warning.
+- Sizes, factors and axes that make no sense raise a `ValueError` or `TypeError` that says what is expected. It was an `AssertionError` without a word, an error in the export later, or an empty part for a size of 0.
+- A gyroid with nothing between its thresholds, `thresh1 >= thresh2`, is refused. The part was empty, and the docs had the two the wrong way round.
+- A part whose voxels would take more than half of the free memory is refused with a `MemoryError` before anything is allocated. It gives the count, the bytes and a `voxel_size` that would fit.
+- The grid of a boolean is as large as its result can be, not as all operands together: the box of `a` for `a - b`, what both share for `a & b`. The voxels and the default mesh stay the same, but `part.grid` and the shape of the array can be smaller. `part.grid` is known before the part is rendered.
+- `a | b` and the others always give a `CSGModel`, also for parts that are rendered already, and so does `~a`. It was a plain `VoxelModel` there.
+- `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`. It is smaller than the requested size when the extent is not a whole number of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and resolution are unchanged.
+- A kernel that you compiled before counts as outdated: build once more. `python setup.py build_ext` fails when Cython or numpy is missing. It printed a warning and reported success.
+- SciPy, PyVista and psutil are installed along with VoxelCAD. Without PyVista and psutil it could not be imported, and without SciPy not export.
+
 ### Added
 
-- `voxelcad.mfg`, checks whether a part can be made.
-  `measure_wall_thickness()` gives the local thickness at every voxel, the
-  largest ball that fits in the wall there. `open_thin_walls()` removes what is
-  thinner than a given wall and reports how much, and whether the part fell
-  apart. `plaster_flow_check()` tells how much of the void of a porous part a
-  ball of the plaster's size cannot reach from outside, and how much of that is
-  pockets it would fit into, and `pore_stats()` gives its pore sizes. They take a
-  model or a boolean array. The two that look for connected regions need scipy
-  (`pip install scipy`).
-- `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a
-  finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or
-  several. It moves points and adds no triangle, so a closed mesh stays closed.
-  In inner corners, gaps and thin walls the relief is made lower, so that the
-  sides don't pass through each other.
-- `export(..., exact=True)` and `render_surface_mesh(exact=True)` move the mesh
-  onto the shapes the part is made of: flat faces come out flat, edges sharp
-  and rims round. It works for all primitives, transforms and booleans, and the
-  mesh is as closed as without. Arrays and imported meshes in a part keep their
-  mesh. Off by default.
-- `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
-  being closed, and `watertight_to_budget()` gives a closed mesh of a part under
-  a number of triangles or a file size.
-- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a
-  mesh: a closed one stays closed and keeps its pieces, cavities and holes.
-  VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still
-  used without the compiled kernel. A warning tells when `target_reduction` was
-  too much for a part.
-- `voxelcad.mfg.lint()` checks a mesh or a model against a vendor's rules: size,
-  closed or not, shells that cross or face the wrong way, thinnest wall and
-  wire, clearance, number of parts and file size. Thickness is measured with
-  rays through the mesh, not on voxels. What can't be decided says `LOOK`.
-  `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and
-  `fit_to_byte_budget()` brings a mesh under a file size.
-- `export()` and `render_surface_mesh()` emit a `voxelcad.ThinWallWarning` when
-  the mesh misses part of the solid. The default `mc_stride=2` keeps every
-  second sample, and thin walls could vanish without a word: a gyroid of
-  332 mm^3 was written as 0.9 mm^3. The warning gives the numbers,
-  the place where most voxels are missing, and what to do. It comes again when
-  a cached mesh is used again. It also finds single posts, fins and fields of
-  posts that vanished from a big solid. Offset
-  surfaces (`isovalue` not 0) are not checked, and low ribs and letters on a
-  surface can still vanish unseen; the performance guide lists the limits.
-- `export()` and `render_surface_mesh()` emit a `voxelcad.ClosedGapWarning`
-  when the mesh closes gaps of the solid: slots and holes that fill up, and
-  channels that are sealed into hollows although they are open in the voxels.
-  Nine holes of 0.8 mm through a block of 0.25 mm voxels used to be sealed, all
-  of them, without a word. Cavities made on purpose stay silent.
-  The warning gives the numbers, a place, and what to do. The performance guide lists the narrowest gaps that stay open, and what the
-  check does not see.
-- `only_largest_component=True` emits a `ThinWallWarning` when it leaves out
-  more than 3 % of the solid that is connected to the largest piece in the
-  voxels. Where the mesh had lost a thin bridge, half a part could go missing.
-- An export of a part without a single filled voxel, such as a rod thinner than
-  a voxel, says why it is empty and which `voxel_size` to try.
+Warnings and refusals:
 
-- `export("part.3mf")` writes a 3MF file, with the options of STL. It carries
-  its unit, millimetres, and its triangles share their points.
-  `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns
-  when that is not closed.
-- `VoxelModel.from_mesh()` turns a closed surface into a part to edit: an STL,
-  PLY, OBJ or 3MF file, or a PyVista mesh. `VoxelModel` can be imported from
-  `voxelcad`. `voxelcad.mesh_3mf.read_3mf()` reads a 3MF file as a mesh in
-  millimetres, with its transforms and components applied.
-- `ENV.kernel_status()` tells whether the compiled kernel is there and in use,
-  why not, what a build lacks, and the command that builds it for the way this
-  copy was installed.
+- `voxelcad.ThinWallWarning`, from `export()` and `render_surface_mesh()`, when the mesh misses part of the solid. Thin walls could vanish without a word: a gyroid of 332 mm^3 was written as 0.9 mm^3. It also finds single posts, fins and fields of posts that vanished from a big solid. The warning gives the numbers, the place where most voxels are missing, and what to do, and comes again when a cached mesh is used again. For an offset surface the part before the offset is checked. Low ribs and letters can still vanish unseen: the [export page](docs/user/exporting.md#what-the-checks-dont-see) lists the limits.
+- `voxelcad.ClosedGapWarning`, from the same two, when the mesh closes gaps of the solid: slots and holes that fill up, and channels that are sealed into hollows although they are open in the voxels. Nine holes of 0.8 mm through a block of 0.25 mm voxels were sealed, all of them, without a word. Cavities made on purpose stay silent. The [export page](docs/user/exporting.md#thin-walls-and-narrow-gaps) lists the narrowest gaps that stay open, and what the check does not see.
+- `only_largest_component=True` emits a `ThinWallWarning` when it leaves out more than 3 % of the solid that is connected to the largest piece in the voxels. Where the mesh had lost a thin bridge, half a part could go missing.
+- An export of an empty part says why it is empty: a rod thinner than a voxel, with a `voxel_size` to try, or a cut that took everything away.
+- A boolean of parts whose voxel sizes are more than a factor of 2 apart emits a warning with both, and tells which one is used. One part without a `voxel_size` takes the default of 0.01, and a cube of 20 mm became 2040 x 2040 x 3002 voxels.
 
-- A boolean of parts whose voxel sizes are more than a factor of 2 apart emits a
-  warning with both, and tells which one is used. One part without a
-  `voxel_size` takes the default of 0.01, and a cube of 20 mm became 2040 x 2040
-  x 3002 voxels.
-- A part whose voxels would take more than half of the free memory is refused
-  before anything is allocated. The `MemoryError` gives the count, the bytes and
-  a `voxel_size` that would fit.
-- Docs: how long the cells of a gyroid are and how thick its walls, a recipe for
-  text, and `Cube([x, y, z])`.
+Files:
 
-### Changed
+- `export("part.3mf")` writes a 3MF file, with the options of STL. It carries its unit, millimetres, and its triangles share their points. `voxelcad.mesh_3mf.save_3mf()` does the same for a finished mesh, and warns when that is not closed.
+- `VoxelModel.from_mesh()` turns a closed surface into a part to edit: an STL, PLY, OBJ or 3MF file, or a PyVista mesh. `VoxelModel` can be imported from `voxelcad`. `voxelcad.mesh_3mf.read_3mf()` reads a 3MF file as a mesh in millimetres, with its transforms and components applied.
+- `export()` takes a `Path`, and `.STL` or `.3MF` in capitals. The error for other names lists the formats.
 
-- **Thin walls survive the default export, and every default mesh changes a
-  little.** With `mc_stride` above 1, `export()` and `render_surface_mesh()` now
-  smooth all voxels and then keep every `mc_stride`-th; they used to smooth only
-  those kept. At the default stride a flat wall of 3 voxels keeps 91 % of its
-  volume at worst, against 26 %, and the export takes no longer. Typical parts
-  come out slightly smaller: the median wall of 6 voxels keeps 98 %, not 100 %.
-  `filter_first=False` brings the old order back. `method='cdt'` is unchanged.
-- A transform of a boolean goes to the parts it is made of, and gives a boolean:
-  `(a - b).scale(10)` is `a.scale(10) - b.scale(10)`. It looked up the voxels of
-  the result, and a hole of 30 mm radius came out between 28.9 and 31.3; now
-  between 29.8 and 30.2. Only parts that are voxels themselves, from
-  `from_mesh()` or an array, are still looked up, and a warning tells when they
-  are scaled up by more than 1.5.
-- The grid of a boolean is as large as its result can be, not as all operands
-  together: the box of `a` for `a - b`, what both share for `a & b`. Cutting a
-  part with a block of 500 mm took 2 GB for each operand, and now less than
-  1 MB. The voxels and the default mesh stay the same, but `part.grid` and the
-  shape of the array can be smaller. `part.grid` is known before the part is
-  rendered.
-- A boolean keeps three volumes in memory while it is rendered, where it kept
-  one for each part, and evaluates each part only where it is: a plate with 300
-  holes takes 0.5 s in place of 7 s. Patterns made by doubling
-  (`p = p | p.translate(d)`) and then rendered take longer, 0.5 s for 1024
-  cylinders in place of 0.2 s.
-- `a | b` and the others always give a `CSGModel`, also for parts that are
-  rendered already, and so does `~a`. It was a plain `VoxelModel` there.
-- `Cube(10, True)` and `Cube(40, 30, 20)` are refused, with a hint: the second
-  number is `voxel_size`. So are a `center` that is not True or False, and a
-  `voxel_size` larger than the whole part; more than half of it draws a warning.
-- Sizes, factors and axes that make no sense raise a `ValueError` or `TypeError`
-  that says what is expected. It was an `AssertionError` without a word, an
-  error in the export later, or an empty part for a size of 0.
-- A gyroid with nothing between its thresholds, `thresh1 >= thresh2`, is
-  refused. The part was empty, and the docs had the two the wrong way round.
-- SciPy, PyVista and psutil are now installed along with VoxelCAD. Without
-  PyVista and psutil it could not be imported, and without SciPy not export.
-- `python setup.py build_ext` fails when Cython or numpy is missing. It printed
-  a warning and reported success.
-- What gave a wrong part without a word is refused now, with the reason: an
-  array that does not fit its grid, or that is not boolean, for `VoxelModel`;
-  an `isovalue` of nan, a `target_reduction` that is not a share (75 wrote an
-  empty file), an `mc_stride` below 1, and options that `export()` does not
-  have.
-- `VoxelGrid.voxel_size_vector` is the real voxel size, `extent / res_vector`.
-  It is smaller than the requested size when the extent is not a whole number
-  of voxels. The requested size is the new `VoxelGrid.voxel_size`. Limits and
-  resolution are unchanged.
+Finished meshes:
+
+- `export(..., exact=True)` and `render_surface_mesh(exact=True)` move the mesh onto the shapes the part is made of: flat faces come out flat, edges sharp and rims round. It works for all primitives, transforms and booleans, and the mesh is as closed as without. Arrays and imported meshes in a part keep their mesh. Off by default.
+- `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from being closed, and `watertight_to_budget()` gives a closed mesh of a part under a number of triangles or a file size.
+- `voxelcad.mesh_repair.decimate()`, which `target_reduction` uses, cannot open a mesh: a closed one stays closed and keeps its pieces, cavities and holes. VTK's decimation, used before, opened 91 of 200 gyroid parts, and is still used without the compiled kernel. A warning tells when `target_reduction` was too much for a part.
+- `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or several. It moves points and adds no triangle, so a closed mesh stays closed. In inner corners, gaps and thin walls the relief is made lower, so that the sides don't pass through each other, and a warning tells when that took more than 5 % of it.
+
+`voxelcad.mfg`, checks whether a part can be made:
+
+- `measure_wall_thickness()` gives the local thickness at every voxel, the largest ball that fits in the wall there. `open_thin_walls()` removes what is thinner than a given wall and reports how much, and whether the part fell apart. `plaster_flow_check()` tells how much of the void of a porous part a ball of the plaster's size cannot reach from outside, and how much of that is pockets it would fit into (`blocked_pct`) or places too narrow for it (`narrow_pct`). `pore_stats()` gives its pore sizes. They take a model or a boolean array.
+- `lint()` checks a mesh or a model against a vendor's rules: size, closed or not, shells that cross or face the wrong way, thinnest wall and wire, clearance, number of parts and file size. Thickness is measured with rays through the mesh, not on voxels. What can't be decided says `LOOK`. `SHAPEWAYS_STERLING_SILVER` is a preset, `VendorRules` makes others, and `fit_to_byte_budget()` brings a mesh under a file size.
+
+Other:
+
+- `ENV.kernel_status()` tells whether the compiled kernel is there and in use, why not, what a build lacks, and the command that builds it for the way this copy was installed.
+- Docs: pages of their own for [exporting](docs/user/exporting.md), [finishing a mesh](docs/user/finishing.md) and [importing](docs/user/importing.md); how long the cells of a gyroid are and how thick its walls; a recipe for text; `Cube([x, y, z])`.
+
+### Faster and smaller
+
+- Cutting a part with a block of 500 mm took 2 GB for each operand, and now less than 1 MB.
+- Rendering without the compiled kernel takes half the memory, 1.2 bytes for each voxel, not 2.2, as the check for free memory had assumed. A ball on 302^3 voxels takes 0.07 s, not 0.24.
+- `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT` limit the threads of the kernel and of the search for an offset surface. The kernel took one for each CPU, whatever they said, and the export some more.
+- A single shape renders on all threads. It took one where a slice of its grid was not a multiple of eight voxels, which is most of the time: a gyroid on 502^3 voxels takes 0.03 s on 32 CPUs, not 0.2.
+- A boolean keeps three volumes in memory while it is rendered, where it kept one for each part, and evaluates each part only where it is: a plate with 300 holes takes 0.5 s in place of 7 s. Patterns made by doubling (`p = p | p.translate(d)`) and then rendered take longer, 0.5 s for 1024 cylinders in place of 0.2 s.
 
 ### Fixed
 
-- `~part` counted the voxel of room around the part as part of its box: `~Cube(5)`
-  was a crust of 32.5 mm^3 and is empty now. An array has no other box than its
-  grid, and `~` of one is unchanged.
-- `export()` takes a `Path`, and `.STL` or `.3MF` in capitals. The error for other
-  names lists the formats.
-- The warning about an empty part blamed thin walls also where a cut had taken
-  everything away. It tells the two apart now.
-- Docs: the finer voxel size of two is used, not the coarser; scaled parts keep
-  their voxel size; for a fit use `mc_stride=1`, since `method='cdt'` is no more
-  precise; `compute_normals` is True by default.
-- `union_all()` printed a line for each part.
-- `pip install` compiles the kernel. It was left out, and the default smoothing
-  export failed until `build_ext --inplace` was run by hand. Without a working
-  compiler the install still succeeds, without the kernel; without OpenMP the
-  kernel is single-threaded. The source distribution contains the `.pyx` file.
-- A missing or broken kernel is reported with the reason and the build command.
-  The import error was dropped, and the command named did not work for a copy
-  installed by pip.
-- A kernel compiled from another version of the source is no longer used. After
-  a `git pull`, or a reinstall that could not compile, the old one stayed in
-  place, `kernel_status()` called it fine, and an export could end in a
-  TypeError. The build now puts a hash of the source into each kernel, and the
-  import compares it. The import warning, `kernel_status()` and the export
-  error name the kernel and the command that rebuilds it. Kernels built before
-  this change count as outdated: build once more.
+Meshes:
+
+- Meshes from the fused kernels (the default export) had open edges where a solid meets itself along the diagonal of a cell, as thin or ragged gyroid walls do: up to 18,864 on one test part. They are closed now, and walls that touch that way stay connected.
+- A mesh could miss a few triangles where a small detail lies between the samples that the kernel looks at to find out whether a surface is near: 2 of 240 parts with regular rows of small holes, at the default `mc_stride`.
+- A deep solid smoothed with a high `lowpass_order` got stray surfaces inside.
+- `render_surface_mesh()` returned the mesh of the first call whatever the options of the next one, and `export()` did the same where it goes through that mesh (`only_largest_component=True`, or no fused kernels). A second call with another `mc_stride`, `lowpass_cutoff`, `lowpass_order`, `isovalue`, `method` or `only_largest_component` now makes a new mesh.
+- An STL file written by way of a mesh holds its triangles as they are. PyVista turned whole patches over next to an edge with four triangles, and a part of 138 mm^3 was read back as 93.
+- `method='cdt'` read its distance field two strided voxels off, and could emit stray surface at the grid border.
+- Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open where it reaches the end of its grid.
+- `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along each axis.
+
+Installation:
+
+- `pip install` compiles the kernel. It was left out, and the default smoothing export failed until `build_ext --inplace` was run by hand. Without a working compiler the install still succeeds, without the kernel; without OpenMP the kernel is single-threaded. The source distribution contains the `.pyx` file.
+- A missing or broken kernel is reported with the reason and the build command. The import error was dropped, and the command named did not work for a copy installed by pip.
+- A kernel compiled from another version of the source is no longer used. After a `git pull`, or a reinstall that could not compile, the old one stayed in place, `kernel_status()` called it fine, and an export could end in a TypeError. The build now puts a hash of the source into each kernel, and the import compares it. The import warning, `kernel_status()` and the export error name the kernel and the command that rebuilds it.
+- `make`, `make install` and `make build` use the branch that is checked out. They switched to another one and pulled it. `make benchmark` runs the benchmarks, without the package `super_utils`, which is not public; it found none.
 - In an environment without pip (`uv venv`) the advised build command uses uv.
-- Docs: the mold example used `block & ~part`, which keeps only the box around
-  the part; the README examples raised a TypeError and a thin-wall warning; and
-  snippets lacked imports or used an undefined `model`.
-- `export()` honours `target_reduction`. It was ignored for the default export,
-  which wrote the full mesh. A call that passes it now takes about ten times as
-  long, since the mesh is made and reduced in memory.
-- `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out
-  as 80.
-- Without the compiled kernel, `method='cdt'` at `mc_stride=1` left a part open
-  where it reaches the end of its grid.
-- `only_largest_component=True` keeps the cavities of the largest piece. It
-  dropped them, and a hollow part came out solid. The largest is the one with
-  the most volume now, not the most triangles.
-- An STL file written by way of a mesh holds its triangles as they are. PyVista
-  turned whole patches over next to an edge with four triangles, and a part of
-  138 mm^3 was read back as 93.
-- `render_surface_mesh()` returned the mesh of the first call whatever the
-  options of the next one, and `export()` did the same where it goes through
-  that mesh (`only_largest_component=True`, or no fused kernels). A second call
-  with another `mc_stride`, `lowpass_cutoff`, `lowpass_order`, `isovalue`,
-  `method` or `only_largest_component` now makes a new mesh.
-- Exported meshes were displaced along +x, +y and +z by `mc_stride - 0.5`
-  voxels (-0.5 voxel at `mc_stride=1`), and a face next to the grid border was
-  up to half a strided cell too far out. Faces now lie within
-  `(mc_stride - 1) / 2` voxels of the solid, plus about 0.1 strided voxel of
-  smoothing.
-- Meshes from the fused kernels (the default export) had open edges where a
-  solid meets itself along the diagonal of a cell, as thin or ragged gyroid
-  walls do: up to 18,864 on one test part. They are closed now, and walls that
-  touch that way stay connected.
-- `method='cdt'` read its distance field two strided voxels off, and could emit
-  stray surface at the grid border.
-- A part whose size is not a whole number of voxels came out up to one voxel
-  too large on the far side of each axis. Its voxels are slightly smaller than
-  the requested `voxel_size`, and meshes are now drawn with that real size.
-- A mesh could miss a few triangles where a small detail lies between the
-  samples that the kernel looks at to find out whether a surface is near: 2 of
-  240 parts with regular rows of small holes, at the default `mc_stride`.
-- A part of a whole number of voxels could get one more on each axis, since the
-  voxel size is kept in single precision: at 0.35, 0.7 and 0.9 mm nearly always,
-  and a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
-- `render_cdt_grid()` placed its samples 1.5 voxels (at stride 1) too far along
-  each axis.
 
-### Worth knowing
+Other:
 
-These follow from the fixes above:
-
-- Some thin parts vanish or shrink at a coarse `mc_stride`, where the old
-  displacement used to thicken them: a plate of two voxels at the default
-  stride 2 keeps 37 % of its volume. It needs `mc_stride=1` or smaller voxels.
-- Closing the surface joins solid corners that touch, so gaps of about one voxel
-  can close as well. A fine gyroid at coarse voxels can come out with sealed
-  hollows. Use voxels that put several across the narrowest channel.
+- `union_all()` printed a line for each part.
+- The examples run again. Five called `render_surface_mesh_edt()`, which no longer exists, and a notebook needed `trame`.
+- Docs: the finer voxel size of two is used, not the coarser; scaled parts keep their voxel size; for a fit use `mc_stride=1`, since `method='cdt'` is no more precise; `compute_normals` is True by default; the values of `render_cdt_grid()` are steps along axes and diagonals, not true distances. The mold example used `block & ~part`, which keeps only the box around the part; the README examples raised a TypeError and a thin-wall warning; snippets lacked imports or used an undefined `model`.
 
 ## [0.1.0] - 2026-04-02
 

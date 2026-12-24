@@ -6,7 +6,7 @@ convolution, and marching cubes mesh extraction via the fused kernel path.
 import os
 import tempfile
 
-from super_utils.benchmarks import BenchmarkBase
+from benchmarks.base import BenchmarkBase
 from voxelcad import Sphere, GyroidCube
 
 RESOLUTIONS = {

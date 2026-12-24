@@ -10,6 +10,19 @@ from voxelcad._kernels import evaluate_and_pack_cylinder
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END
 
 class Cylinder(VoxelModel):
+    """A cylinder or a cone, with its axis on z.
+
+    Args:
+        h: Height in mm.
+        r: Radius in mm. Give either r, or r1 and r2.
+        r1: Radius at the bottom, for a cone; 0 makes a point.
+        r2: Radius at the top.
+        center: True puts the middle at the origin, False (the default) the
+            bottom at z = 0.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+    """
+
     def __init__(self,h,r=None, r1=None, r2=None, center=False, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
         inputs.positive("h", h)
@@ -75,7 +88,7 @@ class Cylinder(VoxelModel):
         r1 = self.r1
         r2 = self.r2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

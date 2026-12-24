@@ -1,6 +1,7 @@
 """What used to give a wrong part without a word."""
 import os
 import re
+import tracemalloc
 import warnings
 from pathlib import Path
 
@@ -114,12 +115,11 @@ def test_an_option_that_makes_no_sense_is_refused(tmp_path, options, error, said
         ball.render_surface_mesh(**options)
 
 
-@pytest.mark.parametrize('given,threads', [
-    ('3', 3), ('2,4', 2), ('', -1), ('0', -1), ('all', -1)])
-def test_the_offset_uses_as_many_threads_as_told(monkeypatch, given, threads):
-    from voxelcad import offset
-    monkeypatch.setenv('OMP_NUM_THREADS', given)
-    assert offset._workers() == threads
+@pytest.mark.parametrize('ending', ['stl', '3mf'])
+def test_the_error_names_the_call_that_was_made(tmp_path, ending):
+    with pytest.raises(TypeError, match=r"^export\(\) has no option 'a', 'b'$"):
+        Sphere(1, voxel_size=0.2).export(tmp_path / f'part.{ending}', b=1, a=2,
+                                         mc_stride=1)
 
 
 def test_a_difference_keeps_its_volume_through_an_array():
@@ -297,6 +297,37 @@ def test_half_of_the_free_memory_is_left_alone(monkeypatch):
         else:
             with pytest.raises(MemoryError, match='1,000,000 voxels'):
                 voxel_model._check_fits(grid, volumes)
+
+
+@pytest.mark.parametrize('kernel', [True, False])
+def test_the_check_counts_what_rendering_takes(monkeypatch, kernel):
+    """Measured: what numpy allocates at the worst moment."""
+    if kernel and not _kernels.CYTHON_AVAILABLE:
+        pytest.skip("kernels not compiled")
+    from voxelcad import voxel_model
+    monkeypatch.setattr(ENV, 'use_cython', kernel)
+    counted, count = [], voxel_model._bytes_needed
+    monkeypatch.setattr(voxel_model, '_bytes_needed', lambda *args: (
+        counted.append(count(*args)) or counted[-1]))
+    size = 0.05
+    ball = Sphere(5, voxel_size=size)
+    for part in (ball, ball.rotate_x(20), Cylinder(9, r=5, voxel_size=size),
+                 GyroidCube(10, voxel_size=size),
+                 Sphere(5.1, voxel_size=size) - Cube(10, voxel_size=size)):
+        tracemalloc.start()
+        part.render_volume()
+        taken = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert 0.75 < taken/counted.pop() < 1.25
+
+
+def test_without_the_kernel_the_check_counts_for_numpy(monkeypatch):
+    """Also where use_cython was set to True by hand."""
+    from voxelcad import voxel_model
+    grid = Sphere(5, voxel_size=1).grid
+    monkeypatch.setattr(ENV, 'use_cython', True)
+    monkeypatch.setattr(_kernels, 'CYTHON_AVAILABLE', False)
+    assert voxel_model._bytes_needed(grid) == 12**3 * 9/8
 
 
 # --- File names ---------------------------------------------------------------
