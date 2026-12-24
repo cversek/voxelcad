@@ -507,10 +507,12 @@ def test_a_part_that_is_empty_in_the_middle_is_not_called_thin(tmp_path):
 def test_a_half_space_is_not_rendered_to_explain_an_empty_part(monkeypatch):
     from voxelcad import voxel_model
     seen = []
-    real = voxel_model._evaluate
-    monkeypatch.setattr(voxel_model, '_evaluate', lambda model, grid: (
-        seen.append(np.prod(grid.res_vector.astype(float))),
-        real(model, grid))[1])
+    for kind in (Sphere, Cube):
+        real = kind._render_cython
+        monkeypatch.setattr(kind, '_render_cython', (
+            lambda self, grid, M4inv=None, real=real: (
+                seen.append(np.prod(grid.res_vector.astype(float))),
+                real(self, grid, M4inv))[1]))
     part = BALL & Cube(400, voxel_size=0.4).translate([20, -200, -200])
     with pytest.warns(UserWarning, match='operations left none'):
         voxel_model._warn_empty('x.stl', (part.render_volume(), part)[1])

@@ -158,27 +158,20 @@ def _warn_if_mixed(a, b):
            f"voxelcad.ENV.voxel_size." if default else ""))
 
 
-def _evaluate(model, grid):
-    """Packed voxels of a leaf on any grid."""
-    if isinstance(model, TransformedModel):
-        return model.source.render_on_grid(grid, model.M4inv)
-    return model.render_on_grid(grid)
-
-
 def _fills_a_voxel(model, voxels):
     """Whether a leaf fills any of the voxels; its middle is tried first."""
     low, high = model._own_box()
     middle = (low + high)/2
     reach = np.minimum((high - low)/2, 64*voxels.voxel_size.astype(float))
     near = voxels.around(middle - reach, middle + reach, room=1)
-    if _evaluate(model, near).any():
+    if model.render_on_grid(near).any():
         return True
     whole = voxels.around(low, high, room=1)
     try:
         _check_fits(whole)
     except MemoryError:
         return True                     # nobody knows; don't blame it
-    return bool(_evaluate(model, whole).any())
+    return bool(model.render_on_grid(whole).any())
 
 
 def _too_thin(model, voxels):
@@ -402,6 +395,7 @@ class VoxelModel:
                    _voxel_shape=tuple(int(n) for n in grid.res_vector))
         edge = inner*grid.compute_size_vector()/grid.res_vector
         part._box = grid.box() + (edge, -edge)
+        part._rendered = part.voxel_data
         return part
 
     def _set_box(self, low, high, voxel_size, room=0.0):
@@ -417,12 +411,20 @@ class VoxelModel:
         self.grid = VoxelGrid(*zip(self._box[0] - pad, self._box[1] + pad),
                               voxel_size=size)
 
+    @property
+    def _by_hand(self):
+        """Whether voxel_data was put in from outside: then it is the part,
+        and no longer the shape."""
+        return (self.voxel_data is not None
+                and self.voxel_data is not self._rendered)
+
     def _own_box(self):
         """Lowest and highest corner of the part, without the room around it.
 
         No voxel outside is filled.  Of an array that is the whole grid.
         """
-        return self.grid.box() if self._box is None else self._box
+        return (self.grid.box() if self._box is None or self._by_hand
+                else self._box)
 
     def _tree_grid(self):
         """The grid that a boolean with this part has to take in."""
@@ -439,7 +441,7 @@ class VoxelModel:
         """
         shape = (type(self)._render_cython is not VoxelModel._render_cython
                  or type(self)._render_numpy is not VoxelModel._render_numpy)
-        return 0.0 if shape else 1.0
+        return 0.0 if shape and not self._by_hand else 1.0
 
     def _formula(self):
         """The shape as functions, see shape_tree, or None if it has none."""
@@ -558,6 +560,11 @@ class VoxelModel:
         # Same-grid shortcut: no work needed
         if M4inv is None and self.voxel_data is not None and self.grid.same_grid(grid):
             return self.voxel_data
+        if self._by_hand:
+            # Not what the shape would fill, but the voxels that are there
+            if ENV.use_cython and _kernels.resample_and_pack is not None:
+                return VoxelModel._render_cython(self, grid, M4inv)
+            return VoxelModel._render_numpy(self, grid, M4inv)
         # Dispatch to Cython or NumPy implementation
         if ENV.use_cython:
             return self._render_cython(grid, M4inv)
@@ -1643,7 +1650,7 @@ def _on_part_of_grid(model, grid):
     not those of the plate.  The grid must be widened().
     """
     part = grid.around(*model._own_box(), room=1)
-    packed = _evaluate(model, part)
+    packed = model.render_on_grid(part)
     if part is grid:
         return packed
     nx, ny, nz = grid.res_vector.astype(int)
@@ -1817,6 +1824,14 @@ class TransformedModel(VoxelModel):
         self.M4 = M4
         self.M4inv = M4inv
 
+    def render_on_grid(self, grid, M4inv=None):
+        """The source is evaluated on the new grid, not looked up."""
+        if self._by_hand or (M4inv is None and self.voxel_data is not None
+                             and self.grid.same_grid(grid)):
+            return super().render_on_grid(grid, M4inv)
+        return self.source.render_on_grid(
+            grid, self.M4inv if M4inv is None else self.M4inv @ M4inv)
+
     def render_volume(self):
         """Delegate to source with inverse transform."""
         if self.voxel_data is not None:
@@ -1828,14 +1843,20 @@ class TransformedModel(VoxelModel):
         return self.voxel_data
 
     def _own_box(self):
+        if self._by_hand:
+            return self.grid.box()
         return box_after(self.source._own_box(), self.M4)
 
     def _data_stretch(self):
+        if self._by_hand:
+            return 1.0
         return (self.source._data_stretch()
                 * float(np.linalg.norm(self.M4[:3, :3], 2)))
 
     def _transform(self, M4, M4inv):
         """Compose with the matrix that is there: the source stays the same."""
+        if self._by_hand:
+            return super()._transform(M4, M4inv)
         M4, M4inv = M4 @ self.M4, self.M4inv @ M4inv
         return TransformedModel(self.source, M4, M4inv,
                                 self.source.grid.transformed(M4))
