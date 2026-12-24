@@ -59,7 +59,7 @@ All functions take a model, or a 3D boolean array and its voxel size: `measure_w
 The thickness at a voxel is the diameter of the largest ball that fits inside the solid and contains that voxel. A wall has the same thickness at its skin as in its middle.
 
 - **Resolution.** Thicknesses are whole numbers of voxels. A wall of `n` voxels along an axis measures exactly `n`. Walls at an angle came out within about one voxel, and from 3 voxels up never below their thickness rounded down to whole voxels. Thin rods and small spheres can read up to 1.6 voxels low. Use a voxel size of `min_wall / 6` or less, and one that divides `min_wall`: a `min_wall` of 0.6 on voxels of 0.25 asks for 3 voxels, 0.75.
-- **Sharp edges are thin.** No ball reaches into the corner of a box, so a few voxels there measure less than the box. `(t < 0.6).any()` is therefore true for nearly every part. Look at how much is too thin, and where, or at what `open_thin_walls` leaves.
+- **Sharp edges are thin.** No large ball reaches into the corner of a box: the last voxel there measures 3 voxels at most, however large the box. `(t < 0.6).any()` is therefore true for nearly every part. Look at how much is too thin, and where, or at what `open_thin_walls` leaves.
 - **The grid border is a surface.** Outside the grid there is nothing. For a cut-out of a larger part, pad the array first with `np.pad(V, n, mode="edge")`.
 - **Bulky parts take long.** Pass `max_thickness`, a little above the wall you care about; everything thicker is then reported as that size.
 

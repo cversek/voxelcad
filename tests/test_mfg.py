@@ -174,6 +174,13 @@ def test_thickness_against_every_ball_in_every_place(seed, h, metric):
         measure_wall_thickness(V, h, metric), ref_thickness(V, h, metric))
 
 
+@pytest.mark.parametrize("n", range(1, 11))
+def test_the_corner_of_a_cube_measures_three_voxels_at_most(n):
+    """The ball counts whole, with the room up to the next empty voxel."""
+    T = measure_wall_thickness(np.ones((n, n, n), dtype=bool), 1.0)
+    assert T[0, 0, 0] == min(n, 3) and T.max() == n
+
+
 @pytest.mark.parametrize("h", SIZES)
 @pytest.mark.parametrize("seed", range(6))
 def test_euclidean_is_never_below_chessboard(seed, h):
