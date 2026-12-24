@@ -191,34 +191,36 @@ def largest_piece(mesh):
     region = np.asarray(welded.point_data['RegionId'])
     if region.max() == 0:
         return mesh
-    faces = welded.faces.reshape(-1, 4)[:, 1:]
-    region = region[faces[:, 0]]
+    points = np.asarray(welded.points, dtype=np.float64)
     order = np.argsort(region, kind='stable')
     starts = np.flatnonzero(np.diff(region[order], prepend=-1))
-    corners = np.asarray(welded.points, dtype=np.float64)[faces[order]]
-    volume = np.add.reduceat(np.einsum(
-        'ij,ij->i', corners[:, 0] - corners[0, 0],
-        np.cross(corners[:, 1] - corners[0, 0], corners[:, 2] - corners[0, 0])),
-        starts) / 6
-    low = np.minimum.reduceat(corners.min(axis=1), starts)
-    high = np.maximum.reduceat(corners.max(axis=1), starts)
-    parts = np.split(np.arange(len(order)), starts[1:])
+    low = np.minimum.reduceat(points[order], starts)
+    high = np.maximum.reduceat(points[order], starts)
+    faces = welded.faces.reshape(-1, 4)[:, 1:]
+    region = region[faces[:, 0]]
+    points -= points[0]
+    volume = np.zeros(len(starts))
+    for start in range(0, len(faces), 1 << 18):         # all at once takes 1 GB
+        a, b, c = (points[faces[start:start + (1 << 18), k]] for k in range(3))
+        volume += np.bincount(region[start:start + (1 << 18)], np.einsum(
+            'ij,ij->i', a, np.cross(b, c)), minlength=len(volume))
     best = int(np.argmax(volume))
     solids = np.flatnonzero(volume > 0)
     solids = solids[np.argsort(volume[solids])]         # the smallest first
+    _, some_face = np.unique(region, return_index=True)
     keep = [best]
     for hole in np.flatnonzero(volume < 0):
         around = solids[(low[solids] <= low[hole]).all(axis=1)
                         & (high[solids] >= high[hole]).all(axis=1)]
-        point = corners[starts[hole], 0]
+        point = points[faces[some_face[hole], 0]]
         # The first one that is really around it, and not only its box
         for solid in around:
             if solid == best:
                 keep.append(int(hole))
-            if solid == best or _winds_around(point, corners[parts[solid]]):
+            if solid == best or _winds_around(
+                    point, points[faces[region == solid]]):
                 break
-    kept = np.sort(np.concatenate([order[parts[i]] for i in keep]))
-    return _polydata(welded.points, faces[kept]).clean()
+    return _polydata(welded.points, faces[np.isin(region, keep)]).clean()
 
 
 def save_stl(mesh, filename):
