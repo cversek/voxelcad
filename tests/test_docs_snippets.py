@@ -1,6 +1,8 @@
 """The Python snippets of the docs run as they are pasted: each one alone, in a
 fresh session, and without a thin-wall warning."""
 import re
+import sys
+import types
 import warnings
 from pathlib import Path
 
@@ -69,6 +71,21 @@ def test_mold_keeps_the_block_around_the_cavity(tmp_path, monkeypatch):
 def test_every_page_of_the_user_guide_is_run():
     pages = {f'docs/user/{p.name}' for p in (ROOT / 'docs/user').glob('*.md')}
     assert pages == set(PAGES) - {'README.md'}
+
+
+@pytest.mark.skipif(not (ROOT / 'docs').exists(), reason="not a checkout")
+def test_the_shape_of_the_extension_guide(monkeypatch):
+    """The class it shows passes the tests it shows."""
+    text = (ROOT / 'docs/developer/extension-guide.md').read_text('utf-8')
+    blocks = re.findall(r'^```python\n(.*?)^```', text, re.M | re.S)
+    torus = types.ModuleType('voxelcad.torus')
+    exec(blocks[0], torus.__dict__)
+    monkeypatch.setitem(sys.modules, 'voxelcad.torus', torus)
+    names = {}
+    exec(blocks[-1], names)
+    for move in names['test_volume'].pytestmark[0].args[1]:
+        names['test_volume'](move)
+    names['test_half_of_it']()
 
 
 def _without_code(page):

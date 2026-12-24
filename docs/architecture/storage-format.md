@@ -1,109 +1,51 @@
 # Storage Format
 
-How VoxelCAD stores voxel data as packed booleans in Fortran order.
+`part.voxel_data` is a flat array of `uint8` with one bit for each voxel: 128 MB for 1024^3 voxels. `part._voxel_shape` is `(rx, ry, rz)`.
 
-## Packed Boolean Representation
+## Order
 
-Voxel data is stored as `uint8` arrays where each bit represents one voxel. A 1024^3 grid occupies 128 MB packed vs 1 GB as a boolean array — an 8x reduction.
-
-**Auto-packing** (`voxel_model.py:39-55`): The constructor detects boolean input and packs automatically:
-
-```python
-if voxel_data is not None and voxel_data.dtype == np.bool_:
-    self._voxel_shape = voxel_data.shape
-    self.voxel_data = np.packbits(voxel_data.ravel(order='F'), bitorder='big')
-```
-
-All rendering paths produce packed output directly — the bool array never exists in normal operation.
-
-## F-Order (Column-Major) Layout
-
-Data is raveled in Fortran order before packing: `np.packbits(V.ravel(order='F'))`.
-
-In a `(rx, ry, rz)` grid, the linear index for voxel `(i, j, k)` is:
+x runs fastest, then y, then z, and the first voxel of a byte is its highest bit:
 
 ```
-lin_idx = i + j * rx + k * rx * ry
-```
-
-This makes Z-slices contiguous in the packed array. Slice `k` occupies bytes `[k * slice_bytes : (k+1) * slice_bytes]` where `slice_bytes = (rx * ry + 7) / 8`.
-
-### Why F-Order?
-
-1. **Cache-friendly Z-iteration**: Cython kernels parallelize over Z (`prange(rz)`). Each thread writes to a disjoint byte range — no synchronization needed.
-2. **Efficient slice extraction**: `_unpack_slice(k)` reads a contiguous byte range, not scattered bits.
-3. **Matches rendering access pattern**: Both Cython and NumPy paths iterate Z-slices in the outer loop.
-
-C-order (the NumPy default) would make the last axis fastest, scattering Z-slice bits across the entire array. Five call sites specify `order='F'` explicitly to maintain this convention.
-
-## Bit Order
-
-Bits within each byte are MSB-first (`bitorder='big'`), matching `np.packbits` default.
-
-Bit position for linear index `lin_idx`:
-
-```
-byte_idx = lin_idx >> 3           # lin_idx / 8
-bit_pos  = 7 - (lin_idx & 7)     # MSB = position 7, LSB = position 0
-```
-
-The Cython `set_bit` helper (`_fused_parallel.pyx:55-59`):
-
-```cython
-cdef inline void set_bit(unsigned char *packed, long long lin_idx) noexcept nogil:
-    cdef long long byte_idx = lin_idx >> 3
-    cdef int bit_pos = 7 - <int>(lin_idx & 7)
-    packed[byte_idx] = packed[byte_idx] | <unsigned char>(1 << bit_pos)
-```
-
-Reading a bit in NumPy (`voxel_model.py:170-175`):
-
-```python
+lin_idx  = i + j * rx + k * rx * ry
 byte_idx = lin_idx >> 3
-bit_idx = 7 - (lin_idx & 7)
-bits = (src_data[byte_idx] >> bit_idx) & 1
+bit      = 7 - (lin_idx & 7)
 ```
 
-## Unpacking
-
-**Full volume** (`voxel_model.py:61-64`):
+In NumPy that is Fortran order and the default bit order of `packbits`:
 
 ```python
-def _unpack_volume(self):
-    n = int(np.prod(self._voxel_shape))
-    return np.unpackbits(self.voxel_data, bitorder='big')[:n].reshape(
-        self._voxel_shape, order='F').view(np.bool_)
+packed = np.packbits(V.ravel(order='F'))
+V = np.unpackbits(packed)[:rx*ry*rz].reshape((rx, ry, rz), order='F').view(bool)
 ```
 
-The `[:n]` slice trims padding bits added by `np.packbits` when total bits isn't a multiple of 8.
+`[:rx*ry*rz]` cuts off the bits that fill the last byte. NumPy's own order, C, scrambles the part without an error.
 
-**Single Z-slice** (`voxel_model.py:66-82`):
+**Why x first.** The kernels go through the grid slice by slice in z, in parallel. In this order a slice is one stretch of memory, so each thread writes its own bytes, and one slice can be read without the rest.
 
-```python
-def _unpack_slice(self, k):
-    rx, ry, rz = self._voxel_shape
-    slice_size = rx * ry
-    start = k * slice_size
-    byte_start = start // 8
-    byte_end = (start + slice_size + 7) // 8
-    bits = np.unpackbits(self.voxel_data[byte_start:byte_end], bitorder='big')
-    bit_offset = start - byte_start * 8
-    return bits[bit_offset:bit_offset + slice_size].reshape(rx, ry, order='F').view(np.bool_)
-```
+**Rows don't start at a byte.** With 34 voxels in x the second row begins in the middle of the fifth byte. Slices too share a byte, unless `rx * ry` is a multiple of eight: a kernel then runs on one thread. A boolean avoids both by adding up to seven columns while it renders (`VoxelGrid.widened()`).
 
-Slice extraction reads only the bytes containing that slice, not the full array.
+## Reading and Writing
 
-## Memory Footprint
+| | |
+|---|---|
+| `VoxelModel(grid=..., voxel_data=V)` | Packs a boolean array. Refuses one that is not boolean or does not fit the grid |
+| `part._unpack_volume()` | All voxels as a boolean array `[x, y, z]` |
+| `part._unpack_slice(k)` | One slice, `[x, y]`, without unpacking the rest |
 
-| Resolution | Bool Array | Packed uint8 | Mesh (PyVista) |
-|------------|-----------|-------------|----------------|
-| 64^3 | 262 KB | 32 KB | ~1 MB |
-| 256^3 | 16 MB | 2 MB | ~50 MB |
-| 512^3 | 128 MB | 16 MB | ~400 MB |
-| 1024^3 | 1 GB | 128 MB | ~3.5 GB |
+Don't count bytes for voxels: `voxel_data.sum()` adds up byte values. Count with `_unpack_volume().sum()`.
 
-The mesh column reflects `construct_mesh()` output, which depends on surface complexity. Packed storage keeps the voxel representation within L3 cache at typical resolutions.
+## The Grid
 
-## Integer Overflow Guard
+`part.grid` is a `VoxelGrid`: the limits `xlim`, `ylim`, `zlim` and the number of voxels `res_vector`. It keeps two sizes:
 
-Cython kernels use `long long` (64-bit signed) for linear index computations. At 1024^3, `lin_idx` can reach ~10^9; at higher resolutions, 32-bit `int` (max ~2.1 billion) would overflow silently. The `set_bit` helper, `byte_idx`, and `slice_bits` are all `long long`.
+| | |
+|---|---|
+| `voxel_size` | What was asked for. A grid that is derived from another one starts from this |
+| `voxel_size_vector` | The real size, `extent / res_vector`: smaller where the extent is not a whole number of voxels |
+
+The grid of a shape is one voxel larger than the shape on each side. A grid can be a block of a larger one; it then takes the places of its voxels from that, number by number, so that no voxel flips by rounding.
+
+## Indices
+
+Kernels use `long long` for `lin_idx` and all that is made from it. 32 bits overflow above 1290^3 voxels.
