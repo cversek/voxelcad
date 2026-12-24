@@ -14,7 +14,8 @@ from voxelcad.voxel_model import VoxelModel
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ['README.md'] + [f'docs/user/{name}.md' for name in (
-    'boolean-operations', 'performance-guide', 'troubleshooting')]
+    'boolean-operations', 'geometry-catalog', 'performance-guide',
+    'transforms', 'troubleshooting')]
 
 
 def _snippets():
@@ -22,6 +23,8 @@ def _snippets():
         path = ROOT / page
         text = path.read_text(encoding='utf-8') if path.exists() else ''
         for match in re.finditer(r'^```python\n(.*?)^```', text, re.M | re.S):
+            if re.match(r'[A-Z]\w+\(', match.group(1)):
+                continue            # a signature in the catalog
             line = text[:match.start()].count('\n') + 1
             yield pytest.param(match.group(1), id=f'{path.name}:{line}')
 

@@ -1,9 +1,14 @@
 """What used to give a wrong part without a word."""
+import os
+import re
+import warnings
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 import voxelcad.environment as ENV
-from voxelcad import Cube, Cylinder, Sphere, _kernels
+from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels
 from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
@@ -27,17 +32,15 @@ def path(request, monkeypatch):
 
 
 def test_an_array_that_does_not_fit_its_grid_is_refused():
-    """The grid of a combined part changes when it is rendered."""
-    def part():
-        cube = Cube(6, voxel_size=0.2, center=True)
-        return cube & cube.translate([2, 0, 0])
-    a = part()
-    with pytest.raises(ValueError, match=r'does not fit .*render_volume\(\)'):
-        VoxelModel(grid=a.grid, voxel_data=(a.render_volume(),
-                                            a._unpack_volume())[1])
-    b = part()
-    b.render_volume()
-    same = VoxelModel(grid=b.grid, voxel_data=b._unpack_volume())
+    cube = Cube(6, voxel_size=0.2, center=True)
+    part = cube & cube.translate([20, 0, 0]).translate([-18, 0, 0])
+    grid = part.grid
+    part.render_volume()
+    V = part._unpack_volume()
+    with pytest.raises(ValueError, match='does not fit a grid of'):
+        VoxelModel(grid=cube.grid, voxel_data=V[1:])
+    # The grid of a combined part is known before it is rendered
+    same = VoxelModel(grid=grid, voxel_data=V)
     assert same.render_surface_mesh().volume == pytest.approx(4 * 36, rel=0.02)
 
 
@@ -87,6 +90,10 @@ def test_a_solid_that_fills_its_grid_is_closed(path, cutoff, stride):
 
 @pytest.mark.parametrize('options,error,said', [
     (dict(isovalue=float('nan')), ValueError, 'not nan'),
+    (dict(isovalue=float('-inf')), ValueError, 'not -inf'),
+    (dict(lowpass_order=-2), ValueError, 'lowpass_order'),
+    (dict(lowpass_order=0), ValueError, 'lowpass_order'),
+    (dict(lowpass_order=float('nan')), ValueError, 'lowpass_order'),
     (dict(lowpass_cutoff=-0.1), ValueError, 'lowpass_cutoff'),
     (dict(lowpass_cutoff=float('nan')), ValueError, 'lowpass_cutoff'),
     (dict(target_reduction=75), ValueError, 'from 0 to less than 1'),
@@ -122,3 +129,243 @@ def test_a_difference_keeps_its_volume_through_an_array():
     again = VoxelModel(grid=part.grid, voxel_data=part._unpack_volume())
     assert again.render_surface_mesh().volume == pytest.approx(
         216 - 6 * np.pi, rel=0.02)
+
+
+# --- Shapes and transforms ----------------------------------------------------
+
+@pytest.mark.parametrize('make,error,said', [
+    # The second number is voxel_size, not a side and not center
+    (lambda: Cube(10, True), TypeError, r'voxel_size.*True.*center=True'),
+    (lambda: Cube(40, 30, 20), TypeError, r'center.*20.*Cube\(\[40, 30, 20\]\)'),
+    (lambda: Cube(4, 2, 1), TypeError, r'center.*1.*Cube\(\[40, 30, 20\]\)'),
+    (lambda: Cube(20, 30), ValueError, r'voxel_size=30 is larger.*20 long'),
+    (lambda: GyroidCube(10, voxel_size=True), TypeError, 'voxel_size'),
+    (lambda: Sphere(3, True), TypeError, 'voxel_size.*True'),
+    (lambda: Sphere(3, 7), ValueError, 'larger than the whole part.*6 long'),
+    (lambda: Cylinder(10, 2, voxel_size=11), ValueError, '10 long'),
+    (lambda: Cylinder(5, 3, center=2), TypeError, 'center.*2'),
+    # Sizes
+    (lambda: Cube(-4), ValueError, 'size.*above 0.*-4'),
+    (lambda: Cube([4, 4, 0]), ValueError, r'size.*\[4, 4, 0\]'),
+    (lambda: Cube([4, 4]), ValueError, r'three sides.*\[4, 4\]'),
+    (lambda: Cube('4'), TypeError, "size.*'4'"),
+    (lambda: Sphere(0), ValueError, 'r must be .*got 0'),
+    (lambda: Sphere(float('nan')), ValueError, 'r must be .*nan'),
+    (lambda: Sphere([1, 2]), TypeError, 'r must be'),
+    (lambda: Cylinder(h=10), ValueError, 'needs a radius'),
+    (lambda: Cylinder(h=10, r1=3), ValueError, 'needs a radius.*r2=None'),
+    (lambda: Cylinder(h=10, r=3, r1=3), ValueError, 'not both'),
+    (lambda: Cylinder(h=-1, r=3), ValueError, 'h must be .*-1'),
+    (lambda: Cylinder(h=1, r=-3), ValueError, 'r must be .*-3'),
+    (lambda: Cylinder(h=1, r1=-3, r2=1), ValueError, 'r1 must be .*-3'),
+    (lambda: Cylinder(h=1, r1=0, r2=0), ValueError, 'larger one of r1 and r2'),
+    (lambda: Sphere(3, voxel_size=0), ValueError, 'voxel_size.*got 0'),
+    (lambda: Sphere(3, voxel_size=-.2), ValueError, r'voxel_size.*-0\.2'),
+    (lambda: Sphere(3, voxel_size=[.1, .2]), ValueError, 'three of them'),
+    (lambda: VoxelGrid((0, 1), (0, 1), (0, 1), 0), ValueError, 'voxel_size'),
+    (lambda: VoxelGrid((0, 1), (2, 1), (0, 1), 1), ValueError, r'ylim.*\(2, 1\)'),
+    # What a gyroid fills
+    (lambda: GyroidCube(5, thresh1=.4, thresh2=-.4), ValueError,
+     'nothing is between 0.4 and -0.4'),
+    (lambda: GyroidCube(5, thresh1=.4, thresh2=.4), ValueError, 'nothing'),
+    (lambda: GyroidCube(5, thresh1=-.4), ValueError, 'between 0 and -0.4'),
+    (lambda: GyroidCube(5, thresh1=None, thresh2=.4), ValueError, 'thresh1'),
+    (lambda: GyroidCube(5, lattice_param=[1, 2]), ValueError, 'lattice_param'),
+    # Transforms and booleans
+    (lambda: Sphere(3).scale(0), ValueError, 'scale.*other than 0'),
+    (lambda: Sphere(3).scale([1, 1, 0]), ValueError, r'\[1\.0, 1\.0, 0\.0\]'),
+    (lambda: Sphere(3).scale(True), TypeError, 'scale.*True'),
+    (lambda: Sphere(3).translate([1, 2]), ValueError, r'three.*\[1, 2\]'),
+    (lambda: Sphere(3).translate(None), TypeError, 'translate.*None'),
+    (lambda: Sphere(3).rotate([0, 0, 0], 45), ValueError, 'axis'),
+    (lambda: Sphere(3).rotate(45, [0, 0, 1]), ValueError, 'axis.*45'),
+    (lambda: Sphere(3).rotate_z('90'), TypeError, "degrees.*'90'"),
+    (lambda: Cube(5) - 1, TypeError, r'part - other.*got 1'),
+    (lambda: Cube(5) | None, TypeError, r'part \| other.*None'),
+    (lambda: Cube(5) & 'x', TypeError, 'part & other'),
+    (lambda: Cube(5) ^ 2.0, TypeError, r'part \^ other'),
+])
+def test_a_shape_that_makes_no_sense_is_refused(make, error, said):
+    with pytest.raises(error, match=said):
+        make()
+
+
+def test_what_makes_sense_is_not_refused():
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert Cube(np.int64(4), voxel_size=np.float32(0.5)).size.tolist() == [4] * 3
+        Cube([4, 2, 1], 0.5, True)
+        Cube(4, 0.5, np.bool_(False))
+        Sphere(2, voxel_size=(0.5, 0.5, 0.4))
+        Cylinder(4, r1=2, r2=0, voxel_size=0.5)
+        Cylinder(40, r=0.1, voxel_size=0.5)     # a thin rod in a preview
+        GyroidCube(4, thresh1=-0.5, thresh2=0, voxel_size=0.5)
+        Sphere(2).scale([-1, 1, 1])
+
+
+def test_voxels_of_half_the_part_draw_a_warning():
+    """Cube(40, 30), meant as a box."""
+    with pytest.warns(UserWarning, match=r'voxel_size=30.*Cube\(\[40') as seen:
+        Cube(40, 30)
+    assert seen[0].filename == __file__
+
+
+# --- Voxel sizes in a boolean, and memory -------------------------------------
+
+def test_a_forgotten_voxel_size_is_told(monkeypatch):
+    monkeypatch.setattr(ENV, 'voxel_size', 0.01)
+    plate = Cube(4, voxel_size=0.2)
+    hole = Cylinder(h=9, r=1).translate([2, 2, -1])
+    with pytest.warns(UserWarning) as seen:
+        part = plate - hole
+    text = str(seen[0].message)
+    assert len(seen) == 1 and seen[0].filename == __file__
+    assert 'voxel_size=0.2 and voxel_size=0.01' in text
+    assert 'The finer one, 0.01, is used' in text and '8,000 times' in text
+    assert 'voxelcad.ENV.voxel_size' in text
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')      # said once for one mistake
+        part - Sphere(1, voxel_size=0.2)
+        part.rotate_z(30).scale(2)
+        plate | Sphere(1, voxel_size=0.1)
+        plate | Sphere(1, voxel_size=0.4)
+    with pytest.warns(UserWarning, match='is used for all of it') as seen:
+        (plate | plate) & Sphere(1, voxel_size=(0.2, 0.2, 0.09))
+    assert 'ENV' not in str(seen[0].message)
+
+
+@pytest.fixture
+def one_megabyte_free(monkeypatch):
+    from types import SimpleNamespace
+    from voxelcad import voxel_model
+    monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+                        lambda: SimpleNamespace(available=1e6))
+    # A refusal comes before anything is made
+    real = np.zeros
+    monkeypatch.setattr(np, 'zeros', lambda shape, *a, **k: real(shape, *a, **k)
+                        if np.prod(shape, dtype=float) < 1e8
+                        else pytest.fail('allocated'))
+
+
+@pytest.mark.parametrize('numpy_path', [False, True])
+def test_a_grid_that_memory_cannot_hold_is_refused(one_megabyte_free,
+                                                   monkeypatch, numpy_path):
+    if numpy_path:
+        monkeypatch.setattr(ENV, 'use_cython', False)
+    def parts(size):
+        ball = Sphere(5, voxel_size=size)
+        yield ball, 1
+        yield ball.rotate_z(20), 1
+        yield ball - Cube(3, voxel_size=size), 3
+        yield VoxelModel, 1
+    pv = pytest.importorskip("pyvista")
+    for number in range(4):
+        def render(size):
+            part, arrays = list(parts(size))[number]
+            if part is VoxelModel:
+                VoxelModel.from_mesh(pv.Sphere(radius=5), voxel_size=size)
+            else:
+                part.render_volume()
+            return arrays
+        with pytest.raises(MemoryError) as said:
+            render(0.02)
+        text = str(said.value)
+        count = int(re.search(r'= ([\d,]+) voxels', text).group(1)
+                    .replace(',', ''))
+        arrays = [1, 1, 3, 1][number]
+        need = count * arrays / 8 + (0 if ENV.use_cython else count)
+        assert f'{need / 1e9:.4g} GB' in text and '0.001 GB' in text
+        assert 'now it is 0.02' in text
+        advised = float(re.search(r': ([\d.]+) would fit', text).group(1))
+        assert render(advised) == arrays
+        with pytest.raises(MemoryError):
+            render(advised / 1.4)       # no larger than it has to be
+
+
+def test_half_of_the_free_memory_is_left_alone(monkeypatch):
+    from types import SimpleNamespace
+    from voxelcad import voxel_model
+    monkeypatch.setattr(ENV, 'use_cython', True)
+    grid = VoxelGrid((0, 1), (0, 1), (0, 1), voxel_size=0.01)   # 125000 bytes
+    for free, volumes, fits in ((1e6, 1, True), (255e3, 1, True),
+                                (245e3, 1, False), (1e6, 4, True),
+                                (1e6, 5, False)):
+        monkeypatch.setattr(voxel_model.psutil, 'virtual_memory',
+                            lambda: SimpleNamespace(available=free))
+        if fits:
+            voxel_model._check_fits(grid, volumes)
+        else:
+            with pytest.raises(MemoryError, match='1,000,000 voxels'):
+                voxel_model._check_fits(grid, volumes)
+
+
+# --- File names ---------------------------------------------------------------
+
+@pytest.mark.parametrize('ending', ['.stl', '.STL', '.Stl', '.3mf', '.3MF'])
+@pytest.mark.parametrize('kind', [str, Path, os.fsencode])
+def test_any_path_and_capitals(tmp_path, ending, kind):
+    ball = Sphere(3, voxel_size=0.3)
+    ball.export(str(tmp_path / f'same{ending.lower()}'), method='cdt')
+    ball.export(kind(str(tmp_path / f'part{ending}')), method='cdt')
+    ball.export(kind(str(tmp_path / f'small{ending}')), target_reduction=0.5)
+    assert ((tmp_path / f'part{ending}').read_bytes()
+            == (tmp_path / f'same{ending.lower()}').read_bytes())
+    assert (tmp_path / f'small{ending}').stat().st_size > 1000
+
+
+@pytest.mark.parametrize('name', ['part', 'part.step', 'stl', '.'])
+def test_an_unknown_format_names_the_known_ones(tmp_path, name):
+    with pytest.raises(ValueError, match=r'\.stl and \.3mf') as said:
+        Sphere(3, voxel_size=0.3).export(name)
+    assert repr(name) in str(said.value)
+
+
+# --- An empty part ------------------------------------------------------------
+
+BALL = Sphere(2, voxel_size=0.4)
+ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)      # between the voxels
+FAR = BALL.translate([90, 0, 0])
+
+
+@pytest.mark.parametrize('part,thin', [
+    (lambda: BALL - Cube(9, voxel_size=0.4, center=True), None),
+    (lambda: BALL & FAR, None),
+    (lambda: ~Cube(5, voxel_size=0.4), None),
+    (lambda: (BALL & FAR) | (BALL - BALL), None),
+    (lambda: (ROD | BALL) - BALL.scale(2), None),
+    (lambda: ROD - BALL, 'Cylinder'),
+    (lambda: BALL & ROD, 'Cylinder'),
+    (lambda: ROD | ROD.translate([0, 0, 1]), 'Cylinder'),
+], ids=['cut', 'apart', 'rest', 'nested', 'rod and cut', 'thin - x', 'x & thin',
+        'thin | thin'])
+def test_an_empty_part_says_whether_it_was_thin_or_cut_away(tmp_path, part, thin):
+    with pytest.warns(UserWarning, match='The part is empty') as seen:
+        part().export(tmp_path / 'part.stl', method='cdt')
+    assert len(seen) == 1 and seen[0].filename == __file__
+    text = str(seen[0].message)
+    assert ('None of the voxels' in text) == (thin is not None)
+    assert ('operations left none' in text) == (thin is None)
+    if thin:
+        assert f'the {thin} in it' in text and 'try voxel_size=0.1' in text
+
+
+def test_a_part_that_is_empty_in_the_middle_is_not_called_thin(tmp_path):
+    grid = VoxelGrid((0, 160), (0, 160), (0, 160), voxel_size=1)
+    V = np.zeros((160, 160, 160), bool)
+    V[2, 2, 2] = True
+    corner = VoxelModel(grid=grid, voxel_data=V)
+    with pytest.warns(UserWarning, match='operations left none'):
+        (corner - corner).export(tmp_path / 'part.stl', method='cdt')
+
+
+def test_a_half_space_is_not_rendered_to_explain_an_empty_part(monkeypatch):
+    from voxelcad import voxel_model
+    seen = []
+    real = voxel_model._evaluate
+    monkeypatch.setattr(voxel_model, '_evaluate', lambda model, grid: (
+        seen.append(np.prod(grid.res_vector.astype(float))),
+        real(model, grid))[1])
+    part = BALL & Cube(400, voxel_size=0.4).translate([20, -200, -200])
+    with pytest.warns(UserWarning, match='operations left none'):
+        voxel_model._warn_empty('x.stl', (part.render_volume(), part)[1])
+    assert max(seen) < 200 ** 3

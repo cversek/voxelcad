@@ -158,9 +158,32 @@ def test_no_triangle_turns_over_in_an_inner_corner(part, sign, pattern):
 def test_the_relief_is_eased_nowhere_else(meshes):
     cube = meshes['cube']
     points, f = np.asarray(cube.points, dtype=float), triangles(cube)
-    normals = mt._point_normals(points, f)
+    near = mt._Neighbours(len(points), f)
+    normals = mt._calm(mt._point_normals(points, f), near)
     move = mt._height(points, normals, TIER, 'cube_corner')
-    assert np.array_equal(mt._eased(points, f, normals, move), move)
+    assert np.array_equal(mt._eased(points, f, normals, move, near), move)
+
+
+@pytest.mark.parametrize('voxel_size', [0.2, 0.1])
+def test_a_round_part_keeps_its_relief(voxel_size):
+    """It has no inner corner.  Along rough normals triangles turned over all
+    the same, and a finer mesh lost half the relief."""
+    ball = Sphere(r=5, voxel_size=voxel_size).render_surface_mesh()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        done = displace_texture(ball, Tier(period=2.0, amplitude=1.632))
+    out = np.linalg.norm(done.points, axis=1)
+    assert out.max() > 5 + 0.9 * 1.632
+    wanted = mt._height(np.asarray(ball.points, dtype=float), np.asarray(
+        ball.points) / np.linalg.norm(ball.points, axis=1)[:, None],
+        Tier(2.0, 1.632), 'cube_corner')
+    assert (out - np.linalg.norm(ball.points, axis=1)).sum() == pytest.approx(
+        wanted.sum(), rel=0.04)
+
+
+def test_much_easing_is_told(meshes):
+    with pytest.warns(UserWarning, match=r'too high for this part: \d+% of it'):
+        displace_texture(meshes['gyroid'], Tier(1.0, 1.2, sign=-1))
 
 
 def test_a_cut_deeper_than_a_ball_can_take_is_eased_without_spikes():

@@ -10,6 +10,7 @@ from voxelcad._kernels import (
     evaluate_and_pack_hyperwiggly_gyroid,
 )
 
+from voxelcad import inputs
 from voxelcad.cube import Cube
 
 class GyroidCube(Cube):
@@ -21,7 +22,17 @@ class GyroidCube(Cube):
                  thresh2=None,
                  **kwargs):
         super().__init__(size, **kwargs)
-        self.lattice_param = np.array(lattice_param)*np.ones(3)
+        self.lattice_param = inputs.three(
+            "lattice_param", lattice_param, "a number, or three of them",
+            single=True)
+        if thresh1 is None:
+            raise ValueError("A gyroid needs thresh1; without thresh2 it "
+                             "fills 0 < F < thresh1")
+        lower, upper = (0, thresh1) if thresh2 is None else (thresh1, thresh2)
+        if not lower < upper:
+            raise ValueError(
+                f"A gyroid fills thresh1 < F < thresh2, or 0 < F < thresh1 "
+                f"without thresh2; nothing is between {lower} and {upper}")
         self.structure_param = structure_param
         self.phi = phi
         self.thresh1 = thresh1

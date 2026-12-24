@@ -6,7 +6,7 @@ via render_on_grid() on common grid.
 """
 import numpy as np
 from voxelcad import Cube, Sphere
-from voxelcad.voxel_model import VoxelModel, CSGModel
+from voxelcad.voxel_model import CSGModel
 from tests.conftest import LOW_RES_VS
 
 
@@ -59,17 +59,15 @@ def test_compatible_grid_chains_render():
 
 # --- Same voxel_size, pre-rendered → Tier 1 (byte-level fast path) ---
 
-def test_same_grid_prerendered_produces_voxelmodel():
-    """Pre-rendered same-grid operands → Tier 1 → VoxelModel (not CSGModel)."""
+def test_same_grid_prerendered_is_combined_at_once():
+    """Pre-rendered same-grid operands → Tier 1 → nothing left to render."""
     a = Cube(size=10, voxel_size=LOW_RES_VS, center=True)
-    b = Sphere(r=4, voxel_size=LOW_RES_VS)
+    b = Sphere(r=5, voxel_size=LOW_RES_VS)
     # Render both on their own grids first — same voxel_size, same bbox
     a.render_volume()
     b.render_volume()
-    if a.grid.same_grid(b.grid):
-        result = a | b
-        assert type(result) is VoxelModel
-        assert result.voxel_data is not None
+    assert a.grid.same_grid(b.grid)
+    assert (a | b).voxel_data is not None
 
 
 # --- Different voxel_size → CSGModel ---

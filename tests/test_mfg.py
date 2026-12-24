@@ -491,8 +491,19 @@ def test_only_void_inside_the_envelope_counts():
     assert 0 < everything['trapped_pct'] < 100
     # No void at all
     full = np.ones((5, 5, 5), dtype=bool)
-    assert plaster_flow_check(full, full, 1.0, 2.0) == {
-        'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.warns(UserWarning, match='no void in the envelope'):
+        assert plaster_flow_check(full, full, 1.0, 2.0) == {
+            'trapped_pct': 0.0, 'accessible_pct': 100.0}
+    with pytest.raises(ValueError, match='envelope is empty'):
+        plaster_flow_check(full, ~full, 1.0, 2.0)
+
+
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_an_array_with_holes_is_not_taken_for_solid(bad):
+    field = np.zeros((6, 6, 6))
+    field[2, 2, 2] = bad
+    with pytest.raises(ValueError, match='neither solid nor empty'):
+        measure_wall_thickness(field, 1.0)
 
 
 # --- pores -------------------------------------------------------------------
@@ -562,6 +573,27 @@ def test_envelope_as_a_model():
     assert r['trapped'].shape == solid._voxel_shape
     with pytest.raises(ValueError, match="larger than the grid"):
         pore_stats(solid, Cube(9, center=True, voxel_size=0.2))
+
+
+def test_an_envelope_larger_than_what_is_left_of_the_solid():
+    """A boolean leaves out empty space, but its operands reach into it."""
+    lattice = GyroidCube(6.0, center=True, thresh1=-0.4, thresh2=0.4,
+                         voxel_size=0.1)
+    solid, envelope = lattice & Sphere(1.5, voxel_size=0.1), Cube(
+        6, center=True, voxel_size=0.1)
+    lattice.render_volume()
+    ball = np.unpackbits(Sphere(1.5, voxel_size=0.1).render_on_grid(
+        lattice.grid))[:lattice._unpack_volume().size].reshape(
+            lattice._voxel_shape, order='F').astype(bool)
+    arrays = (lattice._unpack_volume() & ball, np.pad(
+        np.ones((60, 60, 60), bool), 1), lattice.grid.voxel_size_vector)
+    r = plaster_flow_check(solid, envelope, None, 1.0, return_map=True)
+    want = plaster_flow_check(*arrays, 1.0, return_map=True)
+    assert solid.grid.res_vector.max() < 62
+    assert r['trapped_pct'] == want['trapped_pct'] > 0
+    assert r['trapped'].shape == solid._voxel_shape
+    assert r['trapped'].sum() == want['trapped'].sum()
+    assert pore_stats(solid, envelope) == pore_stats(*arrays)
 
 
 def test_model_with_a_size_that_is_not_whole_voxels():
