@@ -267,6 +267,82 @@ def test_closed_whatever_goes_wrong(share, monkeypatch):
         part.render_surface_mesh(mc_stride=2).volume, rel=.1)
 
 
+def test_a_surface_inside_the_part_is_none():
+    """Where two solids share a face, and where a cutter ends flush with one,
+    the functions are zero, but the part does not end."""
+    seam = box(8, 8, 8) | box(8, 8, 8).translate([8, 0, 0])
+    pocket = box(12, 12, 8) - box(4, 4, 4).translate([0, 0, 2])
+    for part, inner, outer in ((seam, [4, 1, 1], [12, 1, 1]),
+                               (pocket, [1, 1, 4], [5, 1, 4])):
+        shape = Shape(shape_of(part))
+        surfaces = exact_mesh._Surfaces(shape, np.full(3, 1.0))
+        for place, ends in ((inner, False), (outer, True)):
+            point = np.array([place], float)
+            value, surface = shape.nearest(point, 1.0)
+            assert abs(value[0]) < 1e-9
+            assert surfaces.try_on(point, surface[:, None], point)[1] == ends
+
+
+def test_the_far_side_of_a_wall_is_not_taken():
+    """The nearest surface can be the other side of a thin wall: the way the
+    mesh faces tells them apart."""
+    surfaces = exact_mesh._Surfaces(Shape(shape_of(box(12, 12, .4))),
+                                    np.full(3, V))
+    point, up = np.array([[1, 1, -.05]]), np.array([[.1, 0, 1]])
+    for way in (up, -up):
+        place, labels = surfaces.nearest(point, way, point)
+        assert place[0, 2] == pytest.approx(.2 * np.sign(way[0, 2]))
+        assert (labels[0] >= 0).sum() == 1
+
+
+def test_a_triangle_across_a_corner_is_cut():
+    """Each of its points lies on an edge of the box, so no edge of the triangle
+    needs a cut, and yet it cuts the corner off."""
+    points = np.array([[4, 4, 3], [3, 4, 4], [4, 3, 4], [3, 3, 3.]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]])
+    net = exact_mesh._Net(exact_mesh._Surfaces(
+        Shape(shape_of(box(8, 8, 8))), np.full(3, 1.0)), points, faces)
+    net.labels = np.array([[0, 1, -1], [1, 2, -1], [0, 2, -1], [-1, -1, -1]])
+    net.place = points.copy()
+    assert net.cut()
+    np.testing.assert_allclose(net.place[4:], [[4, 4, 4]], atol=1e-6)
+    assert len(net.faces) == 6
+
+
+def test_solids_that_ran_into_each_other_are_parted():
+    """Neither has a fold or an edge near the place, so only a look at the
+    whole mesh finds it."""
+    part = ball(4) | ball(4).translate([8.6, 0, 0])
+    mesh = part.render_surface_mesh(mc_stride=2)
+    net = exact_mesh._Net(exact_mesh._Surfaces(
+        Shape(shape_of(part)), np.full(3, 2*V)), mesh.points, triangles(mesh))
+    net.settle()
+    net.place[net.place[:, 0] > 4.3] -= [1.2, 0, 0]
+    assert len(crossings(net.place, net.faces, 1.)) > 5
+    net.give_back(np.empty(0, dtype=int))
+    assert len(crossings(net.place, net.faces, 1.)) == 0
+    assert .01 < net.back.mean() < .5
+
+
+def test_the_part_that_is_cut_fits_back_in():
+    """Its border is shared with triangles that nobody cuts: a point that moved
+    or an edge that was cut there would tear the mesh."""
+    part = turned(box(20, 15, 12))
+    mesh = part.render_surface_mesh(mc_stride=1)
+    net = exact_mesh._Net(exact_mesh._Surfaces(
+        Shape(shape_of(part)), np.full(3, V)), mesh.points, triangles(mesh))
+    piece, inside = net.part(net.busy())
+    assert 0 < inside.sum() < len(inside)
+    border = np.intersect1d(net.faces[inside], net.faces[~inside])
+    np.testing.assert_array_equal(np.sort(piece.points[piece.held]), border)
+    every = np.arange(len(piece.faces))
+    before = piece.place.copy()
+    piece.settle()
+    moved = piece.slide(every)
+    assert len(moved) > 100 and not piece.held[moved].any()
+    np.testing.assert_array_equal(piece.place[piece.held], before[piece.held])
+
+
 def test_no_point_moves_far():
     for make in (bracket, lattice, HARD['exclusive_or'], HARD['wedge']):
         part = make()

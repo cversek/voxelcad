@@ -33,9 +33,6 @@ from voxelcad.shape_tree import Shape
 #: the size of the cell, and that is its diagonal.  Sharp corners need most of
 #: it: a cube's is up to 0.9 diagonals off, where half the points move by 0.1.
 REACH = 1.0
-#: A point this near to another surface, in samples, is moved onto both: a cut
-#: beside it would leave a sliver
-SNAP = 0.05
 #: Rounds of cutting: a narrow face between two others needs a second one
 CUTS = 3
 #: Slides without a gain before the rest is left as it is
@@ -317,27 +314,6 @@ class _Net:
                                  != self.labels[edges[:, 1]]).any(axis=1))
         return both[self.in_common(edges[both]) < 0]
 
-    def snap(self):
-        """Move points that are nearly on the edge between two surfaces there."""
-        edges, _ = self.edges_now()
-        t = self._apart(edges)
-        a, b = np.vstack([edges[t], edges[t, ::-1]]).T
-        pair = np.stack([self.labels[a, 0], self.labels[b, 0]], axis=1)
-        off, _ = self.surfaces.shape.on(self.place[a], pair[:, 1])
-        near = np.flatnonzero((np.abs(off) < SNAP * self.surfaces.step)
-                              & (self.labels[a, 1] < 0))
-        _, once = np.unique(a[near], return_index=True)
-        a, pair = a[near[once]], pair[near[once]]
-        place, good = self.surfaces.try_on(self.place[a], pair, self.base[a])
-        a, pair, place = a[good], pair[good], place[good]
-        # A triangle with all its corners on one edge would have no width
-        second = np.full(len(self.base), -1)
-        second[a] = np.arange(len(a))
-        flat = (second[self.faces] >= 0).all(axis=1)
-        good = ~np.isin(a, self.faces[flat, 0])
-        self.place[a[good]] = place[good]
-        self.labels[a[good], :2] = pair[good]
-
     def cut(self):
         """Cut every edge between two surfaces, and every triangle between
         three.  False if there was none."""
@@ -455,8 +431,6 @@ class _Net:
                 break
         self.settle()
         bad = self.unfold()
-        if len(bad) and self._flip(bad):
-            bad = self.unfold()
         same = self._around(self._in_one_place())
         return np.union1d(np.union1d(bad, same), self.crossed())
 
@@ -645,45 +619,6 @@ class _Net:
             fewest = min(fewest, len(bad))
         return bad
 
-    def _flip(self, bad):
-        """Get rid of triangles without width, whose corners lie on one edge of
-        the part: the middle corner is joined to the point across, in place of
-        the other two.  As closed as before.  False if there is none."""
-        f = self.faces[bad]
-        corner = self.place[f]
-        side = np.linalg.norm(np.roll(corner, -1, axis=1) - corner, axis=2)
-        longest = side.argmax(axis=1)
-        width = np.linalg.norm(_face_normals(self.place, f), axis=1)
-        width /= np.maximum(side.max(axis=1), 1e-300) ** 2
-        k = np.arange(len(bad))
-        other = self._beside(bad)[k, longest]
-        a, c, b = (f[k, (longest + i) % 3] for i in range(3))
-        across = self.faces[other].sum(axis=1) - a - c
-        # Not where a neighbor changes too, or the two are neighbors already
-        fine = (width < 0.01) & (other != bad) & ~np.isin(other, bad)
-        fine &= np.bincount(other, minlength=len(self.faces))[other] == 1
-        edges, _ = self.edges_now()
-        n = len(self.base)
-        new = np.minimum(b, across) * n + np.maximum(b, across)
-        fine &= ~np.isin(new, edges[:, 0] * n + edges[:, 1])
-        # Also with the points back, the two must not lie folded
-        for tri in ((a, across, b), (across, c, b)):
-            fine &= _dot(_face_normals(self.base, np.stack(tri, axis=1)),
-                         self.was[other]) > 0
-        k = np.flatnonzero(fine)
-        _, once = np.unique(new[k], return_index=True)
-        k = k[once]
-        self.faces = self.faces.copy()
-        self.faces[bad[k]] = np.stack([a, across, b], axis=1)[k]
-        self.faces[other[k]] = np.stack([across, c, b], axis=1)[k]
-        both = np.concatenate([bad[k], other[k]])
-        for name in ('was', 'origin'):
-            values = getattr(self, name).copy()
-            values[bad[k]] = values[other[k]]
-            setattr(self, name, values)
-        self.surface[both] = self.in_common(self.faces[both])
-        return len(k) > 0
-
     def _in_one_place(self):
         """Points that are in the same place as another."""
         points = self.place.astype(np.float32).astype(float)
@@ -754,7 +689,6 @@ def onto_shape(points, faces, tree, spacing):
 
 def _moved(points, faces, tree, spacing):
     net = _Net(_Surfaces(Shape(tree), spacing), points, faces)
-    net.snap()
     # Most triangles are done now; the rest is a small mesh of its own
     part, inside = net.part(net.busy())
     bad = np.empty(0, dtype=np.int64)
