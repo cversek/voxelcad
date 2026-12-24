@@ -226,6 +226,31 @@ def test_the_mesh_is_changed_only_when_asked(meshes):
     np.testing.assert_array_equal(mesh.points, done.points)
 
 
+def test_old_normals_do_not_come_along(meshes):
+    mesh = meshes['sphere'].compute_normals(auto_orient_normals=False,
+                                            split_vertices=False)
+    mesh.point_data['height'] = mesh.points[:, 2]
+    assert 'Normals' in mesh.point_data and 'Normals' in mesh.cell_data
+    for in_place in (False, True):
+        done = displace_texture(mesh, TIER, in_place=in_place)
+        assert done.point_data.keys() == ['height']
+        assert 'Normals' not in done.cell_data
+
+
+def test_a_mesh_of_quads_is_cut_into_triangles():
+    box = pv.Box(level=8, quads=True)
+    done = displace_texture(box, Tier(1.0, 0.3), 'pyramid')
+    assert done.is_all_triangles and done.n_cells == 2 * box.n_cells
+    assert closure_report(done)['watertight'] and done.volume > box.volume
+
+
+def test_one_tier_can_be_given_bare(meshes):
+    want = displace_texture(meshes['cube'], [TIER]).points
+    for tier in (TIER, (1.0, 0.4), [(1.0, 0.4)], ((1.0, 0.4),)):
+        np.testing.assert_array_equal(
+            displace_texture(meshes['cube'], tier).points, want)
+
+
 def test_no_tiers_and_no_triangles_are_no_error(meshes):
     np.testing.assert_array_equal(
         displace_texture(meshes['cube'], []).points, meshes['cube'].points)
@@ -253,8 +278,15 @@ def test_an_unknown_primitive_is_named_with_those_there_are(meshes):
         displace_texture(meshes['cube'], TIER, 'waffle')
 
 
-def test_a_textured_mesh_decimates_and_stays_closed(meshes):
-    done = displace_texture(meshes['cube'], TIER, 'pyramid')
-    small = done.decimate(0.8)
+@each_shape
+@each_pattern
+@pytest.mark.parametrize('kept', [0.5, 0.3, 0.15])
+def test_a_textured_mesh_goes_under_a_budget_and_stays_closed(
+        meshes, shape, pattern, kept):
+    """VTK's decimation alone leaves some of these open."""
+    done = displace_texture(meshes[shape], TIER, pattern)
+    budget = int(kept * done.n_cells)
+    small = watertight_to_budget(done, target_tris=budget)
+    assert small.n_cells <= budget
     assert closure_report(small)['watertight']
     assert small.area == pytest.approx(done.area, rel=0.03)

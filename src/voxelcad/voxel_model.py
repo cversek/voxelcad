@@ -10,7 +10,8 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad.mesh_check import field_stats, mesh_volume, warn_if_lost
-from voxelcad.offset import offset_field
+from voxelcad.mesh_repair import decimate
+from voxelcad.offset import offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid
 
 
@@ -35,6 +36,35 @@ class ExecutionPlan:
     def __repr__(self):
         return (f"ExecutionPlan(leaves={len(self.leaves)}, "
                 f"common_grid={'set' if self.common_grid else 'None'})")
+
+
+def _warn_empty(filename):
+    import warnings
+    warnings.warn(f"The part is empty: {filename} holds no triangles",
+                  stacklevel=3)
+
+
+def _marching_cubes(scalar_field, spacing, origin, isovalue=0.0):
+    """Surface of a sampled field, as PyVista PolyData."""
+    from voxelcad._kernels import sweep_mc_mesh as _cython_mc
+    ox, oy, oz = origin
+    if _cython_mc is not None:
+        LOGGER.info(f"\tCython sweep-plane MC (isovalue={isovalue})...")
+        verts, faces = _cython_mc(
+            np.ascontiguousarray(scalar_field),
+            spacing[0], spacing[1], spacing[2],
+            ox=ox, oy=oy, oz=oz, isovalue=isovalue)
+        if faces.shape[0] == 0:
+            return pv.PolyData()
+        return pv.PolyData(verts, np.column_stack([
+            np.full(faces.shape[0], 3, dtype=np.int32), faces]))
+    LOGGER.info(f"\tVTK contour (isovalue={isovalue})...")
+    ugrid = UniformGrid()
+    ugrid.dimensions = np.array(scalar_field.shape)
+    ugrid.spacing = spacing
+    ugrid.origin = (ox, oy, oz)
+    ugrid.point_data['scalar_field'] = scalar_field.ravel(order='F')
+    return ugrid.contour([isovalue], scalars='scalar_field')
 
 
 class VoxelModel:
@@ -425,7 +455,7 @@ class VoxelModel:
                 n_before = self.pv_surf.n_cells
                 LOGGER.info(f"\tdecimating cached mesh ({n_before} tris, "
                             f"target_reduction={target_reduction})...")
-                result = self.pv_surf.decimate(target_reduction)
+                result = decimate(self.pv_surf, target_reduction)
                 LOGGER.info(f"\t...decimated to {result.n_cells} tris "
                             f"in {time.time()-_t0:.2f} s")
                 return result
@@ -500,18 +530,31 @@ class VoxelModel:
         elif isovalue != 0.0:
             # Offset surface: a field of true distances that is zero on it
             _t0 = time.time()
-            from voxelcad._kernels import fused_mesh_export as _fused_own
-            own = self.render_surface_mesh(
-                lowpass_cutoff=lowpass_cutoff, lowpass_order=lowpass_order,
-                cache=False, mc_stride=mc_stride,
-                # The closer of the two to the voxels, where it can run
-                method='cdt' if _fused_own is None else 'fast_smooth')
-            vsv = self.grid.voxel_size_vector
+            from voxelcad._kernels import fused_scale_convolve as _fused_sc
+            from voxelcad.utils.spectral import compute_butterworth_kernel
+            kern = compute_butterworth_kernel(
+                order=lowpass_order, cutoff=lowpass_cutoff, radius=3)['int8']
+            V = self._unpack_volume()
+            if _fused_sc is not None:
+                rx, ry, rz = self.grid.res_vector
+                own = _fused_sc(self.voxel_data, rx, ry, rz, kern,
+                                stride=mc_stride)
+            else:
+                own = smooth_samples(V, kern, mc_stride)
+            # The surface of the part itself, as 'fast_smooth' makes it, with
+            # the center of the first sample at 0
+            spacing = self.grid.voxel_size_vector.astype('float64') * mc_stride
+            own_surf = _marching_cubes(own, spacing, -spacing)
+            own_stats = field_stats(V, own, mc_stride)
+            del V
+            own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
+            own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
+                                   if len(own_faces) else 0.0)
+            warn_if_lost(own_stats, self.grid, mc_stride)
             scalar_field, room = offset_field(
-                self._unpack_volume(), vsv, mc_stride, isovalue,
-                own.points - np.array(self._world_origin()),
-                own.faces.reshape(-1, 4)[:, 1:])
-            shift, border = -room * vsv.astype('float64'), 1
+                own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,
+                own_surf.points, own_faces)
+            shift, border = -room * spacing, 1
             # On the moved surface it is zero, and as smooth as the part
             isovalue, lowpass_cutoff = 0.0, 0
             LOGGER.info(f"\t...offset field {scalar_field.shape} in "
@@ -622,16 +665,16 @@ class VoxelModel:
                     fz_sq = (rfftfreq(rz).astype(np.float32))**2
                     D_fft = rfftn(scalar_field.astype(np.float32))
                     del scalar_field
-                    cutoff_inv8 = np.float32(1.0 / lowpass_cutoff**8)
+                    inv_cutoff_sq = np.float32(1.0 / lowpass_cutoff**2)
                     for i in range(rx):
                         fx_sq = fx[i]**2
                         fxy_sq = fx_sq + fy**2
                         freq_mag_sq = fxy_sq[:, None] + fz_sq[None, :]
-                        freq_mag_4 = freq_mag_sq * freq_mag_sq
-                        H_slice = (1.0 / (1.0 + freq_mag_4 * freq_mag_4
-                                          * cutoff_inv8)).astype(np.float32)
+                        H_slice = (1.0 / (
+                            1.0 + (freq_mag_sq * inv_cutoff_sq)**lowpass_order
+                        )).astype(np.float32)
                         D_fft[i, :, :] *= H_slice
-                    del H_slice, fxy_sq, freq_mag_sq, freq_mag_4
+                    del H_slice, fxy_sq, freq_mag_sq
                     scalar_field = irfftn(D_fft, s=(rx, ry, rz))
                     del D_fft
                     LOGGER.info(f"\t...filtering completed in "
@@ -644,39 +687,9 @@ class VoxelModel:
                 stats.update(field_stats(
                     self._unpack_volume(), scalar_field, mc_stride))
             _t0 = time.time()
-            from voxelcad._kernels import sweep_mc_mesh as _cython_mc
-            if _cython_mc is not None:
-                LOGGER.info(
-                    f"\tCython sweep-plane MC (isovalue={isovalue})...")
-                sf_c = np.ascontiguousarray(scalar_field)
-                del scalar_field
-                verts, faces = _cython_mc(
-                    sf_c, vsv[0], vsv[1], vsv[2],
-                    ox=ox, oy=oy, oz=oz,
-                    isovalue=isovalue)
-                del sf_c
-                import pyvista as pv
-                if faces.shape[0] > 0:
-                    pv_faces = np.column_stack([
-                        np.full(faces.shape[0], 3, dtype=np.int32),
-                        faces,
-                    ])
-                    pv_surf = pv.PolyData(verts, pv_faces)
-                else:
-                    pv_surf = pv.PolyData()
-            else:
-                LOGGER.info(f"\tVTK contour (isovalue={isovalue})...")
-                rv = np.array(scalar_field.shape)
-                ugrid = UniformGrid()
-                ugrid.dimensions = rv
-                ugrid.spacing = vsv
-                ugrid.origin = (ox, oy, oz)
-                ugrid.point_data['scalar_field'] = (
-                    scalar_field.ravel(order='F'))
-                del scalar_field
-                pv_surf = ugrid.contour(
-                    [isovalue], scalars='scalar_field')
-                del ugrid
+            pv_surf = _marching_cubes(
+                scalar_field, vsv, (ox, oy, oz), isovalue)
+            del scalar_field
             LOGGER.info(f"\t...MC completed in {time.time()-_t0:.1f} s "
                         f"({pv_surf.n_cells} tris)")
             if stats is not None:
@@ -703,7 +716,7 @@ class VoxelModel:
             n_before = pv_surf.n_cells
             LOGGER.info(f"\tdecimating mesh ({n_before} tris, "
                         f"target_reduction={target_reduction})...")
-            pv_surf = pv_surf.decimate(target_reduction)
+            pv_surf = decimate(pv_surf, target_reduction)
             LOGGER.info(f"\t...decimated to {pv_surf.n_cells} tris "
                         f"in {time.time()-_t0:.2f} s")
         t1 = time.time()
@@ -934,6 +947,8 @@ class VoxelModel:
                             f"in {time.time()-_t0:.2f} s")
                 if stats is not None:
                     warn_if_lost(stats, self.grid, mc_stride)
+                if n_tris == 0:
+                    _warn_empty(filename)
             else:
                 if _fused_stl is None:
                     LOGGER.warning(
@@ -951,7 +966,13 @@ class VoxelModel:
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")
-                surf_mesh.save(filename)
+                if surf_mesh.n_cells > 0:
+                    surf_mesh.save(filename)
+                else:
+                    # VTK writes no file without triangles
+                    with open(filename, 'wb') as f:
+                        f.write(bytes(84))
+                    _warn_empty(filename)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
         else:
             raise ValueError(f"The filetype of extension '{ext}' is not recognized!")
@@ -1102,7 +1123,12 @@ class VoxelModel:
         if (self.voxel_data is not None and other.voxel_data is not None
                 and self.grid.same_grid(other.grid)):
             return self._same_grid_op(other, np.bitwise_and)
-        return CSGModel(self, 'and', other, self.grid & other.grid)
+        grid = self.grid & other.grid
+        if not self.grid.overlaps(other.grid):
+            # Nothing in common, and the box around both could be huge
+            shape = tuple(int(r) for r in grid.res_vector)
+            return VoxelModel(grid=grid, voxel_data=np.zeros(shape, bool))
+        return CSGModel(self, 'and', other, grid)
 
     def __xor__(self, other):
         if (self.voxel_data is not None and other.voxel_data is not None

@@ -33,6 +33,85 @@ def lattice():
                       voxel_size=0.2)
 
 
+# --- decimate ---
+
+class Stub(pv.PolyData):
+    """A mesh that decimates to the one given."""
+    result = None
+
+    def decimate(self, reduction):
+        return self.result
+
+
+def decimated_to(mesh):
+    stub = Stub(mesh)
+    stub.result = mesh
+    return mr.decimate(stub, 0.5)
+
+
+def with_faces(mesh, faces):
+    return polydata(mesh.points, faces)
+
+
+def test_one_loose_triangle_goes_and_the_rest_stays(sphere32):
+    good = sphere32.render_surface_mesh().decimate(0.9)
+    faces = good.faces.reshape(-1, 4)[:, 1:]
+    a, b, _ = faces[7]
+    far = next(p for p in range(good.n_points)
+               if not (faces[(faces == a).any(1) | (faces == b).any(1)]
+                       == p).any())
+    torn = with_faces(good, np.vstack([faces[:3], [[a, b, far]], faces[3:]]))
+    assert mr.closure_report(torn)['open_edges'] == 2
+    assert mr.closure_report(torn)['nonmanifold_edges'] == 1
+    done = decimated_to(torn)
+    assert mr.closure_report(done)['watertight']
+    assert done.n_cells == good.n_cells
+    assert done.volume == pytest.approx(good.volume, rel=1e-6)
+
+
+def test_a_missing_triangle_is_put_back_the_right_way_round(sphere32):
+    good = sphere32.render_surface_mesh().decimate(0.9)
+    faces = good.faces.reshape(-1, 4)[:, 1:]
+    done = decimated_to(with_faces(good, np.delete(faces, [4, 200], axis=0)))
+    assert mr.closure_report(done)['watertight']
+    assert done.n_cells == good.n_cells
+    assert done.volume == pytest.approx(good.volume, rel=1e-6)
+
+
+def test_a_triangle_on_its_own_is_not_made_into_two(sphere32):
+    good = sphere32.render_surface_mesh().decimate(0.9)
+    faces = good.faces.reshape(-1, 4)[:, 1:]
+    points = np.vstack([good.points, [[9, 9, 9], [9, 9, 8], [9, 8, 9]]])
+    n = good.n_points
+    done = decimated_to(polydata(
+        points, np.vstack([faces, [[n, n + 1, n + 2]]])))
+    assert mr.closure_report(done)['watertight']
+    assert done.n_cells == good.n_cells
+
+
+def test_a_larger_hole_is_left_and_counted(sphere32):
+    torn = holed(sphere32.render_surface_mesh().decimate(0.9))
+    assert decimated_to(torn) is torn
+    assert mr.closure_report(torn)['open_edges'] > 3
+
+
+def test_a_mesh_that_came_out_closed_is_returned_as_it_is(sphere32):
+    good = sphere32.render_surface_mesh().decimate(0.9)
+    assert decimated_to(good) is good
+
+
+def test_target_reduction_leaves_the_surface_closed():
+    """VTK's decimation opens this one."""
+    part = GyroidCube(8, lattice_param=0.3, thresh1=-0.3, thresh2=0.3,
+                      voxel_size=0.25)
+    full = part.render_surface_mesh()
+    assert not mr.closure_report(full.decimate(0.9))['watertight']
+    for cache in (True, False):
+        mesh = part.render_surface_mesh(cache=cache,
+                                        target_reduction=0.9)
+        assert mr.closure_report(mesh)['watertight']
+
+
 # --- closure_report ---
 
 def test_a_tetrahedron_is_closed():
@@ -94,6 +173,20 @@ def test_near_points_count_as_one_only_within_the_tolerance():
     mesh = polydata(points, np.arange(12).reshape(-1, 3))
     assert mr.closure_report(mesh)['open_edges'] > 0
     assert mr.closure_report(mesh, tolerance=5e-3)['watertight']
+
+
+def test_a_narrow_gap_is_a_gap():
+    """A thousandth of a voxel is more than the rounding of coordinates."""
+    ball = Sphere(r=5, voxel_size=0.25).render_surface_mesh()
+    halves = [ball.clip_closed_surface(normal=n, origin=(0, 0, 0))
+              for n in ('z', '-z')]
+    apart = halves[0].translate((0, 0, -2.5e-4), inplace=False).merge(
+        halves[1], merge_points=False)
+    one = [mr.closure_report(h) for h in halves]
+    assert all(r['watertight'] for r in one)
+    both = mr.closure_report(apart)
+    assert both['nonmanifold_edges'] == 0
+    assert both['n_points'] == sum(r['n_points'] for r in one)
 
 
 def test_a_triangle_of_no_width_is_left_out():
@@ -159,6 +252,27 @@ def test_render_options_reach_the_mesh(lattice):
         mr.watertight_to_budget(lattice, target_tris=100, target_reduction=0.5)
 
 
+def test_a_finished_mesh_can_be_given_as_well(tmp_path, lattice):
+    """Such as a textured one, or one read back from a file."""
+    full = lattice.render_surface_mesh()
+    full.save(tmp_path / 'full.stl')
+    before = full.copy()
+    for mesh in (full, soup(full), pv.read(tmp_path / 'full.stl')):
+        small = mr.watertight_to_budget(mesh, target_tris=5000)
+        assert mr.closure_report(small)['watertight']
+        assert 4500 < small.n_cells <= 5000
+        assert small.volume == pytest.approx(full.volume, rel=0.02)
+    assert full == before
+    whole = mr.watertight_to_budget(full, target_tris=10 ** 7)
+    assert whole is not full and whole.n_cells == full.n_cells
+
+
+def test_a_finished_mesh_takes_no_render_options(sphere32):
+    with pytest.raises(TypeError, match='mc_stride'):
+        mr.watertight_to_budget(sphere32.render_surface_mesh(),
+                                target_tris=100, mc_stride=2)
+
+
 def test_an_empty_part_is_refused():
     nothing = Cube(3, voxel_size=0.25) - Cube(3, voxel_size=0.25)
     with pytest.raises(mr.BudgetError, match='empty'):
@@ -183,7 +297,9 @@ class Decimated:
 
 
 def holed(mesh, n=1):
-    return polydata(mesh.points, mesh.faces.reshape(-1, 4)[n:, 1:])
+    """Without the triangles around n points."""
+    faces = mesh.faces.reshape(-1, 4)[:, 1:]
+    return polydata(mesh.points, faces[(faces >= n).all(axis=1)])
 
 
 @pytest.fixture
@@ -220,7 +336,7 @@ def test_a_repair_that_loses_the_part_is_refused(ball, monkeypatch):
     crumb = Sphere(r=1, voxel_size=0.25).render_surface_mesh().decimate(0.8)
     assert mr.closure_report(crumb)['watertight']
     monkeypatch.setattr(mr, '_light_repair', lambda mesh: crumb)
-    with pytest.raises(mr.BudgetError, match=r'3 open and 0 .*repaired: 99.\d% of the volume lost'):
+    with pytest.raises(mr.BudgetError, match=r'\d open and 0 .*repaired: 99.\d% of the volume lost'):
         mr.watertight_to_budget(Decimated(full, [holed(good)]),
                                 target_tris=good.n_cells)
 
@@ -234,6 +350,14 @@ def test_a_closed_mesh_that_lost_volume_is_refused_unless_allowed(ball):
     assert mr.watertight_to_budget(
         Decimated(full, [thin]), target_tris=good.n_cells,
         max_volume_change=0.15) is thin
+
+
+def test_a_closed_mesh_that_gained_volume_is_refused(ball):
+    full, good = ball
+    with pytest.raises(mr.BudgetError, match='volume gained'):
+        mr.watertight_to_budget(
+            Decimated(full, [good.scale([1, 1, 1.1], inplace=False)]),
+            repair=False, target_tris=good.n_cells)
 
 
 def test_a_closed_mesh_is_not_decimated_further_or_repaired(ball, monkeypatch):

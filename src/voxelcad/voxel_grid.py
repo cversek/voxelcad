@@ -132,6 +132,12 @@ class VoxelGrid:
         return VoxelGrid._construct_new_bounding_grid(self,other,xlim,ylim,zlim)
 
 
+    def overlaps(self, other):
+        """True if the two boxes share some volume."""
+        return all(max(a[0], b[0]) < min(a[1], b[1]) for a, b in (
+            (self.xlim, other.xlim), (self.ylim, other.ylim),
+            (self.zlim, other.zlim)))
+
     def __and__(self, other): #intersection
         #maximin, minimax
         xlim = (max(self.xlim[0],other.xlim[0]),

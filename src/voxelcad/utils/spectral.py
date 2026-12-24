@@ -88,6 +88,10 @@ def compute_butterworth_kernel(order=4, cutoff=0.25, radius=3):
         np.round(kernel_f32 * 256).astype(np.int16),
         -128, 127
     ).astype(np.int8)
+    # An odd sum: weights of samples that are +1 or -1 then never add up to 0.
+    # A field of exactly 0 at a sample can leave the surface open there.
+    if int(kernel_i8.sum()) % 2 == 0:
+        kernel_i8[r, r, r] -= 1
 
     return {
         'float32': kernel_f32,
