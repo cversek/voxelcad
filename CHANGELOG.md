@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `voxelcad.mesh_texture.displace_texture()` puts a fine faceted relief on a
   finished mesh: `cube_corner`, `pyramid` or `octahedron`, in one tier or
   several. It moves points and adds no triangle, so a closed mesh stays closed.
+  In inner corners, gaps and thin walls the relief is made lower, so that the
+  sides don't pass through each other.
 - `voxelcad.mesh_repair`: `closure_report()` counts what keeps a mesh from
   being closed, and `watertight_to_budget()` gives a closed mesh of a part under
   a number of triangles or a file size.

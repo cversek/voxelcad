@@ -10,9 +10,10 @@ Texture last but for decimation: flat facets decimate well.  Decimation can
 open a few edges, so do it with `voxelcad.mesh_repair.watertight_to_budget`,
 which takes the finished mesh.
 
-Where two parts of a surface lie closer than the heights, moved points can meet
-or cross.  An edge then may have four triangles: look with
-`voxelcad.mesh_repair.closure_report` before the file goes out.
+Where two parts of a surface lie closer than the heights, as in an inner corner,
+a gap or a thin wall, the relief is made lower so that they don't cross.  A few
+triangles still can at an edge sharper than they are long, such as where the
+outside of a lattice cuts its walls.  `closure_report` doesn't see that.
 """
 import warnings
 from typing import NamedTuple
@@ -25,6 +26,13 @@ from voxelcad.mesh_repair import _welded
 EDGES_PER_PERIOD = 4
 #: Times that the relief in an inner corner is eased; a dozen are enough
 MOST_EASING = 60
+#: Share of the way to the middle between two sides that a point may move
+ROOM = 0.9
+#: Times that a ball is made smaller to find that middle; ten are enough
+MOST_BALLS = 40
+#: Points whose normals differ by less than this cosine (26 degrees) are on
+#: one side of the part
+ONE_SIDE = 0.9
 #: Share of the relief that may be eased without a word
 MUCH_EASED = 0.05
 
@@ -113,8 +121,8 @@ def _height(points, normals, tier, primitive):
     """
     if not tier.period > 0:
         raise ValueError(f"The period must be positive, not {tier.period}")
-    if not tier.amplitude >= 0:
-        raise ValueError(f"The amplitude must not be negative "
+    if not 0 <= tier.amplitude < np.inf:
+        raise ValueError(f"The amplitude must be a number and not negative "
                          f"({tier.amplitude}); sign=-1 cuts the pattern in")
     if not np.isfinite(tier.phase):
         raise ValueError(f"The phase must be a number, not {tier.phase}")
@@ -159,12 +167,49 @@ def _calm(normals, neighbours, times=10):
     return normals
 
 
+def _kept_apart(points, normals, move):
+    """The moves, made smaller where they would reach another side of the part.
+
+    The largest ball that touches the surface at a point, on the side it moves
+    to, and holds no point of another side has its middle half-way between the
+    two.  Neither side can cross the other if both stay short of that.
+
+    Points around that face the same way don't count: they are the same side,
+    and rough as a mesh from voxels is, they would leave room for no ball.
+    """
+    from scipy.spatial import cKDTree
+    most = 1.01 * np.abs(move).max(initial=0) / ROOM
+    todo = np.flatnonzero(move)
+    if not len(todo):
+        return move
+    tree = cKDTree(points)
+    nearest = np.arange(1, min(8, len(points)) + 1)
+    room = np.full(len(points), most)
+    for _ in range(MOST_BALLS):
+        way = normals[todo] * np.sign(move[todo, None])
+        far, near = tree.query(points[todo] + way * room[todo, None], nearest)
+        to = points[near] - points[todo, None]
+        ahead = np.einsum('ijk,ik->ij', to, way)
+        alike = np.einsum('ijk,ik->ij', normals[near], normals[todo])
+        inside = (alike < ONE_SIDE) & (ahead > 0) & (
+            far < room[todo, None] * (1 - 1e-6))
+        some = np.flatnonzero(inside.any(axis=1))
+        if not len(some):
+            break
+        first = inside[some].argmax(axis=1)
+        to, ahead = to[some, first], ahead[some, first]
+        todo = todo[some]
+        # The ball through that point which still touches the surface here
+        room[todo] = np.einsum('ij,ij->i', to, to) / (2 * ahead)
+    return np.sign(move) * np.minimum(np.abs(move), ROOM * room)
+
+
 def _eased(points, faces, normals, move, neighbours):
     """The moves, made smaller where a triangle would turn over.
 
-    In an inner corner the normals run together, and the relief of the two
-    sides would pass through each other.  The points around are eased by half
-    as much or less, or those between would stand out as spikes.
+    That happens on one side of a part, where the normals run together or the
+    relief is steep.  The points around are eased by half as much or less, or
+    those between would stand out as spikes.
     """
     before = _across(points, faces)
     size = np.linalg.norm(before, axis=1)
@@ -199,13 +244,15 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
         PyVista PolyData with the same points in the same order, moved, and
         the data that came with the mesh, except its normals, which are not
         those of the new surface.  No point moves further than the sum
-        of the amplitudes, and points in inner corners move less, where a
+        of the amplitudes.  Points move less where they would reach another
+        side of the part, as in inner corners, gaps and thin walls, or where a
         triangle would turn over.
 
     Warns:
-        UserWarning if much of the relief had to be eased, or if the triangles are too large for a period: the facets
-        then come out blurred or as a pattern of their own.  Render the mesh
-        from smaller voxels, and decimate after texturing, not before.
+        UserWarning if much of the relief had to be eased, or if the triangles
+        are too large for a period: the facets then come out blurred or as a
+        pattern of their own.  Render the mesh from smaller voxels, and
+        decimate after texturing, not before.
     """
     if primitive not in PRIMITIVES:
         raise ValueError(f"Unknown primitive {primitive!r}. Use "
@@ -227,6 +274,7 @@ def displace_texture(mesh, tiers, primitive="cube_corner", in_place=False):
     for tier in tiers:
         move += tier.sign * _height(points, normals, tier, primitive)
     wanted = np.abs(move).sum()
+    move = _kept_apart(points, normals, move)
     move = _eased(points, faces, normals, move, neighbours)
     if np.abs(move).sum() < (1 - MUCH_EASED) * wanted:
         warnings.warn(
