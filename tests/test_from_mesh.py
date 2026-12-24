@@ -1,4 +1,6 @@
 """VoxelModel.from_mesh: a closed surface turned into voxels."""
+import warnings
+
 import numpy as np
 import pytest
 import pyvista as pv
@@ -156,6 +158,27 @@ def test_a_wall_on_voxel_centers_comes_back_flat(turn, far):
         seen.append(got[on][0])
     # Two opposite walls: one is filled and one not, so the width is right
     assert all(seen[i] != seen[i + 3] for i in range(3))
+
+
+@pytest.mark.parametrize("far, voxel_size", [(20000, 0.2), (500000, 0.1)])
+def test_a_part_in_double_precision_keeps_its_place_anywhere(far, voxel_size):
+    """Found by THM: it lay up to 6 voxels off."""
+    middle = far + 0.03
+    box = pv.Cube(x_length=2, y_length=2, z_length=2)
+    points = np.asarray(box.points, float) + [middle, 0, 0]
+    box = pv.PolyData(points, box.faces)
+    assert box.points.dtype == float
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        model = VoxelModel.from_mesh(box, voxel_size=voxel_size)
+    lay = centers(model)[filled(model).ravel()]
+    np.testing.assert_allclose(lay.mean(axis=0), [middle, 0, 0],
+                               atol=0.51 * voxel_size)
+    # In single precision that is not known, and it says so
+    if far == 500000:
+        box.points = points.astype('float32')
+        with pytest.warns(UserWarning, match='near the origin'):
+            VoxelModel.from_mesh(box, voxel_size=voxel_size)
 
 
 def test_a_cavity_stays_empty_and_pieces_stay_apart():

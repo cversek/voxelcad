@@ -17,6 +17,7 @@ the same side.  Moved as one, it stays closed.
 """
 import numpy as np
 
+from voxelcad import inputs
 from voxelcad.mesh_3mf import _sharing_points
 from voxelcad.mesh_repair import _said
 
@@ -129,8 +130,15 @@ def fill(mesh, grid):
     # In voxels, with their centers at whole numbers
     points = np.asarray(mesh.points, dtype=float)
     # Far from the origin the last digit of a point is a larger step
-    step = (np.spacing(np.abs(points).max().astype('float32')) / size).max()
-    points = (points - low) / size - 0.5 - NUDGE * max(1, 5000 * step)
+    known = np.float32 if (points == points.astype(np.float32)).all() else float
+    digit = float(np.spacing(known(np.abs(points).max())))
+    nudge = NUDGE * max(1, 5000 * (digit / size).max())
+    if nudge.max() > 0.5:
+        inputs.warn(
+            f"So far from the origin the points of this mesh are known to "
+            f"{digit:.2g} only, in single precision, and the part can lie "
+            f"{nudge.max():.1f} voxels off. Move the mesh near the origin first.")
+    points = (points - low) / size - 0.5 - nudge
     middle = points.mean(axis=0)
     corners = points[faces] - middle
     if np.einsum('ij,ij->', corners[:, 0],
