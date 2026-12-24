@@ -16,6 +16,8 @@ from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
 from voxelcad.mesh_fill import fill
 from voxelcad.mesh_repair import decimate, largest_piece, save_stl
 from voxelcad.mesh_3mf import read_3mf, save_3mf
+from voxelcad.exact_mesh import onto_shape
+from voxelcad.shape_tree import has_exact, shape_of
 from voxelcad.offset import need_scipy, offset_field, smooth_samples
 from voxelcad.voxel_grid import VoxelGrid, UniformGrid, box_after
 
@@ -399,6 +401,17 @@ class VoxelModel:
         """The shape as functions, see shape_tree, or None if it has none."""
         return None
 
+    def _check_exact(self, isovalue):
+        """Refuse exact=True where it can't be kept."""
+        if isovalue != 0.0:
+            raise ValueError("exact=True gives the surface of the part itself, "
+                             "and isovalue moves it off that: use one of them")
+        if not has_exact(shape_of(self)):
+            raise ValueError(
+                "exact=True needs a part made of shapes, such as Cube or "
+                "Cylinder, and this one is only voxels: an array, an imported "
+                "mesh, or voxel_data set by hand. Leave exact out")
+
     def _unpack_volume(self):
         """Unpack stored uint8 data back to bool array with original shape (F-order)."""
         n = int(np.prod(self._voxel_shape))
@@ -683,7 +696,8 @@ class VoxelModel:
                                 lowpass_order=4,
                                 cache=True, only_largest_component=False,
                                 target_reduction=0.0, mc_stride=1,
-                                method='auto', filter_first=None):
+                                method='auto', filter_first=None,
+                                exact=False):
         """Extract smooth surface mesh from binary voxel volume.
 
         Two methods available:
@@ -726,6 +740,11 @@ class VoxelModel:
                 those that are kept: thin walls and gaps can fall between
                 them. Method 'cdt' has no such choice, except for an offset
                 surface.
+            exact: If True, move the mesh onto the shapes the part was made
+                of: flat faces come out flat, edges sharp and rims round. What
+                is only voxels, such as an array or an imported mesh, stays as
+                it is, and so does a place where the shapes are finer than the
+                samples. ValueError if nothing in the part is a shape.
 
         Returns:
             PyVista PolyData surface mesh.
@@ -743,6 +762,8 @@ class VoxelModel:
                        target_reduction, mc_stride)
         filter_first = _filters_first(filter_first, method, isovalue,
                                       mc_stride, lowpass_cutoff)
+        if exact:
+            self._check_exact(isovalue)
         if method == 'auto':
             method = 'fast_smooth' if isovalue == 0.0 else 'cdt'
         if method == 'fast_smooth' and isovalue != 0.0:
@@ -755,6 +776,10 @@ class VoxelModel:
         # A mesh handed to the model, not made here, has no options to compare
         supplied = (self.pv_surf is not None
                     and self.pv_surf is not self._surf_cache.get('mesh'))
+        if exact and cache and supplied:
+            raise ValueError("This model holds a mesh that was given to it, in "
+                             "pv_surf. exact=True needs one made here: add "
+                             "cache=False")
         # Ensure volume is rendered
         if self.voxel_data is None and not (cache and supplied):
             self.render_volume()
@@ -762,7 +787,7 @@ class VoxelModel:
         # applied to the cached mesh.
         options = (method, float(isovalue), float(lowpass_cutoff),
                    lowpass_order, mc_stride, bool(only_largest_component),
-                   filter_first)
+                   filter_first, bool(exact))
         if cache and self.pv_surf is not None and (
                 supplied or (self._surf_cache['options'] == options
                              and self._surf_cache['voxels'] is self.voxel_data
@@ -1041,6 +1066,16 @@ class VoxelModel:
                         f"in {time.time()-_t0:.2f} s")
         if stats is not None:
             check_mesh(stats, self.grid, mc_stride, filter_first)
+        if exact and pv_surf.n_cells > 0:
+            _t0 = time.time()
+            points, faces = onto_shape(
+                np.asarray(pv_surf.points),
+                pv_surf.faces.reshape(-1, 4)[:, 1:], shape_of(self),
+                self.grid.voxel_size_vector.astype('float64') * mc_stride)
+            pv_surf = pv.PolyData(points, np.column_stack(
+                [np.full(len(faces), 3), faces]))
+            LOGGER.info(f"\t...moved onto the shapes in "
+                        f"{time.time()-_t0:.2f} s ({pv_surf.n_cells} tris)")
         # Cache the full-resolution mesh before decimation
         if cache:
             self.pv_surf = pv_surf
@@ -1250,6 +1285,7 @@ class VoxelModel:
             compute_normals = kwargs.pop('compute_normals', True)
             method = kwargs.pop('method', 'auto')
             filter_first = kwargs.pop('filter_first', None)
+            exact = kwargs.pop('exact', False)
             if kwargs:
                 raise TypeError(f"export() has no option "
                                 f"{', '.join(map(repr, sorted(kwargs)))}")
@@ -1260,6 +1296,8 @@ class VoxelModel:
                            target_reduction, mc_stride)
             filter_first = _filters_first(filter_first, method, isovalue,
                                           mc_stride, lowpass_cutoff)
+            if exact:
+                self._check_exact(isovalue)
             # Lazy render guard — fused path needs packed voxel_data
             if self.voxel_data is None:
                 self.render_volume()
@@ -1279,7 +1317,7 @@ class VoxelModel:
             )
             # What needs the mesh itself goes through render_surface_mesh
             streams = (isovalue == 0.0 and target_reduction == 0.0
-                       and not only_largest)
+                       and not only_largest and not exact)
             if (use_fused_packed or use_fused_cdt) and streams:
                 _t0 = time.time()
                 from voxelcad.utils.spectral import compute_butterworth_kernel
@@ -1330,6 +1368,7 @@ class VoxelModel:
                     mc_stride=mc_stride,
                     method=method,
                     filter_first=filter_first,
+                    exact=exact,
                 )
                 _t0 = time.time()
                 LOGGER.info(f"\tsaving STL ({surf_mesh.n_cells} tris)...")

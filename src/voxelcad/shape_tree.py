@@ -10,6 +10,8 @@ only where the part ends, but which of all the surfaces ends it there.
 What has no function, such as an array of voxels, is a `Voxels` leaf: it tells
 in from out, roughly, and its surface can't be moved to.
 """
+import copy
+
 import numpy as np
 
 #: Points looked at together: neighbors, so that only shapes near them count
@@ -43,7 +45,6 @@ class Leaf:
 
     def placed(self, to_own):
         """The leaf, moved: to_own leads from the new place to the present."""
-        import copy
         moved = copy.copy(self)
         moved.to_own = self.to_own @ to_own
         return moved
