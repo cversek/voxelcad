@@ -62,6 +62,27 @@ def test_voxels_put_in_by_hand_outside_the_shape_count():
     assert volume(~ball) == 0
 
 
+@pytest.mark.parametrize('use_cython', [True, False])
+@pytest.mark.parametrize('layers', [1, 2, 5])
+@pytest.mark.parametrize('axis', [0, 1, 2])
+def test_an_array_full_to_its_edge_keeps_its_size(use_cython, layers, axis,
+                                                  monkeypatch):
+    """It grew by up to a voxel towards low x, y and z, and a single layer was
+    1 mm thick."""
+    monkeypatch.setattr('voxelcad.environment.use_cython', use_cython)
+    shape = [6, 6, 6]
+    shape[axis] = layers
+    part = VoxelModel(
+        grid=VoxelGrid(*((1, 1 + 0.4*n) for n in shape), voxel_size=0.4),
+        voxel_data=np.ones(shape, dtype=bool))
+    true, block = np.prod(shape) * 0.4**3, Cube(8, voxel_size=0.1, center=True)
+    assert volume(part & block) == pytest.approx(true, rel=1e-5)
+    assert volume(block - part) == pytest.approx(512 - true, rel=1e-5)
+    assert volume(part.rotate_z(180)) == pytest.approx(true, rel=1e-5)
+    assert volume(part.translate([0.13, -5, 2]) | block.translate(
+        [20, 0, 0])) == pytest.approx(true + 512, rel=2e-3)
+
+
 # --- the mesh of cubes ------------------------------------------------------
 
 def test_the_volume_mesh_lies_where_the_surface_does():

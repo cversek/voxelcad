@@ -600,7 +600,11 @@ class VoxelModel:
             return self._render_numpy(grid, M4inv)
         src_data = self.render_volume()
         src_rx, src_ry, src_rz = [int(r) for r in self.grid.res_vector]
-        src_xcc, src_ycc, src_zcc = self.grid.compute_cell_center_ranges()
+        # Two centers give the step, also where there is one layer only
+        src_xcc, src_ycc, src_zcc = (
+            np.append(at, at + step).astype(at.dtype) if len(at) == 1 else at
+            for at, step in zip(self.grid.compute_cell_center_ranges(),
+                                self.grid.voxel_size_vector))
         dst_xcc, dst_ycc, dst_zcc = grid.compute_cell_center_ranges()
         return resample_and_pack(
             src_xcc, src_ycc, src_zcc, src_data,
@@ -619,9 +623,10 @@ class VoxelModel:
         src_x0 = float(src_xcc[0])
         src_y0 = float(src_ycc[0])
         src_z0 = float(src_zcc[0])
-        src_dx = float(src_xcc[1] - src_xcc[0]) if src_rx > 1 else 1.0
-        src_dy = float(src_ycc[1] - src_ycc[0]) if src_ry > 1 else 1.0
-        src_dz = float(src_zcc[1] - src_zcc[0]) if src_rz > 1 else 1.0
+        src_dx, src_dy, src_dz = (
+            float(at[1] - at[0]) if len(at) > 1 else float(step)
+            for at, step in zip((src_xcc, src_ycc, src_zcc),
+                                self.grid.voxel_size_vector))
 
         dst_rx, dst_ry, dst_rz = [int(r) for r in grid.res_vector]
         V = np.zeros((dst_rx, dst_ry, dst_rz), dtype='bool', order='F')
@@ -637,7 +642,7 @@ class VoxelModel:
                 Zp = np.full_like(X_2d, z_val)
 
             # Nearest-neighbor index into source grid (cell-center-based,
-            # matches Cython resample_and_pack: (long long)((x-x0)/dx + 0.5))
+            # matches Cython resample_and_pack: floor((x-x0)/dx + 0.5))
             I = np.floor((Xp - src_x0) / src_dx + 0.5).astype('int')
             J = np.floor((Yp - src_y0) / src_dy + 0.5).astype('int')
             K_idx = np.floor((Zp - src_z0) / src_dz + 0.5).astype('int')

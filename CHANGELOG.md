@@ -36,6 +36,7 @@ What the voxels are:
 - A part of a whole number of voxels no longer gets one more on each axis. It did at 0.35, 0.7 and 0.9 mm nearly always, since the voxel size is kept in single precision: a 2.1 mm cube of 0.7 mm voxels came out 17 % too large at `mc_stride=1`.
 - With three different voxel sizes, a part keeps its size too. The room around it was one voxel of the x axis on every axis, and a cube of 4 mm with `voxel_size=(0.1, 0.2, 0.05)` came out 4.2 mm wide in y.
 - Voxels that you put into `voxel_data` of a shape are the part in transforms and booleans as well. `edited.translate(...)` and `edited | other` gave the shape as it was before.
+- An array or an imported mesh that is filled up to the edge of its grid keeps its size when it is turned or combined. With the compiled kernel it grew by up to a voxel towards low x, y and z: a block of 8 mm^3 came out as 12.2. And an array of one layer came out 1 mm thick, whatever its voxel size.
 - `phi` moves the pattern of `WigglyGyroidCube` and `HyperWigglyGyroidCube`, as it does for `GyroidCube`. It had no effect there. With the default of 0 the parts stay the same.
 
 ### Your code may break

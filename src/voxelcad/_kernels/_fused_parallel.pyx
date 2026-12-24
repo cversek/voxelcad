@@ -16,7 +16,7 @@ Output is bit-compatible with np.packbits(V.ravel(order='F')).
 import os
 import numpy as np
 cimport numpy as np
-from libc.math cimport cos, sin, fabs, sqrt, pow as cpow
+from libc.math cimport cos, sin, fabs, floor, sqrt, pow as cpow
 from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
 from libc.string cimport memset, memcpy
 from libc.stdlib cimport malloc, realloc, free
@@ -1020,9 +1020,9 @@ def resample_and_pack(
     cdef double src_x0 = src_x[0]
     cdef double src_y0 = src_y[0]
     cdef double src_z0 = src_z[0]
-    cdef double src_dx = src_x[1] - src_x[0] if src_rx > 1 else 1.0
-    cdef double src_dy = src_y[1] - src_y[0] if src_ry > 1 else 1.0
-    cdef double src_dz = src_z[1] - src_z[0] if src_rz > 1 else 1.0
+    cdef double src_dx = src_x[1] - src_x[0] if src_x.shape[0] > 1 else 1.0
+    cdef double src_dy = src_y[1] - src_y[0] if src_y.shape[0] > 1 else 1.0
+    cdef double src_dz = src_z[1] - src_z[0] if src_z.shape[0] > 1 else 1.0
     cdef int has_transform = M4inv is not None
 
     cdef int i, j, k
@@ -1050,9 +1050,9 @@ def resample_and_pack(
                     yp = y
                     zp = z
                 # Nearest-neighbor index in source grid
-                si = <long long>((xp - src_x0) / src_dx + 0.5)
-                sj = <long long>((yp - src_y0) / src_dy + 0.5)
-                sk = <long long>((zp - src_z0) / src_dz + 0.5)
+                si = <long long>floor((xp - src_x0) / src_dx + 0.5)
+                sj = <long long>floor((yp - src_y0) / src_dy + 0.5)
+                sk = <long long>floor((zp - src_z0) / src_dz + 0.5)
                 # Bounds check + bit lookup in F-order packed array
                 if 0 <= si < src_rx and 0 <= sj < src_ry and 0 <= sk < src_rz:
                     src_lin = si + sj * src_rx + sk * src_slice_bits
