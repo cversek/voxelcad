@@ -329,7 +329,7 @@ def evaluate_and_pack_cube(
                     yp = M4inv[1,0]*x + M4inv[1,1]*y + M4inv[1,2]*z + M4inv[1,3]
                     zp = M4inv[2,0]*x + M4inv[2,1]*y + M4inv[2,2]*z + M4inv[2,3]
                     if fabs(xp - cx) <= half_sx and fabs(yp - cy) <= half_sy and fabs(zp - cz) <= half_sz:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         for k in prange(rz, nogil=True, num_threads=n_threads,
@@ -344,7 +344,7 @@ def evaluate_and_pack_cube(
                 for i in range(rx):
                     x = xcc[i]
                     if fabs(x - cx) <= half_sx:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -406,7 +406,7 @@ def evaluate_and_pack_sphere(
                     dy = yp - cy
                     dz = zp - cz
                     if dx * dx + dy * dy + dz * dz <= r_sq:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         for k in prange(rz, nogil=True, num_threads=n_threads,
@@ -423,7 +423,7 @@ def evaluate_and_pack_sphere(
                 for i in range(rx):
                     dx = xcc[i] - cx
                     if dx * dx + dy_sq + dz_sq <= r_sq:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -492,7 +492,7 @@ def evaluate_and_pack_cylinder(
                     dy = yp - cy
                     dist_sq = dx * dx + dy * dy
                     if dist_sq <= R_sq:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         for k in prange(rz, nogil=True, num_threads=n_threads,
@@ -511,7 +511,7 @@ def evaluate_and_pack_cylinder(
                     dx = xcc[i] - cx
                     dist_sq = dx * dx + dy * dy
                     if dist_sq <= R_sq:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -598,7 +598,7 @@ def evaluate_and_pack_gyroid(
                     sinZa = sin(zp * az + phi_z)
                     F = cosXa * sinYa + cosYa * sinZa + cosZa * sinXa - structure_param
                     if F > lo and F < hi:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         # Precompute per-axis trig arrays (axis-separable optimization)
@@ -636,7 +636,7 @@ def evaluate_and_pack_gyroid(
                         cos_y_v[j] * sin_z + \
                         cos_z * sin_x_v[i] - structure_param
                     if F > lo and F < hi:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -733,7 +733,7 @@ def evaluate_and_pack_wiggly_gyroid(
                     inside = ((Fw1 > thresh1) and (Fw1 < thresh2)) or \
                              ((Fw2 > thresh1) and (Fw2 < thresh2))
                     if inside:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         # Precompute per-axis trig arrays (axis-separable optimization)
@@ -802,7 +802,7 @@ def evaluate_and_pack_wiggly_gyroid(
                     inside = ((Fw1 > thresh1) and (Fw1 < thresh2)) or \
                              ((Fw2 > thresh1) and (Fw2 < thresh2))
                     if inside:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -908,7 +908,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
                     inside = ((Fw1 > thresh1) and (Fw1 < thresh2)) or \
                              ((Fw2 > thresh1) and (Fw2 < thresh2))
                     if inside:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
     else:
         # Precompute per-axis trig arrays (axis-separable optimization)
@@ -990,7 +990,7 @@ def evaluate_and_pack_hyperwiggly_gyroid(
                     inside = ((Fw1 > thresh1) and (Fw1 < thresh2)) or \
                              ((Fw2 > thresh1) and (Fw2 < thresh2))
                     if inside:
-                        lin_idx = i + j * rx + k * slice_bits
+                        lin_idx = i + <long long>j * rx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -1086,7 +1086,7 @@ def resample_and_pack(
                 if 0 <= si < src_rx and 0 <= sj < src_ry and 0 <= sk < src_rz:
                     src_lin = si + sj * src_rx + sk * src_slice_bits
                     if (src[src_lin >> 3] >> (7 - <int>(src_lin & 7))) & 1:
-                        lin_idx = i + j * drx + k * slice_bits
+                        lin_idx = i + <long long>j * drx + k * slice_bits
                         set_bit(out, lin_idx)
 
     return packed
@@ -1155,7 +1155,7 @@ cdef void _cdt_init(
                             <long long>(sj * stride) * rx +
                             <long long>(sk * stride) * full_slice)
                 if _read_packed_bit(packed, full_lin):
-                    dist[pi + pj * px + pk * pad_slice] = fg_val
+                    dist[pi + <long long>pj * px + pk * pad_slice] = fg_val
 
 
 cdef void _cdt_forward(signed char *d, int px, int py, int pz) noexcept nogil:
@@ -1169,11 +1169,11 @@ cdef void _cdt_forward(signed char *d, int px, int py, int pz) noexcept nogil:
         base_k = k * sxy
         base_km1 = (k - 1) * sxy
         for j in range(1, py - 1):
-            base_jk = j * px + base_k
-            base_jm1_k = (j - 1) * px + base_k
-            base_jm1_km1 = (j - 1) * px + base_km1
-            base_j_km1 = j * px + base_km1
-            base_jp1_km1 = (j + 1) * px + base_km1
+            base_jk = <long long>j * px + base_k
+            base_jm1_k = <long long>(j - 1) * px + base_k
+            base_jm1_km1 = <long long>(j - 1) * px + base_km1
+            base_j_km1 = <long long>j * px + base_km1
+            base_jp1_km1 = <long long>(j + 1) * px + base_km1
             for i in range(1, px - 1):
                 idx = i + base_jk
                 v = d[idx]
@@ -1222,11 +1222,11 @@ cdef void _cdt_backward(signed char *d, int px, int py, int pz) noexcept nogil:
         base_k = k * sxy
         base_kp1 = (k + 1) * sxy
         for j in range(py - 2, 0, -1):
-            base_jk = j * px + base_k
-            base_jp1_k = (j + 1) * px + base_k
-            base_jm1_kp1 = (j - 1) * px + base_kp1
-            base_j_kp1 = j * px + base_kp1
-            base_jp1_kp1 = (j + 1) * px + base_kp1
+            base_jk = <long long>j * px + base_k
+            base_jp1_k = <long long>(j + 1) * px + base_k
+            base_jm1_kp1 = <long long>(j - 1) * px + base_kp1
+            base_j_kp1 = <long long>j * px + base_kp1
+            base_jp1_kp1 = <long long>(j + 1) * px + base_kp1
             for i in range(px - 2, 0, -1):
                 idx = i + base_jk
                 v = d[idx]

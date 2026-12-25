@@ -165,6 +165,18 @@ class TestPastTwoBillion:
         assert (block.min(), block.max()) == (1, 5)
         assert d[n - 30, n - 25, n - 25] == -1
 
+    def test_a_single_layer(self):
+        """Its rows were counted in 32 bits as well."""
+        n = 46400
+        x = np.arange(n, dtype=float)
+        layer = k.evaluate_and_pack_cube(x, x, axis(1), n - 1., n - 1., 0.,
+                                         2.5, 2.5, 1.)
+        filled = np.flatnonzero(layer)
+        bits = np.unpackbits(layer[filled]).reshape(-1, 8)
+        at = (filled[:, None] * 8 + np.arange(8))[bits == 1]
+        want = np.arange(n - 3, n) + n * np.arange(n - 3, n)[:, None]
+        assert np.array_equal(at, want.ravel())
+
     def test_default_export(self, tmp_path):
         """More than two billion samples, of every second voxel each way."""
         part = Cube([2, 3, 4], voxel_size=0.1)
