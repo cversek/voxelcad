@@ -36,12 +36,11 @@ mold = Cylinder(h=MOLD_H, r=MOLD_R) - model.translate([0, 0, -2])
 
 
 def export(filename="gyroid_mold.stl", show=True):
-    print("Rendering surface model via EDT...")
-    model_surf = mold.render_surface_mesh_edt(only_largest_component=True)
-    model_surf.save(filename)
+    print("Rendering and exporting...")
+    mold.export(filename, mc_stride=1, only_largest_component=True)
     print(f"Saved: {filename}")
     if show:
-        model_surf.plot(color='white', show_edges=True)
+        mold.plot(mode="surf", color="white", mc_stride=1)
 
 
 if __name__ == "__main__":

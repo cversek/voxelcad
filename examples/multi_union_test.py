@@ -19,12 +19,11 @@ model = union_all(cubes)
 
 
 def export(filename="multi_union.stl", show=True):
-    print("Rendering surface model via EDT...")
-    model_surf = model.render_surface_mesh_edt()
-    model_surf.save(filename)
+    print("Rendering and exporting...")
+    model.export(filename, mc_stride=1)
     print(f"Saved: {filename}")
     if show:
-        model_surf.plot(color='white', show_edges=True)
+        model.plot(mode="surf", color="white", mc_stride=1, show_edges=True)
 
 
 if __name__ == "__main__":

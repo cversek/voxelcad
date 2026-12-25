@@ -1,134 +1,45 @@
 # Memory Model
 
-How VoxelCAD manages memory through streaming evaluation and packed storage.
+What rendering takes in memory, and why the loops look as they do.
 
-## The Problem: Vectorized Intermediates
+## Peak
 
-NumPy's vectorized operations allocate full intermediate arrays. For a 1024^3 sphere evaluation:
+| | Bytes for each voxel | 1024^3 |
+|---|---|---|
+| The packed voxels of a part | 1/8 | 128 MB |
+| Rendering a shape with the kernel | 1/8, the result alone | 128 MB |
+| Rendering a boolean | 3/8: two operands and their result. 1/8 more for each level of booleans on the right | 384 MB |
+| Rendering through NumPy | 9/8: a boolean array and the packed bits; for a boolean 11/8 | 1.2 GB |
+| `plot()`, `render_volume_mesh()` | 2 for the grid, and far more for the mesh of cubes | over 2 GB |
 
-```python
-# Each line allocates a full-volume array
-dx = X - cx           # 8 GB float64
-dy = Y - cy           # 8 GB float64
-dz = Z - cz           # 8 GB float64
-dist = dx**2 + dy**2 + dz**2  # 8 GB float64
-V = dist <= r**2      # 1 GB bool
-packed = np.packbits(V.ravel(order='F'))  # 128 MB uint8
-```
+`_check_fits` refuses a part before anything is allocated if this, or what the export adds (`VoxelModel._check_mesh_fits`), would take more than half of the free memory. That is what the system has left, or less under `ulimit -v` or in a container (`memory.py`). What an export takes: see [Time and Memory](../user/exporting.md#time-and-memory).
 
-Peak memory: ~25 GB for temporaries that exist only to produce 128 MB of output. At typical container limits (~8 GB), this triggers the OOM killer.
+## One Pass, No Arrays Between
 
-## Solution: Fused Evaluate-and-Pack
-
-Cython kernels evaluate geometry, threshold, and bit-pack in a single pass. The intermediate bool array never exists.
-
-**Pattern** (`_fused_parallel.pyx`):
+NumPy would compute coordinates, distances and comparisons each as an array of the whole grid. The kernels do it all for one voxel and set its bit:
 
 ```cython
-packed = np.zeros(total_bytes, dtype=np.uint8)  # Only allocation: 128 MB
-cdef unsigned char *out = &packed_view[0]
-
-for k in prange(rz, nogil=True, num_threads=actual_threads):
+for k in prange(rz, nogil=True, num_threads=n_threads, schedule='static', chunksize=each):
     for j in range(ry):
         for i in range(rx):
-            # Evaluate geometry (few arithmetic ops)
-            if geometry_test(x, y, z):
-                # Pack directly into output byte
+            if inside(x, y, z):
                 set_bit(out, i + j * rx + k * slice_bits)
 ```
 
-Peak memory: the output array only (~128 MB at 1024^3). No temporaries.
+The NumPy path goes slice by slice in z (`VoxelGrid.iter_slices()`), so only two-dimensional arrays of coordinates are needed: about 10 for a ball and 20 for a wiggly gyroid, of 8 bytes for each voxel of a slice. The check leaves them out. The boolean array is made in packed order (`order='F'`); in the other order `ravel` would copy it.
 
-## NumPy Fallback: Slice Streaming
+## Threads
 
-When Cython is unavailable, the NumPy path reduces memory by iterating Z-slices instead of allocating the full 3D volume:
+- Threads share out the slices in z, and each writes [its own bytes](storage-format.md#order). Where `rx * ry` is not a multiple of eight two slices share a byte, so `_slices_each()` gives each thread 2, 4 or 8 slices at a time: together those end with a byte.
+- `_get_optimal_threads()` takes the performance cores that `super_utils` reports, or without that package every CPU. `voxelcad.threads.thread_limit()` reads `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT` at each call, and no kernel takes more, whatever number it is given. A new loop must name its number of threads, from this function.
+- The fused export smooths one slice while marching cubes works on the one before. `_share_export_threads()` divides the threads between the two. With a limit of one they take turns.
 
-```python
-V = np.zeros((rx, ry, rz), dtype='bool')  # 1 GB at 1024^3
-for X_2d, Y_2d, z_val, k in grid.iter_slices():
-    V[:, :, k] = geometry_test(X_2d, Y_2d, z_val)
-return np.packbits(V.ravel(order='F'), bitorder='big')
-```
+## Skipping
 
-`iter_slices()` (`voxel_grid.py:98-111`) pre-allocates 2D meshgrids (`X_2d`, `Y_2d`) once and reuses them for each Z level. Memory: O(rx * ry) for the meshgrid, plus the full output bool array.
+Without a transform the kernels leave out slices and rows that the shape does not reach. With one they can't: x, y and z are mixed.
 
-This is worse than Cython (1 GB bool still allocated) but better than full 3D vectorization (no 8 GB float64 intermediates).
+The gyroid's sines and cosines depend on one axis each. Without a transform they are computed once for each axis, which leaves a few multiplications and additions for each voxel.
 
-## Separable Precomputation
+## Measuring
 
-Gyroid kernels exploit axis-separable trig to eliminate per-voxel trig calls (`_fused_parallel.pyx:386-421`):
-
-```cython
-# Before prange: O(rx + ry) trig evaluations
-for i in range(rx):
-    cos_x_arr[i] = cos(xcc[i] * ax + phi_x)
-    sin_x_arr[i] = sin(xcc[i] * ax + phi_x)
-for j in range(ry):
-    cos_y_arr[j] = cos(ycc[j] * ay + phi_y)
-    sin_y_arr[j] = sin(ycc[j] * ay + phi_y)
-
-# Inside prange: 3 multiplies + 2 adds per voxel, zero trig
-for k in prange(rz, ...):
-    cos_z = cos(zcc[k] * az + phi_z)  # 1 trig per Z-slice
-    for j in range(ry):
-        for i in range(rx):
-            F = cos_x[i]*sin_y[j] + cos_y[j]*sin_z + cos_z*sin_x[i]
-```
-
-At 1024^3, this replaces 6 billion trig calls with ~2048 trig calls plus 3 billion multiply-adds. Memory cost: two arrays of size `rx` and two of size `ry` (~16 KB total at 1024).
-
-This optimization only works when the transform is identity (axis-aligned). With arbitrary M4inv, coordinates could be coupled, so the full trig evaluation runs per-voxel.
-
-## OpenMP Parallelization
-
-All Cython kernels parallelize over the Z-axis:
-
-```cython
-for k in prange(rz, nogil=True, num_threads=actual_threads, schedule='static'):
-```
-
-**Thread safety**: each Z-slice writes to a disjoint byte range in the output array (because F-order makes Z-slices contiguous). No locks or atomics needed.
-
-**Thread count**: auto-detected via `_get_optimal_threads()`. On Apple Silicon, this targets P-cores only (E-cores cause cross-cluster cache coherency overhead).
-
-**Edge case**: when `slice_bits % 8 != 0`, slices share byte boundaries. The kernel falls back to single-threaded to avoid data races.
-
-## Early-Exit Optimizations
-
-Without transforms, geometry kernels skip entire slices or rows:
-
-```cython
-# Sphere: skip Z-slices outside radius
-dz_sq = (zcc[k] - cz) * (zcc[k] - cz)
-if dz_sq > r_sq:
-    continue
-
-# Cube: skip Y-rows outside bounds
-if fabs(ycc[j] - cy) > half_sy:
-    continue
-```
-
-For a sphere occupying 10% of its bounding box, this skips ~90% of iterations. With M4inv, axis-aligned pruning isn't possible — the transform couples all axes.
-
-## Scaling Laws
-
-| Resolution | Packed Output | Cython Peak | NumPy Peak | Vectorized Peak |
-|------------|--------------|-------------|------------|-----------------|
-| 64^3 | 32 KB | 32 KB | 262 KB | ~2 MB |
-| 256^3 | 2 MB | 2 MB | 16 MB | ~130 MB |
-| 512^3 | 16 MB | 16 MB | 128 MB | ~1 GB |
-| 1024^3 | 128 MB | 128 MB | 1 GB | ~8 GB |
-
-Cython peak equals the output size — no overhead. NumPy peak includes the bool volume. Vectorized peak includes float64 intermediates (distance arrays, etc.).
-
-## Profiling Integration
-
-Rendering paths are instrumented with `TIMING_START`/`TIMING_END` from `voxelcad.debug`:
-
-```python
-TIMING_START("sphere_render_cython")
-result = evaluate_and_pack_sphere(...)
-TIMING_END("sphere_render_cython")
-```
-
-These are lightweight wrappers that record wall-clock time when enabled. See the performance guide for usage.
+`TIMING_START(label)` and `TIMING_END(label)` from `voxelcad.debug` stand around the steps of rendering. They do nothing unless `super_utils` is installed and the log level is below WARNING: set `VOXELCAD_LOG_LEVEL=INFO` before starting Python.

@@ -29,5 +29,5 @@ print("Rendering and exporting transforms demo...")
 model.export("transforms_demo.stl")
 print("Saved: transforms_demo.stl")
 
-# Visualize the smooth EDT surface
+# Visualize the smooth surface
 model.plot(mode="surf")

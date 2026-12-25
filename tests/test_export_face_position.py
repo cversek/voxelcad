@@ -87,14 +87,29 @@ def expected_faces(model, stride):
 def test_faces_midway_between_samples(kw, missing, stride, tmp_path,
                                       monkeypatch):
     """Tighter than the sampling limit: the sampling itself is accounted for,
-    so a constant shift of a fraction of a strided voxel fails."""
+    so a constant shift of a fraction of a strided voxel fails.  Only where the
+    samples are taken first: the default lies closer to the box than this."""
     m = _box()
     vmin, vmax = _export_bbox(m, tmp_path, monkeypatch, missing,
-                              mc_stride=stride, **kw)
+                              mc_stride=stride, filter_first=False, **kw)
     lo, hi = expected_faces(m, stride)
     tol = 0.16 * stride * VS
     assert np.all(np.abs(vmin - lo) <= tol), (vmin - lo, tol)
     assert np.all(np.abs(vmax - hi) <= tol), (vmax - hi, tol)
+
+
+@strides
+@pytest.mark.parametrize("kw,missing", [p[1:] for p in PATHS[:3]],
+                         ids=[p[0] for p in PATHS[:3]])
+def test_faces_when_every_voxel_is_smoothed(kw, missing, stride, tmp_path,
+                                            monkeypatch):
+    """Closer than half a stride, wherever the box falls on the samples."""
+    for shift in (0, 0.25, 0.5, 0.75):
+        by = shift * stride * VS
+        vmin, vmax = _export_bbox(_box().translate([by, 0, 0]), tmp_path,
+                                  monkeypatch, missing, mc_stride=stride, **kw)
+        off = np.concatenate([vmin - LO, vmax - HI]) - [by, 0, 0, by, 0, 0]
+        assert np.abs(off).max() <= {1: 0.2, 2: 0.4, 3: 0.9, 4: 1.3}[stride] * VS
 
 
 def test_default_export_of_a_centered_cube(tmp_path, monkeypatch):
@@ -142,3 +157,36 @@ def test_cdt_grid_samples_sit_at_voxel_centers(stride):
     half = stride * VS / 2
     assert np.allclose(pts.min(axis=0), lo + half, atol=1e-4)
     assert np.allclose(pts.max(axis=0), hi - half, atol=1e-4)
+
+
+@pytest.mark.parametrize("stride", [0, -1, 1.5, float('nan')])
+def test_cdt_grid_refuses_a_stride_that_makes_no_sense(stride):
+    """0 ended Python itself, and 1.5 gave a part of twice the size."""
+    with pytest.raises(ValueError, match="mc_stride"):
+        Cube(4, voxel_size=0.5).render_cdt_grid(mc_stride=stride)
+
+
+@pytest.mark.parametrize("stride", [1, 2])
+def test_cdt_grid_gives_true_distances(stride):
+    """It counted steps: too few for flat voxels, too short on a slant, and
+    never more than 127."""
+    def off(part, true):
+        grid = part.render_cdt_grid(mc_stride=stride)
+        near = np.abs(true(grid.points)) < 12
+        return np.abs(grid["cdt_distance"] - true(grid.points))[near].max()
+
+    step = 0.2 * stride
+    ball = Sphere(r=8, voxel_size=0.2)
+    assert off(ball, lambda p: 8 - np.linalg.norm(p, axis=1)) < step
+    flat = Cube([20, 20, 10], center=True, voxel_size=[0.4, 0.4, 0.8])
+
+    def box(p):
+        out = np.abs(p) - [10, 10, 5]
+        return -np.linalg.norm(out.clip(0), axis=1) - out.max(axis=1).clip(
+            max=0)
+    assert off(flat, box) < 0.8 * stride
+    long = Cube([60, 4, 60], center=True, voxel_size=0.2) | Cube(
+        40, center=True, voxel_size=0.2)
+    grid = long.render_cdt_grid(mc_stride=stride)
+    middle = grid.find_closest_point([0, 0, 0])
+    assert grid["cdt_distance"][middle] == pytest.approx(20, abs=step)

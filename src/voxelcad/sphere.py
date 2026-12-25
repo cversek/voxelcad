@@ -2,26 +2,32 @@ import numpy as np
 
 import voxelcad.environment as ENV
 
+from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
-from voxelcad.voxel_grid  import VoxelGrid
+from voxelcad.shape_tree import Ball
 from voxelcad._kernels import evaluate_and_pack_sphere
 
 from voxelcad.debug import TIMING_START, TIMING_END
 
 class Sphere(VoxelModel):
+    """A ball around the origin.
+
+    Args:
+        r: Radius in mm.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+    """
+
     def __init__(self, r, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
+        inputs.positive("r", r)
         self.r = r
-        sv = np.array(2*r)*np.ones(3)
-        sx,sy,sz = sv/2
-        # Pad grid by 1 voxel on each side so SDF zero-crossing
-        # never touches the grid boundary (adds 2 voxels per axis)
-        vs = voxel_size if voxel_size is not None else ENV.voxel_size
-        pad = float(np.atleast_1d(vs)[0])
-        self.grid = VoxelGrid(xlim=(-sx-pad,sx+pad),
-                              ylim=(-sy-pad,sy+pad),
-                              zlim=(-sz-pad,sz+pad),
-                              voxel_size=voxel_size)
+        half = np.array(r)*np.ones(3)
+        inputs.second_is_voxel_size(voxel_size, 2*half)
+        self._set_box(-half, half, voxel_size)
+
+    def _formula(self):
+        return Ball(self.grid.compute_center_vector(), self.r)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for sphere geometry."""
@@ -49,7 +55,7 @@ class Sphere(VoxelModel):
         cx, cy, cz = self.grid.compute_center_vector()
         r_sq = self.r ** 2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

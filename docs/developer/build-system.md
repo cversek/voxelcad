@@ -1,98 +1,60 @@
 # Build System
 
-## Overview
-
-VoxelCAD uses a split build configuration:
-
-- `pyproject.toml` — package metadata, dependencies, version
-- `setup.py` — Cython extension compilation only
-- `Makefile` — developer workflow targets
-
-## pyproject.toml
-
-Standard PEP 621 metadata with setuptools backend:
-
-```toml
-[build-system]
-requires = ["setuptools>=68.0"]
-build-backend = "setuptools.build_meta"
-
-[project]
-name = "voxelcad"
-dynamic = ["version"]
-```
-
-**Version** is single-sourced: defined in `src/voxelcad/__init__.py` as `__version__`, read by setuptools via `[tool.setuptools.dynamic]`.
-
-**Dependencies**:
-
-| Group | Contents | Install |
-|-------|----------|---------|
-| core | numpy, matplotlib | `pip install -e .` |
-| viz | pyvista, vtk, scipy | `pip install -e ".[viz]"` |
-| dev | pytest, cython, pyvista | `pip install -e ".[dev]"` |
-
-## setup.py
-
-Exists solely for Cython extension building. It's guarded to only build when explicitly requested:
-
-```python
-ext_modules = []
-if 'build_ext' in sys.argv:
-    ext_modules = get_extensions()
-setup(ext_modules=ext_modules)
-```
-
-This prevents `pip install -e .` from failing when numpy or Cython aren't installed yet (build isolation).
-
-### OpenMP Detection
-
-`get_openmp_flags()` detects the platform and returns appropriate compiler/linker flags:
-
-| Platform | Compiler | OpenMP flags | Requirement |
-|----------|----------|-------------|-------------|
-| macOS | Apple clang | `-Xpreprocessor -fopenmp` | `brew install libomp` |
-| Linux | gcc | `-fopenmp` | gcc with OpenMP (usually default) |
-
-If OpenMP isn't available, kernels compile and run single-threaded.
-
-### Cython Extensions
-
-One extension module: `voxelcad._kernels._fused_parallel`
-
-Source: `src/voxelcad/_kernels/_fused_parallel.pyx`
-
-Compiler flags: `-O3` plus platform OpenMP flags.
-
-The `_kernels/__init__.py` imports each kernel function with a try/except, setting unavailable functions to `None`. Primitive classes check for `None` before calling the Cython path.
-
-### Missing Dependencies During Build
-
-If numpy or Cython isn't installed when you run `python setup.py build_ext --inplace`:
-
-- **Build time**: prints `WARNING: No module named 'Cython'. Skipping Cython extension build.` to stdout and exits successfully with no extensions compiled. This is a plain `print()`, not a Python warning — easy to miss in piped output.
-- **Runtime**: the first time a primitive renders, it emits a `RuntimeWarning` (e.g., `"Sphere: Cython kernel unavailable, falling back to NumPy"`) and uses the 10-60x slower NumPy path.
-
-To avoid surprises, use `make install` which installs `[dev]` dependencies (including Cython) before building.
-
-## Makefile
-
 ```bash
-make help         # list all targets
-make              # pull + install + build (default)
-make build        # compile Cython extensions
-make install      # editable install with [dev] deps
-make test         # pytest tests/
-make benchmark    # pytest benchmarks/
-make docs-images  # regenerate doc example PNGs
-make clean        # remove build artifacts and .so files
+pip install -e ".[dev]"                  # compiles the kernels too
+python setup.py build_ext --inplace      # again after each change to a .pyx file
 ```
 
-## Adding a New Cython Kernel
+| File | Holds |
+|------|-------|
+| `pyproject.toml` | Name, dependencies, the version by way of `__version__` in `src/voxelcad/__init__.py` |
+| `setup.py` | How the kernels are compiled, nothing else |
+| `Makefile` | Shortcuts: `make` installs and compiles what is checked out, `make help` lists the others |
 
-1. Add your function to `_fused_parallel.pyx`
-2. Add an import line to `_kernels/__init__.py` with a try/except fallback to `None`
-3. Run `make build` to compile
-4. Reference the function in your primitive's `_render_cython()` method
+numpy, matplotlib, psutil, PyVista and SciPy are installed with VoxelCAD. The extra `dev` adds pytest, Cython and setuptools.
 
-The kernel should accept `M4inv=None` as a keyword argument for transform support. Use `long long` (not `int`) for index computations — grids above 1024^3 overflow 32-bit indices.
+## When the Kernels Cannot Be Compiled
+
+numpy, Cython and the compiler are looked for only when something is built, not when pip asks for metadata. What happens without them depends on who asked:
+
+| Command | No compiler, Cython or numpy |
+|---------|------------------------------|
+| `pip install` | Installs without the kernels. The reason is a warning in the build output, which pip shows only with `-v`; `import voxelcad` warns |
+| `python setup.py build_ext` | Fails |
+
+pip fetches Cython and numpy 2 for the build. A kernel built against numpy 2 also runs on 1.x; one built against 1.x does not load on 2.
+
+pip always compiles anew. `build_ext` skips a kernel that carries the stamp of its source; add `--force` after changing the compiler, numpy or OpenMP.
+
+## Source Stamp
+
+A kernel is used only with the source that it was compiled from. The build compiles a copy of the `.pyx` with a line added that sets `SOURCE_STAMP`, a hash of the source. The import compares it with the `.pyx` next to the kernel, which is installed along, and refuses a kernel with another stamp or none. There is no number to raise, and line endings do not count. Where the `.pyx` is not there, any stamp will do.
+
+The stamp covers the `.pyx` alone, not the compiler, its flags, or the version of numpy or Cython.
+
+## OpenMP
+
+| Platform | Flags | Needs |
+|----------|-------|-------|
+| macOS | `-Xpreprocessor -fopenmp` | `brew install libomp` |
+| Linux | `-fopenmp` | gcc, or clang with libomp |
+
+The flags are tried on a small program first. If that fails, the kernel is built without them and runs on one thread. All else is compiled with `-O3`. Warnings about numpy's deprecated API are harmless.
+
+## How the Kernels Are Loaded
+
+Every `.pyx` file in `src/voxelcad/_kernels/` becomes a module of the same name: `_fused_parallel` evaluates, smooths and meshes, `_decimate` removes triangles.
+
+`_kernels/__init__.py` checks each stamp and imports all functions at once. If any is missing or out of date, all are `None`, `CYTHON_AVAILABLE` is False and `KERNEL_IMPORT_ERROR` says why. Code that has a fallback checks for `None`; code that has none raises `_kernels.kernel_error("What needs it")`.
+
+`_kernels/_build_help.py` finds out how the running copy was installed, the command that builds it, and what is missing. Users see that through `ENV.kernel_status()`.
+
+<a id="adding-a-new-cython-kernel"></a>
+## Adding a Kernel
+
+1. Write the function in `_fused_parallel.pyx`, or in a new `.pyx` file beside it; `setup.py` finds that by itself.
+2. Name it in `_kernels/__init__.py` twice: in the import, and as `None` in the `except` branch.
+3. Build.
+4. Call it from `_render_cython()` of the shape: see [Extension Guide](extension-guide.md#a-kernel).
+
+A kernel for a shape takes `M4inv=None`. Use `long long` for indices: above 1290^3 voxels they overflow 32 bits without a word. Read [Memory Model](../architecture/memory-model.md) for how the loops run in parallel.

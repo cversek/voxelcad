@@ -1,130 +1,41 @@
-# Testing Strategy
-
-## Running Tests
+# Testing
 
 ```bash
-make test                              # full suite
-python -m pytest tests/ -v             # verbose output
-python -m pytest tests/test_primitives.py -v  # single file
-python -m pytest tests/ -k "sphere"    # filter by name
+python -m pytest tests/                               # all
+python -m pytest tests/test_primitives.py -v          # one file
+python -m pytest tests/ -k "sphere"                   # by name
 ```
 
-## Fixtures
+## Where Things Are Tested
 
-Shared fixtures live in `tests/conftest.py`. All use low-resolution grids (32^3) for fast execution:
+| Subject | Files in `tests/` |
+|---------|-------|
+| Shapes, transforms | `test_primitives`, `test_transforms`, `test_edge_cases`, `test_gyroid_phi` |
+| Voxel size and grid | `test_voxel_pitch` |
+| Booleans | `test_csg_truth`, `test_lazy_csg`, `test_same_grid_boolean`, `test_query_planner`, `test_nested_csg_planning`, `test_csg_second_evaluator` |
+| Packed bits; kernel against NumPy | `test_endian_regression`, `test_fallback_paths` |
+| Export: options, place, faces, closed | `test_export`, `test_export_origin`, `test_export_face_position`, `test_closed_surface`, `test_filter_first`, `test_offset_surface`, `test_surface_cache` |
+| Every export option with every shape, and with every other option | `test_options_by_parts`, `test_option_pairs` |
+| Warnings about the mesh | `test_thin_wall_warning`, `test_far_voxels`, `test_closed_gap_warning` |
+| Input that is refused, memory | `test_refused_input` |
+| Number of threads | `test_threads` |
+| Import, 3MF | `test_from_mesh`, `test_read_3mf`, `test_mesh_3mf` |
+| Decimation, texture | `test_mesh_repair`, `test_mesh_texture` |
+| Manufacturing checks | `test_mfg*`, `test_lint*` |
+| Build and stale kernels | `test_kernel_build` |
+| Snippets and links of the docs, examples, benchmarks | `test_docs_snippets`, `test_examples`, `test_benchmarks` |
 
-```python
-LOW_RES_VS = 10.0 / 32  # ~0.3125 voxel size
+## Writing Tests
 
-@pytest.fixture
-def cube32():
-    return Cube(size=10, voxel_size=LOW_RES_VS, center=True)
+1. **Compare with something known**: a volume, a face at a place, the same thing computed another way. "Not empty" passes for nearly every fault.
+2. **Test the kernel and NumPy** if your code has both. Set `ENV.use_cython` with `monkeypatch`, so that it is set back.
+3. **Keep grids small.** The fixtures in `tests/conftest.py` (`cube32`, `sphere32`, `cylinder32`, `gyroid32`) have shapes of 32 voxels a side, in a grid of 34.
+4. **Try several positions and tilts.** What an export loses depends on where a wall falls between the samples.
+5. **A new shape or export option** goes into `PARTS` or `OPTIONS` of `test_options_by_parts.py`, which then crosses it with all the others. `VOXELCAD_ALL_PAIRS=1` tries each pair of options on each part, in three minutes.
+6. **A new page of the docs** goes on the list `PAGES` in `test_docs_snippets.py`. Each Python snippet runs alone there, as pasted, and a thin-wall or closed-gap warning fails it.
 
-@pytest.fixture
-def sphere32():
-    return Sphere(r=5, voxel_size=LOW_RES_VS)
-
-@pytest.fixture
-def cylinder32():
-    return Cylinder(h=10, r=5, center=True, voxel_size=LOW_RES_VS)
-
-@pytest.fixture
-def gyroid32():
-    return GyroidCube(size=10, voxel_size=LOW_RES_VS, center=True)
-```
-
-Use these fixtures rather than constructing models in each test. They keep tests consistent and fast.
-
-## Test Categories
-
-### Primitive rendering (`test_primitives.py`)
-
-Verify that each primitive renders to packed uint8, produces non-empty output, and round-trips through unpack:
-
-```python
-def test_cube_render(cube32):
-    data = cube32.render_volume()
-    assert data.dtype == np.uint8
-    assert cube32._voxel_shape == (32, 32, 32)
-    assert data.sum() > 0
-
-def test_unpack_roundtrip(cube32):
-    cube32.render_volume()
-    V = cube32._unpack_volume()
-    assert V.dtype == np.bool_
-    assert V.shape == (32, 32, 32)
-```
-
-### Boolean operations (`test_same_grid_boolean.py`, `test_lazy_csg.py`)
-
-Same-grid tests verify byte-level fast path. CSG tests verify the lazy tree evaluation:
-
-```python
-def test_same_grid_union(sphere32, cube32):
-    result = sphere32 | cube32
-    result.render_volume()
-    # Union should contain at least as many voxels as either operand
-    assert result.voxel_data.sum() >= sphere32.voxel_data.sum()
-```
-
-### Transforms (`test_edge_cases.py`)
-
-Verify that transforms compose correctly and that the inverse matrix is applied during rendering.
-
-### Fallback paths (`test_fallback_paths.py`)
-
-Test NumPy rendering when Cython is unavailable. These temporarily set `ENV.use_cython = False`.
-
-### Endian regression (`test_endian_regression.py`)
-
-Voxel data is packed with `np.packbits(..., order='F', bitorder='big')`. The Cython kernels must match this convention exactly. A mismatch produces scrambled geometry where ~50% of voxels are wrong (byte-aligned, systematic). These tests compare Cython and NumPy output via XOR to catch any packing disagreement:
-
-```python
-# XOR between implementations should be < 1% (surface rounding only)
-xor_count = np.bitwise_xor(cython_data, numpy_data).sum()
-total_voxels = np.prod(shape)
-assert xor_count / total_voxels < 0.01
-```
-
-Small XOR counts (<1%) are expected at surface boundaries where `floor` vs `round-to-nearest` differ. Large counts (>10%) indicate an endianness or packing-order bug.
-
-## Writing New Tests
-
-1. Use existing fixtures from `conftest.py` when possible
-2. Keep grids small (32^3) — tests should finish in under 1 second each
-3. Test both Cython and NumPy paths if your code dispatches between them
-4. For boolean operations, verify the result is non-empty and has plausible voxel counts
-5. For transforms, verify the model renders without error and produces output
+The kernel and NumPy evaluate shapes with the same formulas, so their voxels should be equal. If about half of them differ, bits or axes are packed in the wrong order. If few do, all at the surface, look for a difference in rounding.
 
 ## Benchmarks
 
-Benchmarks live in `benchmarks/` and use the `BenchmarkBase` class:
-
-```bash
-make benchmark                                     # run all
-python -m pytest benchmarks/benchmark_render.py -v  # render only
-```
-
-Benchmark classes define `setup`, `run`, and `validate` methods:
-
-```python
-from super_utils.benchmarks import BenchmarkBase
-
-class BenchmarkSphereRender(BenchmarkBase):
-    name = "sphere_render"
-    description = "Sphere.render_volume()"
-    workload_type = "memory-bound"
-
-    def setup(self):
-        vs = 10.0 / RESOLUTIONS[self.size]
-        self.model = Sphere(r=5, voxel_size=vs)
-
-    def run(self):
-        self.model.voxel_data = None
-        self.model.render_volume()
-
-    def validate(self):
-        return self.model.voxel_data is not None
-```
-
-Sizes: `small` (32^3, CI), `medium` (256^3, dev), `large` (1024^3, profiling).
+`make benchmark`, or `python benchmarks/run_benchmarks.py` with `--size small` (64^3, the default), `medium` (256^3) or `large` (1024^3). `--output` writes a JSON file. A new one is a subclass of `BenchmarkBase` in `benchmarks/base.py`, named in the list of `run_benchmarks.py`.

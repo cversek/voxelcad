@@ -42,31 +42,13 @@ def test_non_power_of_2_grid():
     assert V[1:-1, 1:-1, 1:-1].all()  # interior is solid
 
 
-def test_empty_intersection_non_overlapping_grids():
-    """Non-overlapping grids raise AssertionError from VoxelGrid.__and__.
-
-    With Tier 2 eliminated, non-overlapping same-voxel-size grids also
-    go through CSGModel → VoxelGrid.__and__ which asserts xlim[0] < xlim[1].
-    Known limitation (voxelcad#1).
-    """
-    a = Cube(size=2, voxel_size=0.5, center=True)   # bbox [-1,1]
-    b = Cube(size=2, voxel_size=0.5)                 # bbox [0,2]
-    b_far = b.translate([10, 10, 10])                # bbox [10,12]
-    with pytest.raises(AssertionError):
-        a & b_far
-
-
-def test_empty_intersection_incompatible_grids():
-    """Non-overlapping incompatible grids still raise AssertionError.
-
-    VoxelGrid.__and__ asserts xlim[0] < xlim[1], which fails for
-    non-overlapping grids. This is a known limitation (voxelcad#1).
-    """
-    a = Cube(size=2, voxel_size=0.5, center=True)
-    b = Cube(size=2, voxel_size=1.0)                 # different voxel_size
-    b_far = b.translate([10, 10, 10])
-    with pytest.raises(AssertionError):
-        a & b_far
+@pytest.mark.parametrize('voxel_size', [0.5, 1.0], ids=['same', 'other'])
+def test_empty_intersection_of_grids_that_do_not_overlap(voxel_size):
+    a = Cube(size=2, voxel_size=0.5, center=True)               # bbox [-1,1]
+    b_far = Cube(size=2, voxel_size=voxel_size).translate([10, 10, 10])
+    both = a & b_far
+    both.render_volume()
+    assert not both._unpack_volume().any()
 
 
 def test_unpack_slice_matches_full_unpack(cube32):

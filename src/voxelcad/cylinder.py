@@ -2,49 +2,62 @@ import numpy as np
 
 import voxelcad.environment as ENV
 
+from voxelcad import inputs
 from voxelcad.voxel_model import VoxelModel
-from voxelcad.voxel_grid  import VoxelGrid
+from voxelcad.shape_tree import Cone
 from voxelcad._kernels import evaluate_and_pack_cylinder
 
 from voxelcad.debug import currentframe, DEBUG_TAG, DEBUG_EMBED, TIMING_START, TIMING_END
 
 class Cylinder(VoxelModel):
+    """A cylinder or a cone, with its axis on z.
+
+    Args:
+        h: Height in mm.
+        r: Radius in mm. Give either r, or r1 and r2.
+        r1: Radius at the bottom, for a cone; 0 makes a point.
+        r2: Radius at the top.
+        center: True puts the middle at the origin, False (the default) the
+            bottom at z = 0.
+        voxel_size: Edge length of a voxel in mm, one number or three. Default
+            None: voxelcad.ENV.voxel_size, which is 0.01 unless you set it.
+    """
+
     def __init__(self,h,r=None, r1=None, r2=None, center=False, voxel_size=None, **kwargs):
         super().__init__(**kwargs)
-        self.h = h
+        inputs.positive("h", h)
         if r is not None:
-            assert(r1 is None and r2 is None)
-            self.size_vector = np.array((2*r,2*r,h))
-            self.r1 = r
-            self.r2 = r
+            if r1 is not None or r2 is not None:
+                raise ValueError(f"Give Cylinder r, or r1 and r2 for a cone, "
+                                 f"not both; got r={r!r}, r1={r1!r}, r2={r2!r}")
+            inputs.positive("r", r)
+            r1 = r2 = r
+        elif r1 is None or r2 is None:
+            raise ValueError(f"Cylinder needs a radius: Cylinder(h, r=3), or "
+                             f"r1 and r2 for a cone; got r1={r1!r}, r2={r2!r}")
         else:
-            assert(r1 is not None and r2 is not None)
-            r_max = max(r1,r2)
-            self.size_vector = np.array((2*r_max,2*r_max,h))
-            self.r1 = r1
-            self.r2 = r2
+            inputs.positive("r1", r1, or_zero=True)
+            inputs.positive("r2", r2, or_zero=True)
+            inputs.positive("The larger one of r1 and r2", max(r1, r2))
+        inputs.flag("center", center)
+        self.h = h
+        self.r1 = r1
+        self.r2 = r2
+        r_max = max(r1, r2)
+        self.size_vector = np.array((2*r_max,2*r_max,h))
+        inputs.second_is_voxel_size(voxel_size, self.size_vector)
         self.center = center
-        # Pad grid by 1 voxel on each side so SDF zero-crossing
-        # never touches the grid boundary (adds 2 voxels per axis)
-        vs = voxel_size if voxel_size is not None else ENV.voxel_size
-        pad = float(np.atleast_1d(vs)[0])
-        #set up grid dimensions
         # X and Y are always centered
-        sv = self.size_vector
-        if self.center:
-            #center Z as well
-            sx,sy,sz = sv/2
-            self.grid = VoxelGrid(xlim=(-sx-pad,sx+pad),
-                                  ylim=(-sy-pad,sy+pad),
-                                  zlim=(-sz-pad,sz+pad),
-                                  voxel_size=voxel_size)
-        else:
-            # start Z at zero
-            sx,sy,sz = sv
-            self.grid = VoxelGrid(xlim=(-sx-pad,sx+pad),
-                                  ylim=(-sy-pad,sy+pad),
-                                  zlim=(0-pad,sz+pad),
-                                  voxel_size=voxel_size)
+        low, room = -self.size_vector/2, 0.0
+        if not self.center:
+            low[2] = 0
+            # More than it needs, but a narrower grid would shift its voxels,
+            # and every exported cylinder with them
+            room = np.array((r_max, r_max, 0.0))
+        self._set_box(low, low + self.size_vector, voxel_size, room)
+
+    def _formula(self):
+        return Cone(self.grid.compute_center_vector(), self.h, self.r1, self.r2)
 
     def _render_cython(self, grid, M4inv=None):
         """Cython fused evaluate-and-pack for cylinder geometry."""
@@ -75,7 +88,7 @@ class Cylinder(VoxelModel):
         r1 = self.r1
         r2 = self.r2
         rx, ry, rz = [int(r) for r in grid.res_vector]
-        V = np.zeros((rx, ry, rz), dtype='bool')
+        V = np.zeros((rx, ry, rz), dtype='bool', order='F')
         for X_2d, Y_2d, z_val, k in grid.iter_slices():
             if M4inv is not None:
                 Z_2d = np.full_like(X_2d, z_val)

@@ -1,19 +1,20 @@
 # Performance Guide
 
+What a part costs in time and memory, and what to do when it is too much. What the export costs is under [Time and Memory](exporting.md#time-and-memory) of the export page.
+
 ## Resolution Selection
 
-`voxel_size` is the single biggest performance lever. Halving it multiplies memory by 8x and render time by ~8x.
+`voxel_size` decides nearly everything. Halving it makes eight times as many voxels: eight times the memory, and about eight times the time.
 
-| voxel_size | Grid (r=5 sphere) | Packed memory | Cython render |
+| `voxel_size` | Grid of `Sphere(r=5)` | Memory | Time to render |
 |------------|-------------------|---------------|---------------|
-| 1.0 | 10^3 | <1 KB | <1 ms |
-| 0.5 | 20^3 | <1 KB | <1 ms |
-| 0.1 | 100^3 | 122 KB | ~5 ms |
-| 0.05 | 200^3 | 977 KB | ~30 ms |
-| 0.01 | 1000^3 | 119 MB | ~1 s |
-| 0.005 | 2000^3 | 954 MB | ~10 s |
+| 0.5 | 22^3 | 1 KB | under 1 ms |
+| 0.1 | 102^3 | 130 KB | 1 ms |
+| 0.05 | 202^3 | 1 MB | 3 ms |
+| 0.02 | 502^3 | 16 MB | 20 ms |
+| 0.01 (what you get without `voxel_size`) | 1002^3 | 126 MB | 0.1 s |
 
-The visual difference between resolutions:
+Measured on a busy machine with 32 CPUs, so read the times as rough. A gyroid takes about twice as long as a ball.
 
 ```python
 from voxelcad import Sphere
@@ -27,153 +28,79 @@ fine = Sphere(r=5, voxel_size=0.1)
 |:--------------:|:--------------:|:--------------:|
 | ![Coarse](_images/performance-guide/resolution-selection_0_coarse.png) | ![Medium](_images/performance-guide/resolution-selection_0_medium.png) | ![Fine](_images/performance-guide/resolution-selection_0_fine.png) |
 
-Start coarse (`voxel_size=0.5`) for iteration. Increase for final export.
+**Which one to choose:**
 
-## Cython Acceleration
+- To begin with, a hundredth of the part's longest side.
+- For the export, 3 voxels or more across the thinnest wall and 4 across the thinnest rod: see [Thin Walls and Narrow Gaps](exporting.md#thin-walls-and-narrow-gaps).
+- To measure wall thickness, a sixth of the thinnest wall allowed: see [Manufacturing Checks](manufacturing-checks.md#wall-thickness).
+- For the size that the part has in the end: [scaling](transforms.md#scale-caveats) keeps the size of the voxels.
 
-VoxelCAD includes Cython kernels that provide 10-60x speedups over the NumPy fallback. Build them after installation:
+Make `voxel_size` an argument, and try the shape on coarse voxels first:
+
+```python
+from voxelcad import Sphere, Cube
+
+def make_part(voxel_size):
+    ball = Sphere(r=4, voxel_size=voxel_size)
+    return ball - Cube(size=5, voxel_size=voxel_size, center=True)
+
+make_part(voxel_size=0.5).plot()                 # fast preview
+make_part(voxel_size=0.05).export("output.stl")
+```
+
+Or set it once for all parts that follow, with `voxelcad.ENV.voxel_size = 0.1`.
+
+When a part is not a whole number of voxels long, the count is rounded up and the voxels are made slightly smaller, so the part keeps its size. `part.grid.voxel_size_vector` holds the real size.
+
+<a id="memory-packed-storage"></a>
+## Memory
+
+A voxel takes one bit, so a grid of 1024^3 takes 128 MB and one of 2048^3 takes 1 GB.
+
+- A boolean needs three times that while it is rendered, two operands and the result, however many parts it is made of; a few times more if operands on the right are booleans themselves.
+- A part is refused with a `MemoryError` if rendering it, or the export, would take more than half of the free memory. That is told before anything is computed, and the message names a `voxel_size` that would fit. Limits on the process (`ulimit -v`) and on a Linux container count too.
+- One part with small voxels makes the whole boolean fine: see [Grid Matching](boolean-operations.md#grid-matching).
+
+<a id="boolean-operation-speed"></a>
+<a id="transform-performance"></a>
+<a id="large-model-tips"></a>
+## Booleans and Transforms
+
+Both are put off until the result is needed, and then each shape is evaluated once, only where it is. A plate with 300 holes takes about 0.5 s.
+
+- Chained transforms become one matrix. Ten cost as much as one.
+- The combination itself is quick; evaluating the shapes takes the time. Two parts that are rendered already and have the same grid are combined at once: 0.4 ms at 200^3.
+- `p = p | p.translate(d)`, repeated, doubles the number of shapes each time, and each is evaluated.
+- The grid of a boolean is as large as its result can be. Two small parts far apart make a large grid.
+
+<a id="cython-acceleration"></a>
+<a id="openmp-parallelism"></a>
+## The Compiled Kernel
+
+VoxelCAD renders and exports with compiled Cython code, which `pip install` builds. Without it rendering goes through NumPy: 3 to 30 times slower for a ball and up to 150 for a gyroid on 32 CPUs, the more the finer the voxels, and with a little over one byte for each voxel in place of a bit. The default export does not work without it. To see whether it is in use:
+
+```python
+import voxelcad
+
+status = voxelcad.ENV.kernel_status()
+print(status['compiled'], status['use_cython'], status['openmp'])
+```
+
+If the first is not `True`, see [Troubleshooting](troubleshooting.md#the-compiled-kernel-is-missing). `voxelcad.ENV.use_cython = False` renders through NumPy for comparison.
+
+**Threads.** The kernel takes as many threads as the system has CPUs. To leave some to others, set `OMP_NUM_THREADS` to the most that may run at once:
 
 ```bash
-python setup.py build_ext --inplace
+OMP_NUM_THREADS=4 python part.py
 ```
 
-Check if they're active:
+In Python `os.environ['OMP_NUM_THREADS'] = '4'` does the same, for all that is computed after it. If `OMP_THREAD_LIMIT` is set too, the lower one counts. Voxels and meshes are the same with any number of threads. With the `super_utils` package installed the kernel takes the performance cores only, which is faster on Apple Silicon.
 
-```python
-from voxelcad.environment import ENV
-print(ENV.use_cython)  # True if compiled, False if fallback
-```
+<a id="stl-export-pipeline"></a>
+<a id="export-parameters"></a>
+<a id="two-export-paths"></a>
+<a id="cdt-distance-field"></a>
+<a id="export-performance-gyroidcube-stride2-16-cores"></a>
+## Export
 
-If Cython isn't compiled, VoxelCAD still works - it falls back to NumPy with a warning on first use.
-
-### Force NumPy Fallback
-
-For debugging or comparison:
-
-```python
-from voxelcad.environment import ENV
-ENV.use_cython = False
-```
-
-## Memory: Packed Storage
-
-VoxelCAD stores voxel data as packed booleans (1 bit per voxel, 8 voxels per byte). This means:
-
-- 1024^3 grid = 128 MB (not 1 GB as a bool array)
-- Boolean operations on packed data use byte-level bitwise ops
-- No unpacking needed for most operations
-
-## Boolean Operation Speed
-
-Performance depends on grid compatibility:
-
-| Scenario | What happens | Relative speed |
-|----------|-------------|----------------|
-| Same grid (same voxel_size + bounds) | Byte-level `bitwise_or/and/xor` | ~1 ms |
-| Compatible grid (same voxel_size) | Render to union grid, then bitwise | ~10-100 ms |
-| Different voxel_size | Full resampling + bitwise | ~100 ms - 1 s |
-
-Keep operands at the same `voxel_size` to hit the fast path.
-
-## Transform Performance
-
-Transforms are lazy - they store a matrix, not a rendered result. The cost comes at render time:
-
-- Primitives with Cython: geometry is evaluated directly in transformed coordinates (fast)
-- Data-only models: nearest-neighbor resampling via Cython `resample_and_pack` kernel
-
-Chaining multiple transforms has no extra cost. Ten chained transforms compose into one matrix multiplication.
-
-## Large Model Tips
-
-**Iterate at low resolution, export at high resolution:**
-
-```python
-model = complex_csg_tree(voxel_size=0.5)  # fast preview
-model.plot()
-
-# Happy with the shape? Re-create at export resolution:
-model = complex_csg_tree(voxel_size=0.05)
-model.export("output.stl")
-```
-
-**Monitor memory for large grids:**
-
-At 0.005 voxel_size with a large bounding box, a single model can consume 1+ GB. Boolean operations on two such models need memory for both inputs plus the result.
-
-**Use same-grid operands when possible:**
-
-If you're combining many shapes, construct them all with the same `voxel_size` and overlapping bounding boxes. The same-grid fast path avoids resampling entirely.
-
-## OpenMP Parallelism
-
-Cython kernels use OpenMP for parallel evaluation. Thread count defaults to the number of CPU cores. On Apple Silicon, VoxelCAD uses only performance cores (P-cores) for better throughput.
-
-To check thread usage, look for the parallel kernel dispatch in verbose output when building:
-
-```bash
-python setup.py build_ext --inplace 2>&1 | grep -i openmp
-```
-
-If OpenMP isn't available, kernels run single-threaded - still much faster than NumPy.
-
-## STL Export Pipeline
-
-VoxelCAD uses a fully fused Cython pipeline for STL and mesh export. Both paths share the same conv+MC backend: surface-band skip, face-layer vertex deduplication, pthread conv/MC overlap, and auto-tuned thread partitioning.
-
-### Two Export Paths
-
-| | Fast Path (`method='auto'`) | Precision Path (`method='cdt'`) |
-|---|---|---|
-| **Input** | Packed binary bits | CDT signed distance field (int8) |
-| **Smoothing** | Scaled {-1,+1} + Butterworth convolution | CDT distances + Butterworth convolution |
-| **Isovalue** | 0.0 only | Any value (offset surfaces) |
-| **Speed** | Fastest | ~1.5-2x slower at 256+ |
-| **Peak memory** | ~5 MB (streaming, no intermediate volumes) | SDF volume + ~5 MB streaming (see table below) |
-| **Use case** | Standard export, 3D printing | Offset surfaces, toleranced fits |
-
-The fast path streams directly from packed bits — peak memory is ~5 MB regardless of model size. The CDT path materializes the full signed distance field (int8, at stride resolution) before streaming it through the shared conv+MC backend. The `render_cdt_grid()` method additionally casts to float32, doubling the volume memory.
-
-### Export Performance (GyroidCube, stride=2, 16 cores)
-
-| Resolution | Fast STL | CDT STL | Fast Mesh | CDT Mesh | CDT SDF memory |
-|------------|----------|---------|-----------|----------|----------------|
-| 128^3 | 20 ms | 24 ms | 26 ms | 27 ms | 0.3 MB (int8) |
-| 256^3 | 86 ms | 242 ms | 139 ms | 241 ms | 2.2 MB (int8) |
-| 384^3 | 205 ms | 535 ms | 659 ms | 1019 ms | 7.2 MB (int8) |
-| 512^3 | 470 ms | 997 ms | 1074 ms | 1931 ms | 17 MB (int8) |
-
-CDT SDF memory = `(ceil(res/stride) + 2)^3` bytes (int8). For `render_cdt_grid()`, double these values (float32 output). The fast path uses ~5 MB peak regardless of resolution.
-
-At 128^3, the CDT path is essentially free. At larger scales, the overhead is primarily from conservative surface-band detection in the CDT path (all cells processed), not the CDT computation itself.
-
-### Export Parameters
-
-```python
-model.export("output.stl",
-    method='auto',        # 'auto', 'fast_smooth', or 'cdt'
-    mc_stride=2,          # subsample factor (2 = half resolution MC)
-    isovalue=0.0,         # surface offset (CDT only, in mm)
-    lowpass_cutoff=0.25,  # Butterworth cutoff (cycles/voxel)
-    lowpass_order=4,      # Butterworth filter order
-    compute_normals=False, # include face normals in STL
-)
-```
-
-`mc_stride=2` is the default and recommended for most use cases. It halves the MC grid resolution (8x fewer cells) while preserving surface quality thanks to the Butterworth low-pass filter whose cutoff (0.25 cycles/voxel) matches the stride-2 Nyquist frequency.
-
-### CDT Distance Field
-
-For advanced workflows, access the distance field directly:
-
-```python
-from voxelcad._kernels import compute_cdt_field
-
-# Float32 distances in mm
-cdt = compute_cdt_field(model.voxel_data, *model.grid.res_vector,
-                        stride=2, voxel_size=model.grid.voxel_size_vector)
-
-# Or as a PyVista volume for visualization
-grid = model.render_cdt_grid(mc_stride=2)
-contours = grid.contour([0.0, 0.5, 1.0], scalars='cdt_distance')
-```
+Moved to a page of its own: [Exporting](exporting.md), with the [options](exporting.md#options), [thin walls and narrow gaps](exporting.md#thin-walls-and-narrow-gaps), the [warnings](exporting.md#warnings) and [what they don't see](exporting.md#what-the-checks-dont-see).

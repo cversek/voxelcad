@@ -5,9 +5,9 @@ Tier 2: render_on_grid(union) + byte-level ops (compatible voxel_size).
 Tier 3: CSG per-slice streaming (incompatible voxel_size).
 """
 import numpy as np
-from super_utils.benchmarks import BenchmarkBase
+from benchmarks.base import BenchmarkBase
 from voxelcad import Cube, Sphere, GyroidCube
-from voxelcad.voxel_model import VoxelModel, CSGModel
+from voxelcad.voxel_model import CSGModel
 
 RESOLUTIONS = {
     "small": 64,
@@ -33,7 +33,7 @@ class BenchmarkSameGridUnion(BenchmarkBase):
         self.result = self.a | self.b
 
     def validate(self):
-        return (type(self.result) is VoxelModel and
+        return (isinstance(self.result, CSGModel) and
                 self.result.voxel_data is not None)
 
 
@@ -54,7 +54,7 @@ class BenchmarkSameGridIntersection(BenchmarkBase):
         self.result = self.a & self.b
 
     def validate(self):
-        return (type(self.result) is VoxelModel and
+        return (isinstance(self.result, CSGModel) and
                 self.result.voxel_data.sum() > 0)
 
 

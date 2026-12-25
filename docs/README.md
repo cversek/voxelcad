@@ -1,33 +1,34 @@
 # VoxelCAD Documentation
 
-## Audience Guide
+## Designing Parts
 
-| You are a... | Start here |
-|--------------|------------|
-| **User** (3D printing, research, engineering) | [User Guide](user/) |
-| **Developer** (extending VoxelCAD, contributing) | [Developer Guide](developer/) |
-| **Architect** (optimization internals, GPU design) | [Architecture Guide](architecture/) |
+| I want to | Page |
+|-----------|------|
+| Install it and make a first part | [Getting Started](user/getting-started.md) |
+| Look up a shape, a lattice, or how to make text | [Geometry Catalog](user/geometry-catalog.md) |
+| Cut, join, make a mold | [Boolean Operations](user/boolean-operations.md) |
+| Move, turn, scale | [Transforms](user/transforms.md) |
+| Make a wedge, a slot, a countersink, an extrusion | [Wedges, Slots and Screw Holes](user/wall-bracket.md) |
+| Start from an STL file or an array | [Importing](user/importing.md) |
+| Export: options, thin walls and gaps, fits, offsets, warnings | [Exporting](user/exporting.md) |
+| Make the file smaller, add a texture, check that a mesh is closed | [Finishing a Mesh](user/finishing.md) |
+| Know whether it can be printed or cast | [Manufacturing Checks](user/manufacturing-checks.md) |
+| Choose a voxel size, save memory or time | [Performance Guide](user/performance-guide.md) |
+| Understand a message or a wrong result | [Troubleshooting](user/troubleshooting.md) |
 
-## User Documentation
+What the checks can miss: [in an export](user/exporting.md#what-the-checks-dont-see), [in wall thickness](user/manufacturing-checks.md#wall-thickness), [in a vendor's rules](user/manufacturing-checks.md#a-vendors-rules).
 
-- [Getting Started](user/getting-started.md) -- Install, first model, STL export
-- [Geometry Catalog](user/geometry-catalog.md) -- All primitives with parameters
-- [Boolean Operations](user/boolean-operations.md) -- Union, intersection, difference, XOR
-- [Transforms](user/transforms.md) -- Rotate, scale, translate, composition
-- [Performance Guide](user/performance-guide.md) -- Resolution, memory, Cython acceleration
-- [Troubleshooting](user/troubleshooting.md) -- Common errors and fixes
+## Changing the Code
 
-## Developer Documentation
+| I want to | Page |
+|-----------|------|
+| Add a shape | [Extension Guide](developer/extension-guide.md) |
+| Run and write tests | [Testing](developer/testing-strategy.md) |
+| Build the compiled kernels, or add one | [Build System](developer/build-system.md) |
+| Know how a part is evaluated | [Evaluation](architecture/optimization-system.md) |
+| Know how booleans are planned | [Query Planner](architecture/query-planner.md) |
+| Read or write the packed voxels | [Storage Format](architecture/storage-format.md) |
+| Know what takes memory, and why loops look as they do | [Memory Model](architecture/memory-model.md) |
+| Think about a GPU backend, which does not exist yet | [GPU Design](architecture/gpu-design.md) |
 
-- [Extension Guide](developer/extension-guide.md) -- Adding new geometry primitives
-- [Testing Strategy](developer/testing-strategy.md) -- Test structure and correctness criteria
-- [Build System](developer/build-system.md) -- Cython, cross-platform OpenMP, pip workflow
-- [API Reference](developer/api-reference.md) -- Class hierarchy, method signatures
-
-## Architecture Documentation
-
-- [Optimization System](architecture/optimization-system.md) -- Three-tier dispatch, composition
-- [Storage Format](architecture/storage-format.md) -- F-order packed booleans, byte alignment
-- [Query Planner](architecture/query-planner.md) -- CSG tree analysis and execution planning
-- [Memory Model](architecture/memory-model.md) -- Scaling laws, streaming, peak tracking
-- [GPU Design](architecture/gpu-design.md) -- OpenMP target offloading, CuPy/MLX backends
+How to send a change: [CONTRIBUTING.md](../CONTRIBUTING.md).

@@ -1,130 +1,53 @@
 # Query Planner
 
-How VoxelCAD optimizes CSG tree evaluation.
+How a boolean is rendered. `(A & B) | (C - D)` is a tree of `CSGModel` nodes. Rendering each node on a grid of its own would look voxels up again and again; instead all shapes are rendered on one grid, and the rest is byte by byte.
 
-## Problem
-
-A CSG expression like `(A & B) | (C - D)` builds a tree of operation nodes. Naive evaluation would render and combine pairwise, materializing intermediate volumes at each step. The query planner flattens this tree into a single render-then-combine pass.
-
-## CSGModel Tree Structure
-
-Each boolean operation between non-same-grid operands creates a `CSGModel` node (`voxel_model.py:486-566`):
+## The Node
 
 ```python
 class CSGModel(VoxelModel):
-    def __init__(self, left, op, right, grid):
-        self.left = left      # VoxelModel or CSGModel
+    def __init__(self, left, op, right):
+        self.left = left      # any VoxelModel
         self.op = op          # 'or', 'and', 'xor', 'sub'
-        self.right = right    # VoxelModel or CSGModel
-        self.grid = grid      # Pre-computed union grid
+        self.right = right
+        self._all_voxels = left._tree_grid() | right._tree_grid()
+        self._box = _box_of(op, left._own_box(), right._own_box())
+        self.grid = self._all_voxels.around(*self._box)
 ```
 
-CSGModel nodes are lazy — no rendering happens until `render_volume()` is called.
+(Shortened.) So the grid is known before anything is rendered:
 
-## Execution Planning
+1. **All voxels**: the grid around every shape, at the finest voxel size. It decides where the voxels lie. Nothing of this size is allocated.
+2. **The box of the result**, outside which no voxel can be filled: the box around both for `or` and `xor`, what they share for `and`, that of the left side for `sub`. These are the boxes of the shapes, without the room around them.
 
-When `render_volume()` is called, the planner traverses the tree once (`voxel_model.py:524-535`):
+`VoxelGrid.around(box)` cuts the block out of all voxels that holds the box and four voxels of room. It starts at a multiple of eight voxels, so an `mc_stride` of 1, 2 or 4 samples the same voxels as on the whole, and the mesh is the same.
+
+`~a` is the box of `a` minus `a`.
+
+## The Plan
+
+`_plan_execution()` walks the tree once, children before parents, and gives:
+
+- `leaves`: the parts to render. A `CSGModel` whose `voxel_data` was replaced by hand is a leaf too: those voxels are the part.
+- `operations`: `(op, left, right)` in the order of evaluation. An operand from 0 on is a leaf; -1 is the result of the first operation, -2 of the second.
+- `common_grid`: the grid of the result.
 
 ```python
-def _plan_execution(self):
-    plan = ExecutionPlan()
-    self._collect_leaves(plan.leaves, plan.operations)
-    union_grid = plan.leaves[0].grid
-    for leaf in plan.leaves[1:]:
-        union_grid = union_grid | leaf.grid
-    plan.common_grid = union_grid
-    return plan
+part = (Sphere(3) & Cube(5, center=True)) | Cylinder(10, r=2)
 ```
 
-### Leaf Collection
+gives the leaves `[Sphere, Cube, Cylinder]` and the operations `[('and', 0, 1), ('or', -1, 2)]`.
 
-`_collect_leaves` (`voxel_model.py:506-522`) walks the tree in postfix order:
+## Rendering
 
-- **Leaf nodes** (VoxelModel, TransformedModel, primitives): added to the leaf list with their index
-- **Internal nodes** (CSGModel): recurse left and right, then record `(op, left_idx, right_idx)` in the operations list
+1. `_check_fits` compares the volumes needed at once with half of the free memory.
+2. The operations run in order. An operand is rendered when its turn comes, and a result is dropped once it is used, so a chain of any length holds [three volumes](memory-model.md#peak).
+3. Each leaf is evaluated only on the block of the grid where it is, and its bytes are put into place. For that the rows must be whole bytes: `VoxelGrid.widened()` adds up to seven columns, which are cut off in the end.
+4. Two volumes are combined with `np.bitwise_or`, `and` or `xor`; `sub` is `a & ~b`.
 
-The result is two parallel structures:
-- `leaves`: flat list of renderable models
-- `operations`: list of `(op, left_idx, right_idx)` tuples for stack evaluation
+## Limits
 
-### Common Grid Computation
-
-All leaves are rendered onto a single union grid — the bounding box that encloses every leaf, using the finest voxel size (`voxel_grid.py:113-144`):
-
-```python
-def __or__(self, other):  # Grid union
-    xlim = (min(self.xlim[0], other.xlim[0]),
-            max(self.xlim[1], other.xlim[1]))
-    # ... same for ylim, zlim ...
-    # Use finer voxel size to avoid data loss
-    new_vsv = np.vstack((vsv1, vsv2)).min(axis=0)
-    return cls(xlim, ylim, zlim, new_vsv)
-```
-
-## Execution
-
-Rendering proceeds in two phases (`voxel_model.py:537-566`):
-
-**Phase 1 — Render leaves**: Each leaf calls `render_on_grid(common_grid, M4inv)`. For primitives, this evaluates geometry via Cython kernels. For transformed models, the inverse transform matrix is passed through. All leaves produce packed `uint8` arrays on the same grid.
-
-**Phase 2 — Combine**: A stack-based postfix evaluator applies byte-level operations:
-
-```python
-stack = list(rendered)
-for op, left_idx, right_idx in plan.operations:
-    result = self._BYTEWISE_OP_MAP[op](stack[left_idx], stack[right_idx])
-    stack.append(result)
-self.voxel_data = stack[-1]
-```
-
-Since all arrays share the same grid, combination is byte-level `numpy` ops — the same fast path as Tier 1.
-
-## Operation Map
-
-```python
-_BYTEWISE_OP_MAP = {
-    'or':  np.bitwise_or,
-    'and': np.bitwise_and,
-    'xor': np.bitwise_xor,
-    'sub': lambda a, b: np.bitwise_and(a, np.bitwise_not(b)),
-}
-```
-
-`sub` (difference) is implemented as `A AND (NOT B)` — two byte-level operations.
-
-## Example
-
-```python
-result = (Sphere(3) & Cube(5, center=True)) | Cylinder(10, r=2)
-```
-
-Tree:
-
-```
-        OR
-       /  \
-     AND   Cylinder
-    /   \
-Sphere  Cube
-```
-
-Planner output:
-- `leaves`: [Sphere, Cube, Cylinder]
-- `operations`: [('and', 0, 1), ('or', 3, 2)]
-- `common_grid`: union of all three bounding boxes
-
-Execution:
-1. Render Sphere on common grid → `packed[0]`
-2. Render Cube on common grid → `packed[1]`
-3. Render Cylinder on common grid → `packed[2]`
-4. `packed[3] = bitwise_and(packed[0], packed[1])`
-5. `packed[4] = bitwise_or(packed[3], packed[2])`
-6. Result = `packed[4]`
-
-Three render calls (expensive), two byte-level combinations (cheap). No intermediate volumes beyond the packed arrays.
-
-## Design Constraints
-
-- **Union grid grows with operand spread**: Widely separated objects produce a large common grid with many empty voxels. This is correct but wastes memory on the bounding region.
-- **Voxel size mismatch**: The finer voxel size wins, which can significantly increase resolution when mixing coarse and fine models.
-- **All leaves rendered**: The planner does not short-circuit (e.g., skipping a leaf if its contribution would be masked). Every leaf is fully rendered.
+- **A union that is spread out** has a large grid with many empty voxels.
+- **The finest voxel size wins.** Beyond a factor of 2 the operators warn.
+- **A repeated part is evaluated each time**: `p = p | p.translate(d)`, ten times, makes 1024 shapes. Each takes only the voxels where it is.
+- **Arrays and meshes** have no shape to evaluate; the nearest voxel is looked up.

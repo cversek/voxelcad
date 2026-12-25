@@ -1,119 +1,101 @@
 # Troubleshooting
 
-## Build and Installation
+## Installation
 
-### Cython extensions won't compile
+### The compiled kernel is missing
 
-**Symptom**: `python setup.py build_ext --inplace` fails.
+`import voxelcad` warns that the compiled kernel is not available, or an export raises `RuntimeError: Scaled smoothing (...) needs VoxelCAD's compiled kernel`.
 
-**Common causes**:
+`pip install` compiles the kernel. If that fails, it installs VoxelCAD without it, and pip shows the reason only with `-v`. Ask VoxelCAD:
 
-| Error | Fix |
-|-------|-----|
-| `ModuleNotFoundError: numpy` | `pip install numpy` before building |
-| `ModuleNotFoundError: Cython` | `pip install Cython` before building |
-| `fatal error: 'omp.h' not found` (macOS) | `brew install libomp` |
-| `-fopenmp: not found` (Linux) | Install gcc with OpenMP: `apt install gcc` |
+```python
+import voxelcad
 
-VoxelCAD works without Cython - it falls back to NumPy. But renders will be 10-60x slower.
-
-### `pip install -e .` doesn't compile Cython
-
-Expected behavior. Editable installs don't trigger `build_ext`. Run it separately:
-
-```bash
-pip install -e .
-python setup.py build_ext --inplace
+status = voxelcad.ENV.kernel_status()
+print(status['compiled'])       # True if the kernel is there, loads and is up to date
+print(status['reason'])         # why not: not built, out of date, or the import error
+print(status['missing'])        # what a build needs and does not find
+print(status['build_command'])  # the command for the way you installed it
 ```
 
-### NumPy 2.0 deprecation warnings during build
+The warning and the error show the same. Run the build command, then start Python again.
 
-Harmless. The build uses `NPY_NO_DEPRECATED_API` to suppress them. If you see them, the extensions still compiled correctly.
+A kernel `built from another version of the source` is not used either. That happens after a `git pull`, an edit of a `.pyx` file, or a reinstall that could not compile. The same command replaces it.
 
-## Runtime Errors
+In the output of the build command:
+
+| Message | Fix |
+|-------|-----|
+| `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
+| `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
+| `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
+| `no working OpenMP, building a single-threaded kernel` | Works, but on one thread; `kernel_status()['openmp']` is then `False`. macOS: `brew install libomp`, then build again |
+
+Until then rendering goes through NumPy and is [much slower](performance-guide.md#the-compiled-kernel), and smoothing works with `method='cdt'` only.
 
 ### "Cython kernel unavailable, falling back to NumPy"
 
-**RuntimeWarning** emitted when `ENV.use_cython=True` but the specific kernel function wasn't compiled. Usually means `build_ext` wasn't run or failed partially.
+Your code sets `ENV.use_cython = True` although the kernel is missing. See above.
 
-Fix: rebuild extensions.
+## Memory and Time
 
-```bash
-python setup.py build_ext --inplace
-```
+### MemoryError: "This part takes ... voxels"
 
-### Out of memory / "Killed"
+The voxels, or the export, would take more than half of the free memory, so nothing was computed. The message names a `voxel_size` that would fit. If the part is not that large, look for one that was made without `voxel_size`: it takes the default of 0.01, and the finest size counts for the whole boolean.
 
-Bare "Killed" message (no Python traceback) means the OS terminated the process for memory exhaustion.
+### Out of memory, or "Killed"
 
-**Likely causes**:
-- `voxel_size` too small for the model size
-- Multiple large models in memory simultaneously
-- Boolean operations on large non-matching grids (requires rendering both to union grid)
+"Killed" without a Python traceback means that the operating system stopped the process. The check above looks at one part only, and estimates what its surface takes. Use a larger `voxel_size`, keep fewer large parts at once, or export with `mc_stride=2` and [without the options that need the whole mesh](exporting.md#time-and-memory).
 
-**Fix**: Increase `voxel_size`. A 1024^3 grid takes 128 MB packed; 2048^3 takes 1 GB.
+### The export is slow
 
-### `plot()` shows nothing or crashes
+See [Time and Memory](exporting.md#time-and-memory). `mc_stride=1` takes four to ten times as long as the default, and `target_reduction` longer still.
 
-VoxelCAD uses PyVista for visualization. Common issues:
+## The Shape Is Wrong
 
-| Problem | Fix |
-|---------|-----|
-| No display (headless server) | Use `model.export("out.stl")` instead |
-| `ModuleNotFoundError: pyvista` | `pip install pyvista` |
-| EGL/VTK warnings on Linux | Usually harmless; suppress with `export VTK_SILENCE_GET_VOID_POINTER_WARNINGS=1` |
+<a id="thinwallwarning-on-export"></a>
+<a id="closedgapwarning-on-export"></a>
+### ThinWallWarning or ClosedGapWarning on export
 
-### Boolean result looks wrong
+The mesh lost a thin wall or closed a gap. Export with `mc_stride=1`, or follow the message. See [Warnings](exporting.md#warnings).
 
-Check that operands use the same `voxel_size`:
+### A detail is missing and nothing warned
 
-```python
-a = Sphere(r=5, voxel_size=0.1)
-b = Cube(size=8, voxel_size=0.2)   # different!
-result = a & b                      # resampling may lose detail
-```
+Low letters and ribs, narrow slots at coarse strides and a few other things [go unseen](exporting.md#what-the-checks-dont-see). Use `mc_stride=1` and at least 2 voxels for each stroke.
 
-![Mismatched voxel_size result](_images/troubleshooting/boolean-result-looks-wrong_0_result.png)
+<a id="stl-file-is-empty-0-bytes-or-no-faces"></a>
+### The part is empty
 
-When voxel sizes differ, the finer model is resampled to the coarser grid. Use matching sizes.
+A warning says which of two causes it is:
 
-### Transform produces unexpected orientation
+- **"None of its voxels is filled."** A voxel is filled when its middle is inside the part, and a wall or rod thinner than a voxel can miss all of them. Use a `voxel_size` of half the thickness or less.
+- **"The operations left none of them."** The shapes are fine, but a cut took everything away, or parts to intersect don't meet. Look where they are: `print(a.grid, b.grid)`. `Cube` and `Cylinder` start at the origin, unless made with `center=True`.
 
-Transform order matters. Operations apply left-to-right:
+<a id="exported-mesh-has-staircase-artifacts"></a>
+### The surface shows steps
+
+Use a smaller `voxel_size`:
 
 ```python
-# Rotate THEN translate (rotate in place, then move):
-model.rotate_z(45).translate([5, 0, 0])
+from voxelcad import Sphere
 
-# Translate THEN rotate (move, then orbit around origin):
-model.translate([5, 0, 0]).rotate_z(45)
-```
-
-If the result isn't what you expected, reverse the operation order.
-
-## STL Export
-
-### Exported mesh has staircase artifacts
-
-Voxel models are inherently blocky at low resolution. Decrease `voxel_size` for smoother surfaces:
-
-```python
-# Blocky
 Sphere(r=5, voxel_size=0.5).export("rough.stl")
-
-# Smooth
 Sphere(r=5, voxel_size=0.05).export("smooth.stl")
 ```
 
-### Export is slow
+`plot()` shows the voxels themselves; `plot(mode="surf")` shows the surface that `export()` writes, if you give both the same options. An [imported part](importing.md#scale-and-turn-it-first) that was scaled up keeps its steps.
 
-Mesh extraction uses marching cubes, which scales with grid volume. For a 1000^3 grid, expect a few seconds. The export itself (writing STL) is fast; it's the mesh generation that takes time.
+### Boolean result looks wrong
 
-### STL file is empty (0 bytes or no faces)
+A warning tells when the voxel sizes of two parts are more than a factor of 2 apart. The finer one is used for all, which costs memory but loses nothing: see [Grid Matching](boolean-operations.md#grid-matching). For `~part`, see [Inversion](boolean-operations.md#inversion).
 
-The model's bounding box might not contain any filled voxels. Check with:
+### Transform produces unexpected orientation
 
-```python
-print(model.voxel_data.sum())  # should be > 0
-model.plot()                   # visual check
-```
+Transforms apply from left to right: see [Chaining](transforms.md#chaining).
+
+## `plot()` shows nothing or crashes
+
+| Problem | Fix |
+|---------|-----|
+| No display, as on a server | `model.export("out.stl")`, or `model.plot(off_screen=True, screenshot="out.png")` |
+| EGL or VTK warnings on Linux | Usually harmless; `export VTK_SILENCE_GET_VOID_POINTER_WARNINGS=1` silences some |
