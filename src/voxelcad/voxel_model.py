@@ -380,6 +380,7 @@ class VoxelModel:
             grid: A VoxelGrid to fill, in place of the box of the mesh with an
                 empty voxel all round.
         """
+        is_3mf = False
         if isinstance(mesh, (str, os.PathLike)):
             name = os.fspath(mesh)
             is_3mf = os.path.splitext(name)[1].lower() == '.3mf'
@@ -395,8 +396,9 @@ class VoxelModel:
             low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
             high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
             inputs.second_is_voxel_size(
-                size, high - low - 2*pad, "The numbers in an STL, PLY or OBJ "
-                "file have no unit and are taken as mm")
+                size, high - low - 2*pad, None if is_3mf else
+                "The numbers in an STL, PLY or OBJ file have no unit and are "
+                "taken as mm")
             grid = VoxelGrid(*zip(low, high), voxel_size=size)
             inner = 1
         elif voxel_size is not None:

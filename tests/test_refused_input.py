@@ -608,3 +608,20 @@ def test_the_sharpness_of_waves_is_a_whole_number(kind):
         with pytest.raises(ValueError, match='w_expon'):
             part(wrong)
     assert part(3.0).w_expon == 3
+
+
+def test_a_mesh_of_one_voxel_is_not_refused():
+    """In float32 it can be a hair smaller than the voxel."""
+    for x in np.linspace(0, 30, 40):
+        box = pv.Box(np.repeat([[x, x + 0.1]], 3, axis=0).ravel()).triangulate()
+        with pytest.warns(UserWarning, match='more than half'):
+            VoxelModel.from_mesh(box, voxel_size=0.1)
+
+
+def test_a_3mf_file_has_a_unit(tmp_path):
+    """The refusal blamed the unit that other files don't have."""
+    path = tmp_path / 'a.3mf'
+    Cube(1, voxel_size=0.1).export(path)
+    with pytest.raises(ValueError, match='larger than the whole part') as told:
+        VoxelModel.from_mesh(path, voxel_size=5)
+    assert 'no unit' not in str(told.value)

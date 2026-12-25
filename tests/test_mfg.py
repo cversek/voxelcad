@@ -834,7 +834,8 @@ def test_the_voxel_size_has_to_be_the_envelopes_too():
     pore_stats(solid, envelope, 0.1)
     for check in (lambda: pore_stats(solid, envelope, 0.2),
                   lambda: plaster_flow_check(solid, envelope, 0.2, 1.5)):
-        with pytest.raises(ValueError, match='is not the voxel size of envelope'):
+        with pytest.raises(ValueError, match='is not the voxel size of '
+                           'envelope.*array and must have the same'):
             check()
 
 
@@ -849,3 +850,18 @@ def test_open_pieces_are_counted_alike_wherever_they_lie():
     for x in (0, -5, -20):
         parts = lint(three.translate((x, -7, 3)), SHAPEWAYS_STERLING_SILVER)['parts']
         assert parts.measured == 3 and parts.passed is False
+
+
+def test_flat_pieces_are_counted_alike_wherever_they_lie():
+    """Their volume is 0, and rounding made cavities of some."""
+    pv = pytest.importorskip("pyvista")
+    from voxelcad.mfg import _count_parts
+
+    def sheet(x):
+        return pv.Plane(center=(x, 0, 0), direction=(.3, .4, 1), i_size=1.3,
+                        j_size=1.1, i_resolution=3, j_resolution=3).triangulate()
+    three = sheet(0) + sheet(5) + sheet(10)
+    faces = three.faces.reshape(-1, 4)[:, 1:]
+    for place in ((0, 0, 3), (0, -7, 3), (0, 3.3, 3), (-20, 1, 0)):
+        moved = np.asarray(three.translate(place, inplace=False).points)
+        assert _count_parts(moved, faces) == 3

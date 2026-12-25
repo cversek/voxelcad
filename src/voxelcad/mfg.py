@@ -63,9 +63,12 @@ def _load(voxels, voxel_size, name="voxels"):
             return V, own
         h = _voxel_size(voxel_size)
         if not np.allclose(h, own, rtol=1e-5, atol=0):
+            advice = ("The solid is an array and must have the same one."
+                      if name == "envelope"
+                      else "Leave it None to use the model's own.")
             raise ValueError(
                 f"voxel_size={voxel_size} is not the voxel size of {name}, "
-                f"{own.tolist()}. Leave it None to use the model's own.")
+                f"{own.tolist()}. {advice}")
         return V, own
     V = np.asarray(voxels)
     if V.ndim != 3:
@@ -849,6 +852,7 @@ def _count_parts(points, faces):
 
     Each volume is measured from the shell's own middle: from the origin, that
     of an open one could have either sign, depending on where it lies.
+    A flat one has none, and is no cavity.
     """
     shell = _shells(len(points), faces)
     corners = points[faces].astype(np.float64)
@@ -857,8 +861,11 @@ def _count_parts(points, faces):
                        for k in range(3)], axis=1)
     a, b, c = (corners[:, k] - middle[shell] for k in range(3))
     volume = np.bincount(shell, np.einsum('ij,ij->i', a, np.cross(b, c)))
-    volume = volume[np.unique(shell)] * np.sign(volume.sum())
-    return int(np.count_nonzero(volume > 0))
+    size = np.bincount(shell, np.prod(
+        [np.linalg.norm(p, axis=1) for p in (a, b, c)], axis=0))
+    here = np.unique(shell)
+    volume = volume[here] * np.sign(volume.sum())
+    return int(np.count_nonzero(volume > -1e-5 * size[here]))
 
 
 def _length_check(rule, chords, limit, enough=None):
