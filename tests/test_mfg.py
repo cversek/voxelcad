@@ -823,3 +823,61 @@ def test_a_low_ridge_is_seen_on_the_exact_mesh_only():
     assert wall(0.3, exact=False) is True
     assert wall(0.4, exact=False) is False
     assert wall(0.1, exact=True) is False
+
+
+def test_the_voxel_size_has_to_be_the_envelopes_too():
+    from voxelcad import Cube
+    envelope = Cube(4, center=True, voxel_size=0.1)
+    envelope.render_volume()
+    solid = np.zeros(envelope._unpack_volume().shape, dtype=bool)
+    solid[len(solid)//2] = True
+    pore_stats(solid, envelope, 0.1)
+    for check in (lambda: pore_stats(solid, envelope, 0.2),
+                  lambda: plaster_flow_check(solid, envelope, 0.2, 1.5)):
+        with pytest.raises(ValueError, match='is not the voxel size of '
+                           'envelope.*array and must have the same'):
+            check()
+
+
+def test_open_pieces_are_counted_alike_wherever_they_lie():
+    pv = pytest.importorskip("pyvista")
+    from voxelcad.mfg import SHAPEWAYS_STERLING_SILVER, lint
+
+    def open_box(x):
+        box = pv.Box((x, x + 2, 0, 2, 0, 2)).triangulate()
+        return pv.PolyData(box.points, box.faces.reshape(-1, 4)[1:])
+    three = open_box(0) + open_box(5) + open_box(10)
+    for x in (0, -5, -20):
+        parts = lint(three.translate((x, -7, 3)), SHAPEWAYS_STERLING_SILVER)['parts']
+        assert parts.measured == 3 and parts.passed is False
+
+
+def test_flat_pieces_are_counted_alike_wherever_they_lie():
+    """Their volume is 0, and rounding made cavities of some."""
+    pv = pytest.importorskip("pyvista")
+    from voxelcad.mfg import _count_parts
+
+    def sheet(x):
+        return pv.Plane(center=(x, 0, 0), direction=(.3, .4, 1), i_size=1.3,
+                        j_size=1.1, i_resolution=3, j_resolution=3).triangulate()
+    three = sheet(0) + sheet(5) + sheet(10)
+    faces = three.faces.reshape(-1, 4)[:, 1:]
+    for place in ((0, 0, 3), (0, -7, 3), (0, 3.3, 3), (-20, 1, 0)):
+        moved = np.asarray(three.translate(place, inplace=False).points)
+        assert _count_parts(moved, faces) == 3
+
+
+def test_a_flat_cavity_is_no_part_however_fine_its_mesh():
+    """The allowance for rounding grew with the number of triangles."""
+    pv = pytest.importorskip("pyvista")
+    from voxelcad.mfg import _count_parts
+
+    def box(x, z, level):
+        mesh = pv.Box((-x, x, -x, x, -z, z), level=level).triangulate().clean()
+        return mesh.points, mesh.faces.reshape(-1, 4)[:, 1:]
+    outside, skin = box(12, 2, 1)
+    for level in (5, 120):
+        slot, faces = box(10, .05, level)
+        points = np.vstack([outside, slot])
+        assert _count_parts(points, np.vstack(
+            [skin, faces[:, ::-1] + len(outside)])) == 1

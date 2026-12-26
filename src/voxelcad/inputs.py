@@ -43,6 +43,15 @@ def positive(name, value, or_zero=False):
         raise ValueError(f"{name} must be {wanted}, got {value!r}")
 
 
+def whole(name, value):
+    """A whole number from 1 on, as an int."""
+    number(name, value)
+    if value != int(value) or value < 1:
+        raise ValueError(f"{name} must be a whole number from 1 on, got "
+                         f"{value!r}")
+    return int(value)
+
+
 def three(name, value, wanted, single=False, above_zero=False):
     """value as three floats; with single, one number stands for all three."""
     array = _numbers(name, value, wanted)
@@ -81,7 +90,8 @@ def second_is_voxel_size(value, sides, advice=None):
     except (TypeError, ValueError) as error:
         raise type(error)(f"{error}{advice}") from None
     longest = float(np.max(sides))
-    if finest > longest:
+    # A mesh is known to float32: one of a single voxel can be a hair smaller
+    if finest > longest * 1.001:
         raise ValueError(f"voxel_size={value!r} is larger than the whole part, "
                          f"which is {longest:g} long{advice}")
     if finest > longest/2:

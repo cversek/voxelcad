@@ -380,6 +380,7 @@ class VoxelModel:
             grid: A VoxelGrid to fill, in place of the box of the mesh with an
                 empty voxel all round.
         """
+        is_3mf = False
         if isinstance(mesh, (str, os.PathLike)):
             name = os.fspath(mesh)
             is_3mf = os.path.splitext(name)[1].lower() == '.3mf'
@@ -394,6 +395,10 @@ class VoxelModel:
             pad = inputs.voxel_size(size)
             low = np.asarray(mesh.points, dtype=float).min(axis=0) - pad
             high = np.asarray(mesh.points, dtype=float).max(axis=0) + pad
+            inputs.second_is_voxel_size(
+                size, high - low - 2*pad, None if is_3mf else
+                "The numbers in an STL, PLY or OBJ file have no unit and are "
+                "taken as mm")
             grid = VoxelGrid(*zip(low, high), voxel_size=size)
             inner = 1
         elif voxel_size is not None:
@@ -409,17 +414,16 @@ class VoxelModel:
         part._rendered = part.voxel_data
         return part
 
-    def _set_box(self, low, high, voxel_size, room=0.0):
+    def _set_box(self, low, high, voxel_size):
         """Give a shape its box, and a grid around it.
 
         The grid has a voxel more on each side, so that the zero-crossing of
-        the distance field never touches its border, and `room` besides.
+        the distance field never touches its border.
         """
         size = inputs.voxel_size(
             ENV.voxel_size if voxel_size is None else voxel_size)
         self._box = np.array((low, high), dtype=float)
-        pad = size + room
-        self.grid = VoxelGrid(*zip(self._box[0] - pad, self._box[1] + pad),
+        self.grid = VoxelGrid(*zip(self._box[0] - size, self._box[1] + size),
                               voxel_size=size)
 
     @property
@@ -1014,6 +1018,13 @@ class VoxelModel:
             own_faces = own_surf.faces.reshape(-1, 4)[:, 1:]
             own_stats['volume'] = (mesh_volume(own_surf.points, own_faces)
                                    if len(own_faces) else 0.0)
+            if only_largest_component and len(own_faces):
+                placed = own_surf.translate(
+                    np.add(self._world_origin(),
+                           self.grid.voxel_size_vector / 2), inplace=False)
+                own_stats.update(left_out_stats(
+                    placed, largest_piece(placed), self.voxel_data,
+                    self._voxel_shape, self.grid, mc_stride))
             check_mesh(own_stats, self.grid, mc_stride, filter_first)
             scalar_field, room = offset_field(
                 own[1:-1, 1:-1, 1:-1] > 0, spacing, isovalue,
@@ -1639,7 +1650,23 @@ class VoxelModel:
 
     def _transform(self, M4, M4inv):
         """The part moved by a 4x4 matrix, given with its inverse."""
-        return TransformedModel(self, M4, M4inv, self.grid.transformed(M4))
+        return TransformedModel(self, M4, M4inv, self._grid_after(M4))
+
+    def _grid_after(self, M4):
+        """The grid for this part moved by a 4x4 matrix.
+
+        A shape that changes its size gets one as if it had been made so, with
+        a voxel of room.  The room of its own grid would change with it, and
+        its faces lie on the middles of voxels.
+        """
+        turn = np.asarray(M4)[:3, :3]
+        if (self._data_stretch() or np.allclose(
+                turn.T @ turn, np.eye(3), rtol=0, atol=1e-9)):
+            return self.grid.transformed(M4)
+        low, high = box_after(self._own_box(), M4)
+        pad = np.asarray(self.grid.voxel_size, dtype=float)
+        return VoxelGrid(*zip(low - pad, high + pad),
+                         voxel_size=self.grid.voxel_size)
 
     def _combine(self, op, sign, other):
         """self op other, evaluated when it is needed."""
@@ -1772,35 +1799,28 @@ class CSGModel(VoxelModel):
                    for leaf in self._plan_execution().leaves)
 
     def _collect_leaves(self, leaves, ops):
-        """Recursively collect leaf models and operations (postfix order).
+        """The leaf models and the operations on them, in postfix order.
 
-        Returns a reference token used as an operand by the parent op:
-          - ref >= 0 → leaf index (also the position in the runtime stack,
-            which starts with all N rendered leaves at indices 0..N-1).
-          - ref <  0 → op result; the k-th op (0-indexed) produces
-            stack[N + k] and is encoded here as -(k + 1).
+        An operand is a number: from 0 on it is a leaf, and -(k + 1) is the
+        result of operation k.  Not the place where the results so far end:
+        the right side of a parent still adds leaves (see upstream issue #3).
 
-        Storing the result as a leaf-count-and-ops-count sum at emit time
-        (the prior approach) was incorrect: subsequent sibling subtrees
-        continue to append leaves, so any operand that resolved via that
-        sum landed on a stale leaf rather than the intended op result.
-        See upstream issue #3.
+        A stack of its own and no recursion: a chain can have more operations
+        than Python allows calls inside each other.
         """
-        if self.left._is_tree:
-            left_ref = self.left._collect_leaves(leaves, ops)
-        else:
-            left_ref = len(leaves)
-            leaves.append(LeafNode(self.left, self.left.grid))
-
-        if self.right._is_tree:
-            right_ref = self.right._collect_leaves(leaves, ops)
-        else:
-            right_ref = len(leaves)
-            leaves.append(LeafNode(self.right, self.right.grid))
-
-        op_idx = len(ops)
-        ops.append((self.op, left_ref, right_ref))
-        return -(op_idx + 1)
+        refs = []                       # of what is done and has no parent yet
+        todo = [(self, False)]
+        while todo:
+            node, sides_done = todo.pop()
+            if sides_done:
+                right, left = refs.pop(), refs.pop()
+                ops.append((node.op, left, right))
+                refs.append(-len(ops))
+            elif node._is_tree:
+                todo += [(node, True), (node.right, False), (node.left, False)]
+            else:
+                refs.append(len(leaves))
+                leaves.append(LeafNode(node, node.grid))
 
     def _plan_execution(self):
         """Build execution plan: leaves, operations, and the grid for them."""
@@ -1911,7 +1931,7 @@ class TransformedModel(VoxelModel):
             return super()._transform(M4, M4inv)
         M4, M4inv = M4 @ self.M4, self.M4inv @ M4inv
         return TransformedModel(self.source, M4, M4inv,
-                                self.source.grid.transformed(M4))
+                                self.source._grid_after(M4))
 
 
 def union_all(models):

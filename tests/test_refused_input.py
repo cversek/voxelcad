@@ -12,6 +12,7 @@ import pytest
 
 import voxelcad.environment as ENV
 from voxelcad import Cube, Cylinder, GyroidCube, Sphere, _kernels, memory
+from voxelcad.gyroid_cube import HyperWigglyGyroidCube, WigglyGyroidCube
 from voxelcad.mesh_repair import closure_report
 from voxelcad.voxel_grid import VoxelGrid
 from voxelcad.voxel_model import VoxelModel
@@ -470,7 +471,8 @@ def test_an_unknown_format_names_the_known_ones(tmp_path, name):
 # --- An empty part ------------------------------------------------------------
 
 BALL = Sphere(2, voxel_size=0.4)
-ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)      # between the voxels
+ROD = Cylinder(h=5, r=0.11, voxel_size=0.4)
+ROD.grid = VoxelGrid((-0.4, 0.4), (-0.4, 0.4), (-0.4, 5.6), 0.4)     # between voxels
 FAR = BALL.translate([90, 0, 0])
 
 
@@ -586,3 +588,40 @@ def test_a_field_of_another_shape_is_refused(tmp_path):
         with pytest.raises(ValueError, match='sdf_input has the shape'):
             kernel_of(*args, sdf_input=wrong)
     assert not name.exists()
+
+
+def test_a_mesh_smaller_than_a_voxel_is_refused():
+    """A plate of 40 x 30 x 6 mm in metres came in as one voxel."""
+    plate = pv.Box((0, 0.04, 0, 0.03, 0, 0.006)).triangulate()
+    with pytest.raises(ValueError, match='larger than the whole part.*as mm'):
+        VoxelModel.from_mesh(plate, voxel_size=0.1)
+    assert VoxelModel.from_mesh(plate, voxel_size=0.002).voxel_data is not None
+
+
+@pytest.mark.parametrize('kind', [WigglyGyroidCube, HyperWigglyGyroidCube])
+def test_the_sharpness_of_waves_is_a_whole_number(kind):
+    """2.9 gave the part for 2 without a word."""
+    def part(w_expon):
+        return kind(2, thresh1=-0.5, thresh2=0.5, w_expon=w_expon,
+                    voxel_size=0.2)
+    for wrong in (2.9, 0, -3, float('nan')):
+        with pytest.raises(ValueError, match='w_expon'):
+            part(wrong)
+    assert part(3.0).w_expon == 3
+
+
+def test_a_mesh_of_one_voxel_is_not_refused():
+    """In float32 it can be a hair smaller than the voxel."""
+    for x in np.linspace(0, 30, 40):
+        box = pv.Box(np.repeat([[x, x + 0.1]], 3, axis=0).ravel()).triangulate()
+        with pytest.warns(UserWarning, match='more than half'):
+            VoxelModel.from_mesh(box, voxel_size=0.1)
+
+
+def test_a_3mf_file_has_a_unit(tmp_path):
+    """The refusal blamed the unit that other files don't have."""
+    path = tmp_path / 'a.3mf'
+    Cube(1, voxel_size=0.1).export(path)
+    with pytest.raises(ValueError, match='larger than the whole part') as told:
+        VoxelModel.from_mesh(path, voxel_size=5)
+    assert 'no unit' not in str(told.value)
