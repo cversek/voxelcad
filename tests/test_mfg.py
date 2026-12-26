@@ -865,3 +865,19 @@ def test_flat_pieces_are_counted_alike_wherever_they_lie():
     for place in ((0, 0, 3), (0, -7, 3), (0, 3.3, 3), (-20, 1, 0)):
         moved = np.asarray(three.translate(place, inplace=False).points)
         assert _count_parts(moved, faces) == 3
+
+
+def test_a_flat_cavity_is_no_part_however_fine_its_mesh():
+    """The allowance for rounding grew with the number of triangles."""
+    pv = pytest.importorskip("pyvista")
+    from voxelcad.mfg import _count_parts
+
+    def box(x, z, level):
+        mesh = pv.Box((-x, x, -x, x, -z, z), level=level).triangulate().clean()
+        return mesh.points, mesh.faces.reshape(-1, 4)[:, 1:]
+    outside, skin = box(12, 2, 1)
+    for level in (5, 120):
+        slot, faces = box(10, .05, level)
+        points = np.vstack([outside, slot])
+        assert _count_parts(points, np.vstack(
+            [skin, faces[:, ::-1] + len(outside)])) == 1

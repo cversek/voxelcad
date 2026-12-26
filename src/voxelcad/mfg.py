@@ -860,9 +860,11 @@ def _count_parts(points, faces):
     middle = np.stack([np.bincount(shell, corners[:, :, k].sum(axis=1)) / count
                        for k in range(3)], axis=1)
     a, b, c = (corners[:, k] - middle[shell] for k in range(3))
-    volume = np.bincount(shell, np.einsum('ij,ij->i', a, np.cross(b, c)))
-    size = np.bincount(shell, np.prod(
-        [np.linalg.norm(p, axis=1) for p in (a, b, c)], axis=0))
+    normal = np.cross(b - a, c - a)
+    volume = np.bincount(shell, np.einsum('ij,ij->i', a, normal))
+    # By area, so that a finer mesh of the same shell has the same size
+    size = np.bincount(shell, np.linalg.norm(a, axis=1)
+                       * np.linalg.norm(normal, axis=1))
     here = np.unique(shell)
     volume = volume[here] * np.sign(volume.sum())
     return int(np.count_nonzero(volume > -1e-5 * size[here]))
