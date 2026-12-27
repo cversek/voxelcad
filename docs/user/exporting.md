@@ -136,6 +136,25 @@ part.export("larger.stl", isovalue=-0.2, mc_stride=1)     # each face 0.2 mm fur
 - **Precision.** With voxels that are cubes each face moves by the distance. Along an axis where they are longer it can be off by a fifth of a sample at `mc_stride=1`, and by almost half of one at 2 or 3.
 - The [warnings](#warnings) look at the part before the offset, not at the moved surface.
 
+## What Was Written
+
+`export()` returns a short report. In a notebook it shows below the cell when the export is the last line; in a script, print it:
+
+```python
+from voxelcad import GyroidCube
+
+lattice = GyroidCube(10, lattice_param=0.2, thresh1=-0.15, thresh2=0.15, voxel_size=0.25)
+report = lattice.export("lattice.stl")
+print(report)          # ... 56.7% of the filled voxels (97.5)
+print(report.share)    # the same as a number, 0.567
+```
+
+This lattice lost over 40 % of its volume, and no warning says so: its walls are still there, but much too thin. With `mc_stride=1` it keeps nearly all of it.
+
+What is normal depends on the size of the part, because smoothing rounds its edges. Of 160 solid boxes, rods, tubes and balls, 8 to 32 voxels thick and turned at random, the default stride kept 88 to 99 %, the median 98 %. The low values are the smallest parts. At `mc_stride=3` it was 75 to 100 %, at `mc_stride=1` 96 % or more. So if a part of thin walls keeps clearly less than 95 %, export it once with `mc_stride=1` and compare the two.
+
+The report has `triangles`, `mesh_volume`, `voxel_volume` and `share`. It describes the file, so an offset by `isovalue` changes the share too. `voxel_volume` and `share` are `None` for a mesh that you put into `pv_surf` yourself.
+
 ## Warnings
 
 `export()` and `render_surface_mesh()` compare the mesh with the voxels. Each warning gives the numbers, a place to look at, and what to do.
@@ -174,7 +193,7 @@ On a big solid, where the mesh of the solid counts as near:
 Anywhere:
 
 - **A slot or hole that is bridged** but stays open for the most part. A slot of two voxels that lies askew has bridges in nearly every tilt at the default stride, and none with `mc_stride=1`.
-- A thin wall that turns to lace or comes out much too thin.
+- A thin wall that turns to lace or comes out much too thin. The [report](#what-was-written) shows it if the part is mostly such walls.
 - Engraved lines and letters, and single round holes of one or two voxels, that fill up.
 - **At `mc_stride=3` and above, most narrow slots and holes that fill up.** Those tried reach 0.7 to 1.0 times the limit of the check. At `mc_stride=4` a single hole of six voxels can fill up.
 - A channel that is blocked but still open at one end.

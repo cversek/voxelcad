@@ -10,7 +10,8 @@ from voxelcad.debug import create_logger, currentframe, DEBUG_TAG, DEBUG_EMBED, 
 LOGGER = create_logger(__name__)
 
 from voxelcad import _kernels, inputs
-from voxelcad.mesh_check import (check_mesh, field_stats, left_out_stats,
+from voxelcad.mesh_check import (ExportReport, check_mesh, field_stats,
+                                 filled_volume, left_out_stats,
                                  mesh_volume, voxel_size_text)
 from voxelcad.mesh_fill import fill
 from voxelcad.mesh_repair import decimate, largest_piece, save_stl
@@ -1396,6 +1397,12 @@ class VoxelModel:
             **kwargs: The options of render_surface_mesh(), but mc_stride is 2
                 if not given. For STL also compute_normals, True if not
                 given.
+
+        Returns:
+            ExportReport: how many triangles were written, the volume that they
+                enclose, that of the filled voxels, and its share. Printed, it
+                is one line. A wall that came out too thin gives no warning,
+                but it shows here.
         """
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")
@@ -1489,6 +1496,9 @@ class VoxelModel:
                     check_mesh(stats, self.grid, mc_stride, filter_first)
                 if n_tris == 0:
                     _warn_empty(filename, self)
+                report = ExportReport(
+                    int(n_tris), float(stats['volume']),
+                    stats['filled_voxels'] * float(np.prod(vsv.astype(float))))
             else:
                 surf_mesh = self._surface_mesh(
                     isovalue=isovalue,
@@ -1508,9 +1518,11 @@ class VoxelModel:
                 if surf_mesh.n_cells == 0:
                     _warn_empty(filename, self)
                 LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
+                report = self._report(surf_mesh, given)
         elif ext == ".3mf":
             # The format has no normals; the defaults are those of STL
             kwargs.pop('compute_normals', None)
+            given = kwargs.get('cache', True) and self._surf_supplied()
             surf_mesh = self.render_surface_mesh(
                 **{'mc_stride': 2, **kwargs})
             _t0 = time.time()
@@ -1519,10 +1531,24 @@ class VoxelModel:
             if surf_mesh.n_cells == 0:
                 _warn_empty(filename, self)
             LOGGER.info(f"\t...save completed in {time.time()-_t0:.2f} s")
+            report = self._report(surf_mesh, given)
         else:
             raise ValueError(f"export() writes .stl and .3mf files, by the "
                              f"end of the name; got {filename!r}")
+        LOGGER.info(f"\t{report}")
         LOGGER.info(f"END export, total time: {time.time()-t0:.1f} s")
+        return report
+
+    def _report(self, mesh, given):
+        """The ExportReport of a mesh; `given`: it was not made from voxels."""
+        volume = 0.0
+        if mesh.n_cells:
+            mesh = mesh.triangulate()       # as the files are written
+            volume = mesh_volume(mesh.points, mesh.faces.reshape(-1, 4)[:, 1:])
+        return ExportReport(
+            int(mesh.n_cells), volume,
+            None if given else filled_volume(self.voxel_data,
+                                             self.grid.voxel_size_vector))
 
     def test_points(self, X, Y, Z):
         """Test if points defined by arrays X, Y, Z are in the volume."""

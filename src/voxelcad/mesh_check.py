@@ -46,6 +46,7 @@ What none of them sees, on a big solid:
 import os
 import sys
 import warnings
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -115,6 +116,46 @@ class ThinWallWarning(UserWarning):
 
 class ClosedGapWarning(UserWarning):
     """The mesh closes gaps of the solid: slots, holes or channels."""
+
+
+@dataclass(frozen=True)
+class ExportReport:
+    """What export() wrote, beside what the voxels hold.
+
+    Attributes:
+        triangles: How many are in the file.
+        mesh_volume: What they enclose, in cubic units; cavities don't count.
+        voxel_volume: The volume of the filled voxels, None for a mesh that
+            was given to the part and has no voxels.
+    """
+    triangles: int
+    mesh_volume: float
+    voxel_volume: float = None
+
+    @property
+    def share(self):
+        """mesh_volume / voxel_volume, None if there is nothing to compare."""
+        if not self.voxel_volume:
+            return None
+        return self.mesh_volume / self.voxel_volume
+
+    def __str__(self):
+        text = (f"{self.triangles} triangles enclose {self.mesh_volume:.4g} "
+                f"cubic units")
+        if self.share is None:
+            return text
+        return (f"{text}, {100 * self.share:.3g}% of the filled voxels "
+                f"({self.voxel_volume:.4g})")
+
+    __repr__ = __str__
+
+
+def filled_volume(packed, voxel_size):
+    """Volume of the filled voxels, from their packed bits."""
+    # A block at a time: one number for each byte takes eight times the room
+    filled = sum(int(np.unpackbits(packed[at:at + 2**20]).sum())
+                 for at in range(0, len(packed), 2**20))
+    return filled * float(np.prod(np.asarray(voxel_size, dtype='float64')))
 
 
 def mesh_volume(verts, faces):
