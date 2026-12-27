@@ -1,6 +1,7 @@
 [build-system]
+# setuptools before 77 refuses a license given as plain text ("MIT").
 # A kernel built against numpy 2 also runs on numpy 1.x, not the other way round
-requires = ["setuptools>=68.0", "Cython>=3.0", "numpy>=2.0"]
+requires = ["setuptools>=77.0.1", "Cython>=3.0", "numpy>=2.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -38,7 +39,7 @@ dev = [
     "pytest-benchmark",
     # For "python setup.py build_ext --inplace"; Python 3.12+ has no setuptools
     "cython",
-    "setuptools",
+    "setuptools>=77.0.1",
     "pyvista",
 ]
 

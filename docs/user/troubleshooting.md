@@ -29,6 +29,7 @@ In the output of the build command:
 | `no working C compiler` | Linux: `apt install gcc`; macOS: `xcode-select --install`. Check `CC` if you set it |
 | `the compiler does not find Python.h` | Debian and Ubuntu: `apt install python3-dev` |
 | `No module named 'Cython'` (or `numpy`), only with `setup.py build_ext` | `pip install Cython numpy setuptools` (in a uv environment `uv pip install ...`) |
+| `must be valid exactly by one definition`, only with `setup.py build_ext` | setuptools is older than 77: `pip install -U setuptools` |
 | `no working OpenMP, building a single-threaded kernel` | Works, but on one thread; `kernel_status()['openmp']` is then `False`. macOS: `brew install libomp`, then build again |
 
 Until then rendering goes through NumPy and is [much slower](performance-guide.md#the-compiled-kernel), and smoothing works with `method='cdt'` only.
