@@ -23,7 +23,7 @@ What the default export keeps:
 - The surface is closed where solid corners touch, so gaps of about one voxel can close as well. A fine gyroid at coarse voxels can come out with sealed hollows. Use voxels that put several across the narrowest channel.
 - `target_reduction` works in `export()`. It was ignored for the default export, which wrote the full mesh. A call that passes it now takes about ten times as long, since the mesh is made and reduced in memory.
 - `lowpass_cutoff=0` is no filter, as documented. A cube of 216 mm^3 came out as 80.
-- `only_largest_component=True` keeps the cavities of the largest piece. It dropped them, and a hollow part came out solid. The largest is the one with the most volume now, not the most triangles.
+- `only_largest_component=True` keeps the cavities of the largest piece. It dropped them, and a hollow part came out solid. The largest is the one that encloses the most volume now, not the one with the most triangles.
 - `isovalue` moves the surface by that many mm. An offset of 1 mm moved it by 0.01.
 
 What the voxels are:
@@ -53,7 +53,15 @@ What the voxels are:
 - `render_surface_mesh()` returns a copy of the mesh that the part keeps, no longer that mesh itself. What was done to it, such as `mesh.points *= 2`, went into the next 3MF file, and into the next STL file that is not written straight from the voxels.
 - `render_cdt_grid()` gives true distances. It counted steps, the smallest side of a voxel for each: slanted distances were too short, those across flat voxels far too short (1.2 for 4 mm), and none was over 127 voxels. It works without the compiled kernel now.
 - An STL export that can't write all of its file raises an `OSError`. On a full disk the default export left half a file without a word. `export`, `save_stl` and `save_3mf` now write beside the file and rename at the end: after an error no half file is left, and what was there before still is. Until then both take room on the disk.
+- `w_expon` of the wavy gyroids has to be a whole number from 1 on. The rest was cut off, so that 2.9 gave the part for 2.
+- `isovalue` moves the faces the right way where voxels are more than four times as long as wide: they moved by a fixed length, whatever was asked. With `only_largest_component` it warns of what was left out, as without.
+- A standing cylinder has a grid that fits, as a centered one has: a quarter of the memory. Where its radius isn't a whole number of voxels, the voxels lie up to half a voxel elsewhere than before, no less exact. A rod by itself, up to one voxel thick, no longer slips between them.
+- A scaled shape gets the same voxels as one made in that size. A box scaled to a half came out a voxel larger.
+- `from_mesh()` refuses a voxel size larger than the whole mesh, as the shapes do: a file in metres came in as one voxel. `plaster_flow_check` and `pore_stats` refuse a voxel size that isn't the envelope's, also when the solid is an array. `lint` counts the pieces of an open mesh alike wherever it lies.
+- A union or a chain of cuts can have any number of parts. From about 1000 on it ended with a `RecursionError`.
 - `exact=True` works with `method='cdt'` where the kernel is not compiled. It ended with an error of Python's.
+- `method='cdt'` works on grids of more than two billion samples. From about 1290 voxels a side at `mc_stride=1` it ended Python.
+- The compiled functions refuse a transform matrix, coordinates or points that don't fit, when called directly. They read past the end of an array.
 - `render_cdt_grid()` refuses an `mc_stride` that is no whole number from 1 on. 0 ended Python, and 1.5 gave a part of twice the size.
 - A kernel that you compiled before counts as outdated: build once more. `python setup.py build_ext` fails when Cython or numpy is missing. It printed a warning and reported success.
 - SciPy, PyVista and psutil are installed along with VoxelCAD. Without PyVista and psutil it could not be imported, and without SciPy not export.

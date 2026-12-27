@@ -3,9 +3,12 @@ import numpy as np
 
 from voxelcad.threads import thread_limit
 
-#: Field steps per sample: int8 then holds the samples on both sides of the
-#: surface, whose edges can be long where a voxel is not a cube.
+#: Field steps per sample, along the axis with the nearest ones.
 STEPS_PER_SAMPLE = 32
+#: Steps that a sample along any other axis may take.  Where a voxel is longer
+#: than four times its width there are fewer steps: int8 ends at 127, and a
+#: surface between two samples that are both cut off there would lie halfway.
+MOST_STEPS = 126
 #: Distances between samples can be this far off, in samples; nearer than that
 #: to the moved surface they are measured to the mesh.
 NEAR_SAMPLES = 3
@@ -97,7 +100,8 @@ def offset_field(inside, spacing, distance, verts, faces):
         signed[near] = np.copysign(
             tree.query((at - room) * spacing, workers=thread_limit() or -1)[0],
             signed[near])
-    field = (signed - distance) * (STEPS_PER_SAMPLE / spacing.min())
+    field = (signed - distance) * min(STEPS_PER_SAMPLE / spacing.min(),
+                                      MOST_STEPS / spacing.max())
     field = np.clip(np.rint(field), -127, 127).astype(np.int8)
     field[field == 0] = 1
     return np.pad(field, 1, constant_values=-127), room

@@ -15,6 +15,7 @@ def whole_file(filename):
 
     A link stays a link, to the new file.  A device, a pipe and a file in a
     folder that takes no new ones are written directly.
+    In a shared folder, somebody else's file is yours afterwards: it is a new one.
     """
     filename = os.fspath(filename)
     target = os.path.realpath(filename)

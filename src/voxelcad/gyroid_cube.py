@@ -180,7 +180,8 @@ class WigglyGyroidCube(GyroidCube):
     Args:
         size: Edge length of the box in mm, or its three sides [x, y, z].
         w_freq: Waves for each wave of the gyroid itself; default 5.
-        w_expon: How sharp the waves are, a whole number; default 3.
+        w_expon: How sharp the waves are, a whole number from 1 on;
+            default 3.
         w_amp: How far they push the wall, in units of
             1/(pi*lattice_param) mm; default 0.5.
         **kwargs: As for GyroidCube. thresh1 and thresh2 must both be given.
@@ -198,7 +199,7 @@ class WigglyGyroidCube(GyroidCube):
                 "Example: WigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5)"
             )
         self.w_freq   = w_freq
-        self.w_expon  = w_expon
+        self.w_expon  = inputs.whole("w_expon", w_expon)
         self.w_amp    = w_amp
 
     def _formula(self, finer=False):
@@ -290,7 +291,8 @@ class HyperWigglyGyroidCube(GyroidCube):
     Args:
         size: Edge length of the box in mm, or its three sides [x, y, z].
         w_freq: Waves for each wave of the gyroid itself; default 5.
-        w_expon: How sharp the waves are, a whole number; default 3.
+        w_expon: How sharp the waves are, a whole number from 1 on;
+            default 3.
         w_amp: How far they push the wall, in units of
             1/(pi*lattice_param) mm; default 0.5.
         **kwargs: As for GyroidCube. thresh1 and thresh2 must both be given.
@@ -308,7 +310,7 @@ class HyperWigglyGyroidCube(GyroidCube):
                 "Example: HyperWigglyGyroidCube(10, thresh1=-0.5, thresh2=0.5)"
             )
         self.w_freq   = w_freq
-        self.w_expon  = w_expon
+        self.w_expon  = inputs.whole("w_expon", w_expon)
         self.w_amp    = w_amp
 
     def _formula(self):

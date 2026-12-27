@@ -205,7 +205,8 @@ class BuildKernel(build_ext):
                 self.compiler.link_executable(
                     objects, 'probe', output_dir=tmp,
                     library_dirs=flags['library'],
-                    extra_postargs=flags['link'])
+                    extra_postargs=(flags['link'] + os.environ.get(
+                        'LDFLAGS', '').split()))
             except Exception as exc:
                 print(f"compiler check failed: {exc}")
                 return False

@@ -48,13 +48,10 @@ class Cylinder(VoxelModel):
         inputs.second_is_voxel_size(voxel_size, self.size_vector)
         self.center = center
         # X and Y are always centered
-        low, room = -self.size_vector/2, 0.0
+        low = -self.size_vector/2
         if not self.center:
             low[2] = 0
-            # More than it needs, but a narrower grid would shift its voxels,
-            # and every exported cylinder with them
-            room = np.array((r_max, r_max, 0.0))
-        self._set_box(low, low + self.size_vector, voxel_size, room)
+        self._set_box(low, low + self.size_vector, voxel_size)
 
     def _formula(self):
         return Cone(self.grid.compute_center_vector(), self.h, self.r1, self.r2)

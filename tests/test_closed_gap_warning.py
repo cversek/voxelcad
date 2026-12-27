@@ -594,7 +594,8 @@ def test_a_part_without_a_filled_voxel_says_why(kw, tmp_path):
     def rod(voxel_size):
         return Cylinder(h=5, r=0.05, voxel_size=voxel_size)
     path = str(tmp_path / "rod.stl")
-    m = rod(0.1)
+    m = rod(0.1)        # and between four voxels, not on one
+    m.grid = VoxelGrid((-0.1, 0.1), (-0.1, 0.1), (-0.1, 5.1), 0.1)
     seen = _seen(m.export, path, **kw)
     assert not m._unpack_volume().any()
     assert len(seen) == 1 and seen[0].filename == __file__

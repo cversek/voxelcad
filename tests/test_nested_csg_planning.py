@@ -15,7 +15,8 @@ Failure mode prior to fix:
 import numpy as np
 import pytest
 
-from voxelcad import Cube, Sphere
+from voxelcad import Cube, Sphere, union_all
+from voxelcad.shape_tree import Shape, shape_of
 from voxelcad.voxel_model import CSGModel
 from tests.conftest import LOW_RES_VS
 
@@ -204,3 +205,30 @@ def test_workaround_translate_matches_direct_form():
         f"direct form ({direct_count}) and translate-workaround "
         f"({workaround_count}) disagree — inner intersection still being dropped"
     )
+
+
+@pytest.mark.parametrize('deep_side', ['left', 'right'])
+def test_a_chain_can_be_deeper_than_python_allows_calls(deep_side):
+    """1100 parts gave a RecursionError; the guide names no limit."""
+    n = 1200
+    cubes = [Cube(1, voxel_size=0.25).translate([2 * (i % 40), 2 * (i // 40), 0])
+             for i in range(n)]
+    if deep_side == 'left':
+        part = union_all(cubes)
+    else:
+        part = cubes[-1]
+        for cube in reversed(cubes[:-1]):
+            part = cube | part
+    part.render_volume()
+    assert part._unpack_volume().sum() * 0.25**3 == n
+    moved = part.translate([0, 0, 0.5])
+    moved.render_volume()
+    assert moved._unpack_volume().sum() * 0.25**3 == n
+    assert len(Shape(shape_of(part)).leaves) == n           # for exact=True
+    mesh = part.render_surface_mesh(mc_stride=1)
+    assert mesh.volume == pytest.approx(n, rel=0.35)
+    plate = Cube([80, 60, 1], voxel_size=0.25)
+    for cube in cubes:
+        plate = plate - cube
+    plate.render_volume()
+    assert plate._unpack_volume().sum() * 0.25**3 == 80 * 60 - n

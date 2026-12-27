@@ -218,3 +218,27 @@ class TestCSGRenderVolume:
             csg.render_volume()
             assert csg.voxel_data is not None
             assert np.unpackbits(csg.voxel_data, bitorder='big').sum() > 0
+
+
+def test_a_shape_gets_a_grid_that_fits():
+    """A standing cylinder had one twice as wide, and four times the voxels."""
+    vs = 0.5
+    ball = Sphere(5, voxel_size=vs)
+    for rod in (Cylinder(10, r=5, voxel_size=vs),
+                Cylinder(10, r=5, center=True, voxel_size=vs)):
+        np.testing.assert_array_equal(rod.grid.res_vector, ball.grid.res_vector)
+
+
+@pytest.mark.parametrize('by', [0.5, 0.3, 2, [0.5, 1, 3]], ids=str)
+def test_a_scaled_shape_is_as_if_made_so(by):
+    """Its faces lay on the middles of voxels: scaled to a half, a box came out
+    a voxel larger than one made in that size."""
+    size = np.array([10, 6, 4])
+    scaled = Cube(size.tolist(), voxel_size=0.2).scale(by)
+    made = Cube((size * by).tolist(), voxel_size=0.2)
+    np.testing.assert_array_equal(scaled.grid.res_vector, made.grid.res_vector)
+    np.testing.assert_allclose(scaled.grid.box(), made.grid.box(), atol=1e-6)
+    np.testing.assert_array_equal(scaled.render_volume(), made.render_volume())
+    # Moved and turned by a right angle, no voxel has to change
+    moved = scaled.translate([1, 0, 0])
+    np.testing.assert_array_equal(moved.grid.res_vector, made.grid.res_vector)
