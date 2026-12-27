@@ -18,6 +18,9 @@ collect them while they mesh:
   112, without a warning for any of 935 sound parts.  Of 690 whole lattices of
   thin walls 21 warn for the tip of a wall, a few voxels that are missing.
 
+Walls that are there but come out weak are found without the mesh: the voxels
+in places that are thin for the sampling, see THIN_STRIDES.
+
 Gaps are counted the same way, from the other side:
 
 - the closed voxels, empty voxels with no sample outside the mesh near them: a
@@ -34,8 +37,8 @@ What none of them sees, on a big solid:
   wide and six high can lose strokes: a surface with mesh is always near.  A
   stricter count does not help, because a low rib is the same in voxels as the
   tip of a sharp edge, and would warn about pointed gears, stars and blades;
-- a thin wall that turns to lace or comes out much too thin: there is mesh near
-  every voxel;
+- thin walls that turn to lace or come out much too thin, if they are less than
+  a fifth of the solid: there is mesh near every voxel;
 - a lost post lower than 8 strides, and a lost rib lower than 4;
 - a thin plate close above a big solid, and a thin rim around one: the mesh of
   the solid counts as near;
@@ -75,6 +78,20 @@ CRUMB_VOXELS = 64
 #: Blocks to look for crumbs in, 0.6 ms each. Pieces lost in more places than
 #: that are worth a warning, however small.
 CRUMB_BLOCKS = 500
+
+#: A place is thin below this many strides, by twice its volume over its
+#: surface: the thickness of a wall, half that of a post.  With THIN_SHARE it
+#: warns about walls under 0.75 strides and posts under 1.3; upright ones only
+#: some of the time, by where they lie.  Set on two samples and then tried on a
+#: third, of gyroids, P and diamond surfaces, struts, tubes and plates at
+#: strides 2 to 4.  "Damaged" is one whose mesh conducts less than 75 % of what
+#: the voxels do from face to face, "healthy" 90 % or more.  Of 200 damaged
+#: ones made of walls 189 were found (by the other checks 124), of 118 made of
+#: posts 62 (50), and 14 of 533 healthy ones.  Of 600 boxes, rods, tubes,
+#: balls, cones and gears it warned about one, which had lost 41 %.
+THIN_STRIDES = 0.8
+#: Share of the solid in thin places from which on they are worth a warning.
+THIN_SHARE = 0.2
 
 #: Share of the solid that only_largest_component may leave out in silence.
 LEFT_OUT = 0.03
@@ -232,6 +249,60 @@ def far_stats(blocks, packed, shape, stride):
     return found
 
 
+def _thin_in_blocks(packed, shape, stride):
+    """NumPy counterpart of thin_in_blocks() in the kernels."""
+    V = np.unpackbits(np.asarray(packed), count=int(np.prod(
+        shape, dtype=np.int64))).reshape(shape, order='F').astype(np.int8)
+
+    def cells(a):
+        for axis in range(3):
+            a = np.add.reduceat(a, np.arange(0, a.shape[axis], stride),
+                                axis=axis, dtype=np.int64)
+        return a
+
+    def pairs(a, join):
+        for axis in range(3):
+            n = a.shape[axis]
+            a = join(np.take(a, range(n - 1), axis),
+                     np.take(a, range(1, n), axis))
+        return a
+
+    faces = 0
+    for axis in range(3):
+        side = np.diff(V, axis=axis, append=0) != 0
+        found = cells(side)
+        first = np.zeros_like(V)
+        low = (slice(None),) * axis + (0,)
+        first[low] = V[low]
+        faces = faces + (found + cells(first)).astype(float) ** 2
+    volume = cells(V)
+    # Single precision as in the kernel
+    surface, around = (pairs(np.pad(a.astype(np.float32).astype(float), 1),
+                             np.add) for a in (np.sqrt(faces), volume))
+    thick = (around > 0) & (2.0 * around >= THIN_STRIDES * stride * surface)
+    thin = np.where(pairs(thick, np.logical_or), 0, volume)
+    for axis in range(3):
+        thin = np.add.reduceat(thin, np.arange(0, thin.shape[axis], 8),
+                               axis=axis)
+    return thin.transpose(2, 1, 0)
+
+
+def thin_stats(packed, shape, stride, n_threads=0):
+    """How many filled voxels lie in thin places, and where most of them do.
+
+    See THIN_STRIDES.  Tells about walls that have mesh near them, but come
+    out too thin or full of holes.
+    """
+    from voxelcad._kernels import thin_in_blocks
+    if thin_in_blocks is not None:
+        blocks = thin_in_blocks(packed, *shape, stride, THIN_STRIDES,
+                                n_threads)
+    else:
+        blocks = _thin_in_blocks(packed, shape, stride)
+    total, _, at = _fullest(blocks)
+    return {'thin_voxels': total, 'thin_block': at}
+
+
 def _crumbs(packed, shape, block, stride, around=8):
     """Voxels of a block that belong to loose pieces of a few voxels.
 
@@ -274,11 +345,13 @@ def field_stats(V, field, stride, isovalue=0.0):
     closed, closed_most, closed_at = _fullest(
         _far_from(~inside, ~V, stride, True))
     far = _far_from(inside, V, stride, False, within=3)
+    packed = np.packbits(V.ravel(order='F'))
     return {'filled_voxels': int(np.count_nonzero(V)),
             'lost_voxels': lost, 'lost_in_block': lost_most, 'block': lost_at,
             'closed_voxels': closed, 'closed_in_block': closed_most,
             'closed_block': closed_at,
-            **far_stats(far, np.packbits(V.ravel(order='F')), V.shape, stride),
+            **far_stats(far, packed, V.shape, stride),
+            **thin_stats(packed, V.shape, stride),
             **sealed_stats(*_hollows(V, field, stride, isovalue), V.shape,
                            stride, lambda points: _empty_regions(V, points))}
 
@@ -477,6 +550,13 @@ def warn_if_lost(stats, grid, stride, filter_first=False):
                 f"around {_place(grid, at, stride)}")
     elif ratio > VOLUME_HIGH:
         what = f"Walls come out thicker than drawn: {numbers}"
+    elif stats.get('thin_voxels', 0) > THIN_SHARE * filled:
+        what = (f"Walls or posts are thin for this sampling, and can come out "
+                f"weaker, or with holes: {100 * stats['thin_voxels'] / filled:.2g}"
+                f"% of the solid lies in walls under about {0.8 * stride:.2g} "
+                f"voxels or posts under about {1.4 * stride:.2g}, most of all "
+                f"around {_place(grid, stats['thin_block'], stride)}; "
+                f"{numbers}")
     else:
         return
 

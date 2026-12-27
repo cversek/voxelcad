@@ -1401,8 +1401,7 @@ class VoxelModel:
         Returns:
             ExportReport: how many triangles were written, the volume that they
                 enclose, that of the filled voxels, and its share. Printed, it
-                is one line. A wall that came out too thin gives no warning,
-                but it shows here.
+                is one line.
         """
         t0 = time.time()
         LOGGER.info(f"{self.__class__.__name__} -> export({filename!r})")

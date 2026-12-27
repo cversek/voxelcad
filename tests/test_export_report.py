@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from voxelcad import Cube, ExportReport, GyroidCube, Sphere, VoxelModel
+from voxelcad import Cube, ExportReport, GyroidCube, Sphere, ThinWallWarning, VoxelModel
 from voxelcad.voxel_grid import VoxelGrid
 
 
@@ -36,13 +36,14 @@ def test_it_tells_what_is_in_the_file(tmp_path, options):
     assert report.share == pytest.approx(volume / filled(part), rel=1e-4)
 
 
-def test_a_wall_that_came_out_thin_shows_where_no_warning_does(tmp_path):
+def test_a_wall_that_came_out_thin_shows(tmp_path):
     def lattice():
         return GyroidCube(10, center=True, lattice_param=0.2, thresh1=-0.15,
                           thresh2=0.15, voxel_size=0.25)
+    with pytest.warns(ThinWallWarning, match='thin for this sampling'):
+        report = lattice().export(tmp_path / 'part.stl')
     with warnings.catch_warnings():
         warnings.simplefilter('error')
-        report = lattice().export(tmp_path / 'part.stl')
         fine = lattice().export(tmp_path / 'part.stl', mc_stride=1)
     assert 0.5 < report.share < 0.7
     assert fine.share > 0.9

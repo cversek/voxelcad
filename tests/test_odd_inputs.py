@@ -94,6 +94,8 @@ for g in GRIDS:
     if min(g):
         ODD[f'marching cubes {g}'] = (
             lambda g=g: k.sweep_mc_mesh(field(*g), 1., 1., 1.))
+        ODD[f'thin {g}'] = lambda g=g: [
+            k.thin_in_blocks(full(g), *g, s, 0.8) for s in (1, 3, 64)]
         ODD[f'labels {g}'] = lambda g=g: k.connected_labels(
             full(g), *g, [np.subtract(g, 1), (0, 0, 0)])
     for along in range(3):
@@ -128,6 +130,10 @@ WRONG = {
            ('no kernel', {'kernel': np.zeros((0, 0, 0), np.int8)}),
            ('other field', {'sdf_input': field(3, 3, 3)}),
            ('other field, stats', {'sdf_input': field(3, 3, 3), 'stats': {}}))},
+    'thin, short': lambda: k.thin_in_blocks(full(SMALL)[:1], *SMALL, 2, 0.8),
+    'thin, stride 0': lambda: k.thin_in_blocks(full(SMALL), *SMALL, 0, 0.8),
+    'thin, stride 65': lambda: k.thin_in_blocks(full(SMALL), *SMALL, 65,
+                                                0.8),
     'labels, short': lambda: k.connected_labels(full(SMALL)[:1], *SMALL,
                                                 [(0, 0, 0)]),
     'labels, outside': lambda: k.connected_labels(full(SMALL), *SMALL,
