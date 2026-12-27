@@ -7,6 +7,7 @@ from scipy import ndimage
 
 from voxelcad import Cube, GyroidCube, Sphere, ThinWallWarning
 from voxelcad import _kernels as kernels
+from voxelcad import mesh_check
 from voxelcad.mesh_check import (THIN_SHARE, THIN_STRIDES, _thin_in_blocks,
                                  thin_stats)
 
@@ -51,6 +52,17 @@ def test_the_kernel_counts_as_numpy_does():
                 err_msg=f"{shape}, stride {stride}")
 
 
+@pytest.mark.skipif(kernels.thin_in_blocks is None, reason="needs the kernel")
+def test_the_kernel_counts_the_inside_of_a_thin_wall():
+    # Its middle rows are full from end to end, with no surface
+    wall = slanted(3, (140, 24, 24), way=(0, 1, 0), at=-2.25)
+    packed = np.packbits(wall.ravel(order='F'))
+    counted = kernels.thin_in_blocks(packed, *wall.shape, 4, THIN_STRIDES, 1)
+    assert counted.sum() == wall.sum()
+    np.testing.assert_array_equal(
+        counted, _thin_in_blocks(packed, wall.shape, 4))
+
+
 @pytest.mark.parametrize('stride', [2, 3, 4])
 def test_the_limit_is_a_thickness_wherever_the_wall_lies(stride):
     rng = np.random.default_rng(stride)
@@ -76,6 +88,31 @@ def test_a_lattice_that_comes_out_weak_warns_and_a_finer_mesh_does_not(
     message, = thin_warnings(part, tmp_path)
     assert 'Use mc_stride=1' in message and 'most of all around' in message
     assert not thin_warnings(part, tmp_path, mc_stride=1)
+
+
+def test_the_warning_starts_at_its_share_and_names_the_place(tmp_path,
+                                                             monkeypatch):
+    part = Cube(16, voxel_size=0.25)
+    found = {'thin_block': (2, 0, 1)}
+    monkeypatch.setattr(mesh_check, 'thin_stats', lambda *_, **__: found)
+    part.render_volume()
+    filled = part._unpack_volume().sum()
+    found['thin_voxels'] = int(0.99 * THIN_SHARE * filled)
+    assert not thin_warnings(part, tmp_path)
+    found['thin_voxels'] = int(1.01 * THIN_SHARE * filled)
+    message, = thin_warnings(part, tmp_path)
+    place = mesh_check._place(part.grid, found['thin_block'], 2)
+    assert f"most of all around {place};" in message
+
+
+def test_a_whole_sampled_field_counts_thin_places_too():
+    wall = slanted(1.2)
+    packed = np.packbits(wall.ravel(order='F'))
+    field = np.where(wall[::2, ::2, ::2], 127, -128)
+    counted = mesh_check.field_stats(wall, field, 2)
+    thin = thin_stats(packed, wall.shape, 2)
+    assert thin['thin_voxels'] > THIN_SHARE * wall.sum()
+    assert {k: counted[k] for k in thin} == thin
 
 
 @pytest.mark.parametrize('part', [
