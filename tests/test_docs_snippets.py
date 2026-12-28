@@ -1,5 +1,5 @@
 """The Python snippets of the docs run as they are pasted: each one alone, in a
-fresh session, and without a thin-wall warning."""
+fresh session, and without a thin-wall warning unless a comment says `# warns`."""
 import re
 import sys
 import types
@@ -42,6 +42,10 @@ def _run(code, tmp_path, monkeypatch):
     monkeypatch.setattr(VoxelModel, 'plot', lambda self, **kw: None)
     monkeypatch.chdir(tmp_path)
     names = {}
+    if '# warns' in code:
+        with pytest.warns(voxelcad.ThinWallWarning):
+            exec(code, names)
+        return names
     with warnings.catch_warnings():
         warnings.simplefilter('error', voxelcad.ThinWallWarning)
         warnings.simplefilter('error', voxelcad.ClosedGapWarning)

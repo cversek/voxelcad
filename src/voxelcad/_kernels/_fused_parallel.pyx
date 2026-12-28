@@ -19,7 +19,7 @@ cimport numpy as np
 from libc.math cimport cos, sin, fabs, floor, sqrt, pow as cpow
 from libc.errno cimport errno
 from libc.stdio cimport fopen, fwrite, fseek, fclose, FILE, SEEK_SET, fprintf, stderr
-from libc.string cimport memset, memcpy
+from libc.string cimport memchr, memset, memcpy
 from libc.stdlib cimport malloc, realloc, free
 from cython.parallel cimport parallel, prange, threadid
 
@@ -2956,6 +2956,276 @@ cdef void _hollow_cells(loss_t *a, int row, int lo, int hi,
                     + at[0][2] * (at[1][0] * at[2][1] - at[1][1] * at[2][0]))
 
 
+# ---------------------------------------------------------------------------
+# Thin places: twice the volume over the surface, in small windows
+# ---------------------------------------------------------------------------
+
+cdef enum:
+    THIN_ROWS = 32          # rows of cells that are measured together
+
+
+cdef inline unsigned long long _counts(unsigned long long w,
+                                       int s) noexcept nogil:
+    """The bits set in each group of s, as numbers in the groups' places."""
+    if s > 1:
+        w = (w & 0x5555555555555555ULL) + ((w >> 1) & 0x5555555555555555ULL)
+    if s > 2:
+        w = (w & 0x3333333333333333ULL) + ((w >> 2) & 0x3333333333333333ULL)
+    return w
+
+
+cdef void _cell_layer(const unsigned char *src, long long n_bytes,
+                      long long rx, long long ry, long long rz, int s,
+                      long long layer, long long first, long long ny,
+                      long long nx, int *faces, float *volume,
+                      float *surface, char *rough) noexcept nogil:
+    """Filled voxels and surface in each cell of s x s x s voxels of a layer,
+    in ny rows of cells from row first on.
+
+    A face between two voxels belongs to the cell of the lower one, and one at
+    the lower side of the grid to the first cell.  The surface is the length
+    of (faces along x, along y, along z): right for a flat wall at any slant.
+    rough tells which rows of cells have any.
+    """
+    cdef long long cells = nx * ny
+    cdef long long z, y, x, c, at, row, n, i, m
+    cdef int group = 64 // s * s, k
+    cdef unsigned long long w, wx, wy, wz, valid
+    cdef unsigned long long take = ~0ULL if s == 64 else ~(~0ULL >> s)
+    cdef unsigned long long low = take >> (64 - s)
+    cdef bint quick = s in (1, 2, 4)
+    cdef int down, cuts
+    cdef int *f
+    memset(rough, 0, ny)
+    memset(faces, 0, 3 * cells * sizeof(int))
+    memset(volume, 0, cells * sizeof(float))
+    for z in range(layer * s, min((layer + 1) * s, rz)):
+        for y in range(first * s, min((first + ny) * s, ry)):
+            row = (y // s - first) * nx
+            at = rx * (y + ry * z)
+            for m in range((rx + group - 1) // group):
+                x = m * group
+                n = min(<long long>group, rx - x)
+                valid = ~0ULL if n == 64 else ~(~0ULL >> n)
+                w = _bits64(src, at + x, n_bytes) & valid
+                wx = w << 1
+                if x + n < rx:
+                    # The next voxel of the row comes in at the end
+                    i = at + x + n
+                    if (src[i >> 3] >> (7 - (i & 7))) & 1:
+                        wx |= 1ULL << (64 - n)
+                wx = (wx ^ w) & valid
+                wy = (w if y + 1 == ry else
+                      w ^ (_bits64(src, at + x + rx, n_bytes) & valid))
+                wz = (w if z + 1 == rz else
+                      w ^ (_bits64(src, at + x + rx * ry, n_bytes) & valid))
+                c = row + x // s
+                cuts = <int>((n + s - 1) // s)
+                if w and (x == 0 or y == 0 or z == 0) or (wx | wy | wz):
+                    rough[y // s - first] = 1
+                if x == 0:
+                    faces[3 * c] += <int>(w >> 63)
+                if y == 0 or z == 0:
+                    for k in range(cuts):
+                        i = _popcount64((w << (k * s)) & take)
+                        if y == 0:
+                            faces[3 * (c + k) + 1] += <int>i
+                        if z == 0:
+                            faces[3 * (c + k) + 2] += <int>i
+                if not (w | wx | wy | wz):
+                    continue
+                if not (wx | wy | wz) and w == ~0ULL and group == 64:
+                    for k in range(cuts):
+                        volume[c + k] += s
+                    continue
+                if quick:
+                    # One count of the word serves all its cells
+                    w = _counts(w, s)
+                    down = 64 - s
+                    for k in range(cuts):
+                        volume[c + k] += <int>((w >> down) & low)
+                        down -= s
+                    if wx | wy | wz:
+                        wx, wy, wz = _counts(wx, s), _counts(wy, s), _counts(wz, s)
+                        down = 64 - s
+                        for k in range(cuts):
+                            f = faces + 3 * (c + k)
+                            f[0] += <int>((wx >> down) & low)
+                            f[1] += <int>((wy >> down) & low)
+                            f[2] += <int>((wz >> down) & low)
+                            down -= s
+                    continue
+                for k in range(cuts):
+                    f = faces + 3 * (c + k)
+                    volume[c + k] += _popcount64((w << (k * s)) & take)
+                    if wx | wy | wz:
+                        f[0] += _popcount64((wx << (k * s)) & take)
+                        f[1] += _popcount64((wy << (k * s)) & take)
+                        f[2] += _popcount64((wz << (k * s)) & take)
+    for y in range(ny):
+        if not rough[y]:
+            memset(surface + y * nx, 0, nx * sizeof(float))
+            continue
+        for c in range(y * nx, (y + 1) * nx):
+            f = faces + 3 * c
+            surface[c] = <float>sqrt(<double>f[0] * f[0] + <double>f[1] * f[1]
+                                     + <double>f[2] * f[2])
+
+
+cdef inline void _columns(const float *now, const float *before,
+                          const float *none, long long nx, long long ny,
+                          long long y, double *total) noexcept nogil:
+    """For each cell of row y: its sum with the one before it along y, and with
+    those below both.  An empty cell at each end of the row."""
+    cdef const float *a = now + y * nx if y < ny else none
+    cdef const float *b = before + y * nx if y < ny else none
+    cdef const float *c = now + (y - 1) * nx if y else none
+    cdef const float *d = before + (y - 1) * nx if y else none
+    cdef long long x
+    for x in range(nx):
+        total[x + 1] = <double>a[x] + b[x] + c[x] + d[x]
+    total[0] = total[nx + 1] = 0
+
+
+def thin_in_blocks(const unsigned char[::1] packed, long long rx,
+                   long long ry, long long rz, int stride, double limit,
+                   int n_threads=0):
+    """Filled voxels in thin places, for each block of 8 x 8 x 8 cells.
+
+    A cell has stride voxels each way.  A window of 2 x 2 x 2 cells reads twice
+    its volume over its surface: the thickness of a wall, or half that of a
+    post.  A window that cuts a wall reads too little, so a cell takes the
+    largest reading of the eight windows it is in.
+
+    Args:
+        packed: F-order packed binary volume (big-endian bitorder)
+        rx, ry, rz: grid dimensions
+        stride: voxels in a cell, 1 to 64
+        limit: a place is thin below this many strides
+        n_threads: 0 for the best number
+
+    Returns:
+        np.ndarray[int64]: shape (blocks z, y, x)
+    """
+    cdef long long n_bytes = (rx * ry * rz + 7) >> 3
+    if packed.shape[0] < n_bytes:
+        raise ValueError(f"{rx} x {ry} x {rz} voxels take {n_bytes} bytes, "
+                         f"not {packed.shape[0]}")
+    if not 1 <= stride <= 64:
+        raise ValueError(f"stride must be 1 to 64, not {stride}")
+    cdef long long nx = (rx + stride - 1) // stride
+    cdef long long ny = (ry + stride - 1) // stride
+    cdef long long nz = (rz + stride - 1) // stride
+    cdef long long bx = (nx + 7) >> 3, by = (ny + 7) >> 3, bz = (nz + 7) >> 3
+    result = np.zeros((bz, by, bx), dtype=np.int64)
+    if result.size == 0:
+        return result
+    cdef long long[:, :, ::1] thin = result
+    cdef const unsigned char *src = &packed[0]
+    cdef long long b
+    cdef int failed = 0
+    n_threads = _get_optimal_threads(<int>bz, n_threads)
+    for b in prange(bz, nogil=True, num_threads=n_threads, schedule='dynamic'):
+        failed += _thin_block_layer(src, n_bytes, rx, ry, rz, stride,
+                                    limit * stride, b, nx, ny, nz, bx,
+                                    &thin[b, 0, 0])
+    if failed:
+        raise MemoryError("no room to measure how thick the walls are")
+    return result
+
+
+cdef int _thin_block_layer(const unsigned char *src, long long n_bytes,
+                           long long rx, long long ry, long long rz, int s,
+                           double limit, long long b, long long nx,
+                           long long ny, long long nz, long long bx,
+                           long long *thin) noexcept nogil:
+    """One layer of blocks of thin_in_blocks(); 1 if there is no memory."""
+    # Some rows at a time, with one more on each side: that stays in the cache
+    cdef long long rows = min(ny, THIN_ROWS + 2), all_rows = ny
+    cdef long long cells = nx * rows, wide = nx + 1, windows = wide * (rows + 1)
+    cdef long long z, y, x, tile, start, first
+    cdef long long last = min(8 * b + 8, nz)
+    # Counts of this layer and the one before, and which windows are thick
+    cdef float *room = <float*>malloc((cells * 7 + nx) * sizeof(float))
+    cdef double *sums = <double*>malloc(2 * (nx + 2) * sizeof(double))
+    cdef char *thick = <char*>malloc(2 * windows + 2 * rows + nx)
+    cdef float *vol = room
+    cdef float *vol_before = room + cells
+    cdef float *area = room + 2 * cells
+    cdef float *area_before = room + 3 * cells
+    cdef int *faces = <int*>(room + 4 * cells)
+    cdef float *none = room + 7 * cells
+    cdef double *volume = sums
+    cdef double *surface = sums + nx + 2
+    cdef char *here = thick
+    cdef char *below = thick + windows
+    cdef char *rough = thick + 2 * windows
+    cdef char *rough_before = rough + rows
+    cdef char *safe = rough_before + rows
+    cdef char *p
+    cdef char *q
+    if room == NULL or sums == NULL or thick == NULL:
+        free(room)
+        free(sums)
+        free(thick)
+        return 1
+    memset(none, 0, nx * sizeof(float))
+    for tile in range((all_rows + THIN_ROWS - 1) // THIN_ROWS):
+        start = tile * THIN_ROWS
+        first = max(start - 1, 0)
+        ny = min(start + THIN_ROWS + 1, all_rows) - first
+        cells = nx * ny
+        if b:
+            _cell_layer(src, n_bytes, rx, ry, rz, s, 8 * b - 1, first, ny, nx,
+                        faces, vol_before, area_before, rough_before)
+        else:
+            memset(vol_before, 0, cells * sizeof(float))
+            memset(area_before, 0, cells * sizeof(float))
+            memset(rough_before, 0, ny)
+        for z in range(8 * b, last + 1):
+            if z < nz:
+                _cell_layer(src, n_bytes, rx, ry, rz, s, z, first, ny, nx,
+                            faces, vol, area, rough)
+            else:
+                memset(vol, 0, cells * sizeof(float))
+                memset(area, 0, cells * sizeof(float))
+                memset(rough, 0, ny)
+            for y in range(ny + 1):
+                p = here + y * wide
+                if not ((y < ny and (rough[y] | rough_before[y]))
+                        or (y and (rough[y - 1] | rough_before[y - 1]))):
+                    # No surface: solid or empty, and an empty window harms nobody
+                    memset(p, 1, wide)
+                    continue
+                _columns(vol, vol_before, none, nx, ny, y, volume)
+                _columns(area, area_before, none, nx, ny, y, surface)
+                for x in range(wide):
+                    p[x] = (2.0 * (volume[x] + volume[x + 1])
+                            >= limit * (surface[x] + surface[x + 1]))
+            if z > 8 * b:
+                for y in range(start - first, min(start + THIN_ROWS, all_rows) - first):
+                    p = here + y * wide
+                    q = below + y * wide
+                    for x in range(nx):
+                        safe[x] = (p[x] | p[x + 1] | p[x + wide] | p[x + wide + 1]
+                                   | q[x] | q[x + 1] | q[x + wide]
+                                   | q[x + wide + 1])
+                    if memchr(safe, 0, nx) == NULL:
+                        continue
+                    for x in range(nx):
+                        if not safe[x]:
+                            thin[((y + first) >> 3) * bx + (x >> 3)] += <long long>(
+                                vol_before[y * nx + x])
+            vol, vol_before = vol_before, vol
+            area, area_before = area_before, area
+            rough, rough_before = rough_before, rough
+            here, below = below, here
+    free(room)
+    free(sums)
+    free(thick)
+    return 0
+
+
 def connected_labels(const unsigned char[::1] packed, long long rx,
                      long long ry, long long rz,
                      where, bint empty=False):
@@ -3206,8 +3476,9 @@ cdef class _LossCount:
         stats['closed_block'] = (self.c.worst_out_at[0],
                                  self.c.worst_out_at[1],
                                  self.c.worst_out_at[2])
-        from voxelcad.mesh_check import far_stats, sealed_stats
+        from voxelcad.mesh_check import far_stats, sealed_stats, thin_stats
         shape = (self.c.rx, self.c.ry, self.c.rz)
+        stats.update(thin_stats(self.packed, shape, self.c.stride, n_threads))
         stats.update(far_stats(np.asarray(self.far_blocks), self.packed,
                                shape, self.c.stride))
         stats.update(sealed_stats(

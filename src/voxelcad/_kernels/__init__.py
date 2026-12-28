@@ -32,6 +32,7 @@ try:
         fused_stl_export,
         fused_mesh_export,
         connected_labels,
+        thin_in_blocks,
         lowest_along_axis,
         _detect_p_cores,
         _get_optimal_threads,
@@ -60,6 +61,7 @@ except Exception as exc:
     fused_stl_export = None
     fused_mesh_export = None
     connected_labels = None
+    thin_in_blocks = None
     collapse_edges = None
     lowest_along_axis = None
 
@@ -139,5 +141,6 @@ __all__ = [
     'fused_stl_export',
     'fused_mesh_export',
     'connected_labels',
+    'thin_in_blocks',
     'collapse_edges',
 ]
