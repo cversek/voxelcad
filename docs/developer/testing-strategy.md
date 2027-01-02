@@ -23,6 +23,7 @@ python -m pytest tests/ -k "sphere"                   # by name
 | Import, 3MF | `test_from_mesh`, `test_read_3mf`, `test_mesh_3mf` |
 | Decimation, texture | `test_mesh_repair`, `test_mesh_texture` |
 | Manufacturing checks | `test_mfg*`, `test_lint*` |
+| Hollow parts | `test_hollow` |
 | Build and stale kernels | `test_kernel_build` |
 | Snippets and links of the docs, examples, benchmarks | `test_docs_snippets`, `test_examples`, `test_benchmarks` |
 

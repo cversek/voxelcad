@@ -9,6 +9,7 @@
 | Cut, join, make a mold | [Boolean Operations](user/boolean-operations.md) |
 | Move, turn, scale | [Transforms](user/transforms.md) |
 | Make a wedge, a slot, a countersink, an extrusion | [Wedges, Slots and Screw Holes](user/wall-bracket.md) |
+| Make a part hollow, with drain holes | [Hollowing a Part](user/hollowing.md) |
 | Start from an STL file or an array | [Importing](user/importing.md) |
 | Export: options, thin walls and gaps, fits, offsets, warnings | [Exporting](user/exporting.md) |
 | Make the file smaller, add a texture, check that a mesh is closed | [Finishing a Mesh](user/finishing.md) |
