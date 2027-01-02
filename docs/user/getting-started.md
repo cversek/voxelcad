@@ -94,6 +94,7 @@ The surface is smoothed, and any slicer can load it. **For a fit, thin walls or 
 | [Importing](importing.md) | Start from an STL file or an array |
 | [Exporting](exporting.md) | Options, thin walls, fits, offsets, warnings, distance field |
 | [Finishing a Mesh](finishing.md) | Fewer triangles, closed or not, surface texture |
+| [Hollowing a Part](hollowing.md) | Less material: a shell with drain holes |
 | [Manufacturing Checks](manufacturing-checks.md) | Can it be printed or cast? |
 | [Performance Guide](performance-guide.md) | Voxel size, memory, speed |
 | [Troubleshooting](troubleshooting.md) | Messages and what to do |

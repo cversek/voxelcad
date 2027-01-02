@@ -20,7 +20,7 @@ from voxelcad.voxel_model import VoxelModel
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ['README.md'] + [f'docs/user/{name}.md' for name in (
     'boolean-operations', 'exporting', 'finishing', 'geometry-catalog',
-    'getting-started', 'importing', 'manufacturing-checks',
+    'getting-started', 'hollowing', 'importing', 'manufacturing-checks',
     'performance-guide', 'transforms', 'troubleshooting', 'wall-bracket')]
 
 

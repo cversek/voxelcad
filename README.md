@@ -42,6 +42,7 @@ The notebook [ice_cream_cone_demo.ipynb](examples/ice_cream_cone_demo.ipynb) goe
 | [Transforms](docs/user/transforms.md) | Move, turn, scale. Shapes are evaluated in their final place, so nothing gets coarser |
 | [Export](docs/user/exporting.md) | Smooth, closed meshes as STL or 3MF; [flat faces and sharp edges](docs/user/exporting.md#exact-faces) with `exact=True`; warnings for most thin walls and gaps that get lost |
 | [Finishing](docs/user/finishing.md) | Fewer triangles down to a file size, surface texture |
+| [Hollowing](docs/user/hollowing.md) | An even shell, with drain holes |
 | [Manufacturing checks](docs/user/manufacturing-checks.md) | Wall thickness, plaster flow, pore sizes, a print service's rules |
 
 Shapes are computed by compiled, multi-threaded code, and a voxel takes one bit: a grid of 1024^3 is 128 MB. See the [Performance Guide](docs/user/performance-guide.md).

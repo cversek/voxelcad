@@ -8,6 +8,7 @@ EXPORT_FRAME = "world"
 from voxelcad.cube import Cube
 from voxelcad.sphere import Sphere
 from voxelcad.cylinder import Cylinder
+from voxelcad.hollowing import hollow
 from voxelcad.gyroid_cube import GyroidCube
 from voxelcad.voxel_model import VoxelModel, union_all
 from voxelcad.mesh_check import ClosedGapWarning, ThinWallWarning
